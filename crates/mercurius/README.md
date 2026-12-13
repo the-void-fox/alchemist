@@ -1,3 +1,5 @@
+<p align="center"><img src="../../assets/mercurius.svg" width="96" alt="Символ алхимической ртути"></p>
+
 # Mercurius
 
 Виджеты для Wayland на Rust: панели, OSD, уведомления, настройки. У всех

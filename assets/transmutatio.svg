@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 300" role="img" aria-label="Transmutatio">
+  <title>Transmutatio</title>
+  <!-- Философский камень, знак превращения: круг, в нём треугольник, в нём
+       квадрат, в нём круг. Набросок, перерисуем. -->
+  <style>
+    .mark { fill: none; stroke: #1b1b1f; stroke-width: 11; }
+    @media (prefers-color-scheme: dark) { .mark { stroke: #e8e6e3; } }
+  </style>
+  <circle class="mark" cx="150" cy="150" r="135"/>
+  <path class="mark" stroke-linejoin="miter" d="M150 15 L266.91 217.5 L33.09 217.5 Z"/>
+  <rect class="mark" x="95.74" y="108.98" width="108.52" height="108.52"/>
+  <circle class="mark" cx="150" cy="163.24" r="54.26"/>
+</svg>

@@ -343,3 +343,8 @@ mod tests {
         assert_eq!(t.value(300 * MS), 1.0);
     }
 }
+
+/// Пример из README — тоже тест: не устареет молча.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
