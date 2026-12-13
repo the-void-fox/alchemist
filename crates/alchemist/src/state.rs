@@ -141,6 +141,8 @@ pub struct Alchemist {
     pub backend: Option<Backend>,
     /// Что программа под курсором просит рисовать вместо стрелки.
     pub cursor_status: CursorImageStatus,
+    /// Что программа тащит под курсором: файл, вкладку, текст.
+    pub dnd_icon: Option<crate::handlers::DndIcon>,
 
     pub registry: Registry,
     pub cycle: Vec<String>,
@@ -268,6 +270,7 @@ impl Alchemist {
             touchpad: setup.input.touchpad.clone(),
             backend: None,
             cursor_status: CursorImageStatus::default_named(),
+            dnd_icon: None,
             registry: setup.registry,
             workspace_layouts: setup.layouts.workspaces,
             homes: HashMap::new(),

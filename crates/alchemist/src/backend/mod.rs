@@ -35,7 +35,7 @@ use smithay::{
     input::pointer::CursorImageStatus,
     output::Output,
     render_elements,
-    utils::{Logical, Physical, Point, Rectangle, Scale, Transform},
+    utils::{IsAlive, Logical, Physical, Point, Rectangle, Scale, Transform},
     wayland::{
         dmabuf::{DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
         shell::wlr_layer::Layer,
@@ -100,10 +100,16 @@ impl Alchemist {
             .ok_or_else(|| anyhow::anyhow!("бэкенд занят"))?;
         let result = match &mut backend {
             Backend::Udev(udev) => self.capture_udev(udev, output, cursor, region, buffer),
-            // Курсор во вложенном режиме рисует внешний композитор.
+            // Курсор во вложенном режиме рисует внешний композитор, а
+            // значок перетаскивания — мы.
             Backend::Winit(winit) => {
                 let renderer = winit.renderer();
-                let elements = self.scene_elements(renderer, output, self.now());
+                let mut elements = if cursor {
+                    self.dnd_icon_elements(renderer, output)
+                } else {
+                    Vec::new()
+                };
+                elements.extend(self.scene_elements(renderer, output, self.now()));
                 crate::screencopy::render(renderer, output, &elements, region, buffer)
             }
         };
@@ -338,6 +344,41 @@ impl Alchemist {
         if let CursorImageStatus::Surface(surface) = &self.cursor_status {
             send_frames_surface_tree(surface, output, time, None, primary);
         }
+        if let Some(icon) = &self.dnd_icon {
+            send_frames_surface_tree(&icon.surface, output, time, None, primary);
+        }
+    }
+
+    /// Значок перетаскивания у курсора, если курсор на этом мониторе.
+    pub fn dnd_icon_elements(
+        &self,
+        renderer: &mut GlesRenderer,
+        output: &Output,
+    ) -> Vec<WindowElement> {
+        let Some(icon) = self.dnd_icon.as_ref().filter(|i| i.surface.alive()) else {
+            return Vec::new();
+        };
+        let Some(geometry) = self.space.output_geometry(output) else {
+            return Vec::new();
+        };
+        let pointer = self.seat.get_pointer().unwrap().current_location();
+        if !geometry.to_f64().contains(pointer) {
+            return Vec::new();
+        }
+        let scale = Scale::from(output.current_scale().fractional_scale());
+        let at = (pointer - geometry.loc.to_f64() + icon.offset.to_f64())
+            .to_physical(scale)
+            .to_i32_round();
+        let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+            render_elements_from_surface_tree(
+                renderer,
+                &icon.surface,
+                at,
+                scale,
+                1.0,
+                Kind::Unspecified,
+            );
+        surfaces.into_iter().map(WindowElement::Layer).collect()
     }
 }
 

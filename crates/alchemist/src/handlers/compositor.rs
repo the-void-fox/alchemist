@@ -1,6 +1,7 @@
 use smithay::{
     backend::renderer::utils::on_commit_buffer_handler,
     delegate_compositor, delegate_shm,
+    input::pointer::{CursorImageStatus, CursorImageSurfaceData},
     reexports::wayland_server::{
         Client,
         protocol::{wl_buffer, wl_surface::WlSurface},
@@ -8,8 +9,8 @@ use smithay::{
     wayland::{
         buffer::BufferHandler,
         compositor::{
-            CompositorClientState, CompositorHandler, CompositorState, get_parent,
-            is_sync_subsurface,
+            CompositorClientState, CompositorHandler, CompositorState, SurfaceAttributes,
+            get_parent, is_sync_subsurface, with_states,
         },
         shm::{ShmHandler, ShmState},
     },
@@ -28,6 +29,7 @@ impl CompositorHandler for Alchemist {
 
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
+        self.pointer_image_commit(surface);
         if !is_sync_subsurface(surface) {
             let mut root = surface.clone();
             while let Some(parent) = get_parent(&root) {
@@ -48,6 +50,34 @@ impl CompositorHandler for Alchemist {
     /// надо перерисовать.
     fn destroyed(&mut self, _surface: &WlSurface) {
         self.queue_redraw();
+    }
+}
+
+impl Alchemist {
+    /// Картинку курсора и значок перетаскивания программа сдвигает вместе с
+    /// буфером (attach с dx, dy или wl_surface.offset): горячая точка курсора
+    /// и место значка едут на этот сдвиг.
+    fn pointer_image_commit(&mut self, surface: &WlSurface) {
+        let cursor = matches!(&self.cursor_status, CursorImageStatus::Surface(s) if s == surface);
+        let icon = self.dnd_icon.as_mut().filter(|i| &i.surface == surface);
+        if !cursor && icon.is_none() {
+            return;
+        }
+        let delta = with_states(surface, |states| {
+            let delta = states
+                .cached_state
+                .get::<SurfaceAttributes>()
+                .current()
+                .buffer_delta
+                .take()?;
+            if let Some(data) = states.data_map.get::<CursorImageSurfaceData>() {
+                data.lock().unwrap().hotspot -= delta;
+            }
+            Some(delta)
+        });
+        if let (Some(icon), Some(delta)) = (icon, delta) {
+            icon.offset += delta;
+        }
     }
 }
 

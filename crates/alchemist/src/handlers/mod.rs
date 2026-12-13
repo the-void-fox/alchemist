@@ -13,8 +13,12 @@ use smithay::{
     input::{Seat, SeatHandler, SeatState, pointer::CursorImageStatus},
     reexports::{
         wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode,
-        wayland_server::{Resource, protocol::wl_surface::WlSurface},
+        wayland_server::{
+            Resource,
+            protocol::{wl_data_source::WlDataSource, wl_surface::WlSurface},
+        },
     },
+    utils::{Logical, Point},
     wayland::{
         idle_inhibit::IdleInhibitHandler,
         idle_notify::{IdleNotifierHandler, IdleNotifierState},
@@ -128,7 +132,31 @@ impl XdgActivationHandler for Alchemist {
 
 delegate_xdg_activation!(Alchemist);
 
-impl ClientDndGrabHandler for Alchemist {}
+/// Значок, который программа тащит под курсором.
+pub struct DndIcon {
+    pub surface: WlSurface,
+    /// Сдвиг от курсора. Программа двигает значок вместе с буфером (attach с
+    /// dx, dy или wl_surface.offset), сдвиги копятся.
+    pub offset: Point<i32, Logical>,
+}
+
+/// Перетаскивание, начатое программой: пока кнопка не отпущена, рядом с
+/// курсором — её значок.
+impl ClientDndGrabHandler for Alchemist {
+    fn started(&mut self, _: Option<WlDataSource>, icon: Option<WlSurface>, _: Seat<Self>) {
+        self.dnd_icon = icon.map(|surface| DndIcon {
+            surface,
+            offset: Point::default(),
+        });
+        self.queue_redraw();
+    }
+
+    fn dropped(&mut self, _: Option<WlSurface>, _: bool, _: Seat<Self>) {
+        self.dnd_icon = None;
+        self.queue_redraw();
+    }
+}
+
 impl ServerDndGrabHandler for Alchemist {}
 
 delegate_data_device!(Alchemist);

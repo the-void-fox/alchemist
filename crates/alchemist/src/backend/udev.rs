@@ -595,7 +595,7 @@ impl Alchemist {
     }
 
     /// Курсор на мониторе `output`, если он там: картинка программы или из
-    /// темы по имени.
+    /// темы по имени, и под ним значок перетаскивания.
     fn cursor_elements(
         &self,
         renderer: &mut GlesRenderer,
@@ -655,6 +655,12 @@ impl Alchemist {
                 }
             }
         }
+        // Под стрелкой — значок перетаскивания.
+        elements.extend(
+            self.dnd_icon_elements(renderer, output)
+                .into_iter()
+                .map(OutputElement::from),
+        );
         elements
     }
 
