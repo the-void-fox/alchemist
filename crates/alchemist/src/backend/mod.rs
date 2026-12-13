@@ -22,7 +22,7 @@ use smithay::{
             Bind, Color32F, Frame, ImportDma, Offscreen, Renderer,
             element::{
                 AsRenderElements, Kind,
-                surface::WaylandSurfaceRenderElement,
+                surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
                 texture::{TextureBuffer, TextureRenderElement},
                 utils::RescaleRenderElement,
             },
@@ -45,6 +45,7 @@ use tracing::warn;
 
 use crate::{
     animation::{Snapshot, ZOOM_FROM},
+    handlers::session_lock::Lock,
     state::Alchemist,
 };
 
@@ -85,6 +86,26 @@ impl Alchemist {
         }
     }
 
+    /// Зажечь или погасить все мониторы. Внутри другого композитора — ничего.
+    pub fn set_monitors_on(&mut self, on: bool) {
+        if let Some(Backend::Udev(udev)) = &mut self.backend {
+            udev.set_power(on, &self.loop_handle);
+        }
+        if on {
+            self.queue_redraw();
+        } else if let Some(Lock::Locking { .. }) = &self.lock {
+            // Тёмный экран ничего не показывает: блокировка уже надёжна.
+            let names: Vec<String> = self.monitors.iter().map(|m| m.name.clone()).collect();
+            for name in names {
+                self.lock_frame_shown(&name);
+            }
+        }
+    }
+
+    pub fn monitors_off(&self) -> bool {
+        matches!(&self.backend, Some(Backend::Udev(udev)) if udev.powered_off())
+    }
+
     /// Переключиться на другую виртуальную консоль (Ctrl+Alt+F1…F12).
     /// Внутри другого композитора консоли не наши — ничего не делаем.
     pub fn change_vt(&mut self, vt: i32) {
@@ -101,6 +122,23 @@ impl Alchemist {
         output: &Output,
         now: Duration,
     ) -> Vec<WindowElement> {
+        // Под блокировкой — только блокировщик, без него — пустой экран.
+        if self.is_locked() {
+            let Some(surface) = self.lock_surface(&output.name()) else {
+                return Vec::new();
+            };
+            let scale = Scale::from(output.current_scale().fractional_scale());
+            let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+                render_elements_from_surface_tree(
+                    renderer,
+                    surface.wl_surface(),
+                    (0, 0),
+                    scale,
+                    1.0,
+                    Kind::Unspecified,
+                );
+            return surfaces.into_iter().map(WindowElement::Layer).collect();
+        }
         let mut elements = layer_elements(renderer, output, &[Layer::Overlay, Layer::Top]);
         elements.extend(self.window_elements(renderer, output, now));
         elements.extend(layer_elements(
@@ -249,6 +287,15 @@ impl Alchemist {
     pub fn send_frames(&self, output: &Output) {
         let time = self.start_time.elapsed();
         let primary = |_: &_, _: &_| Some(output.clone());
+        if self.is_locked() {
+            if let Some(surface) = self.lock_surface(&output.name()) {
+                send_frames_surface_tree(surface.wl_surface(), output, time, None, primary);
+            }
+            if let CursorImageStatus::Surface(surface) = &self.cursor_status {
+                send_frames_surface_tree(surface, output, time, None, primary);
+            }
+            return;
+        }
         let (Some((ws, _)), Some(geometry)) = (
             self.output_workspace(output),
             self.space.output_geometry(output),

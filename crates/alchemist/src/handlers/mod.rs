@@ -2,17 +2,20 @@
 
 mod compositor;
 mod layer_shell;
+pub mod session_lock;
 mod xdg_shell;
 
 use smithay::{
-    delegate_cursor_shape, delegate_data_device, delegate_output, delegate_seat,
-    delegate_xdg_decoration,
+    delegate_cursor_shape, delegate_data_device, delegate_idle_inhibit, delegate_idle_notify,
+    delegate_output, delegate_seat, delegate_xdg_decoration,
     input::{Seat, SeatHandler, SeatState, pointer::CursorImageStatus},
     reexports::{
         wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode,
         wayland_server::{Resource, protocol::wl_surface::WlSurface},
     },
     wayland::{
+        idle_inhibit::IdleInhibitHandler,
+        idle_notify::{IdleNotifierHandler, IdleNotifierState},
         output::OutputHandler,
         selection::{
             SelectionHandler,
@@ -110,3 +113,43 @@ delegate_xdg_decoration!(Alchemist);
 impl TabletSeatHandler for Alchemist {}
 
 delegate_cursor_shape!(Alchemist);
+
+// Бездействие для внешнего swayidle (ext-idle-notify).
+impl IdleNotifierHandler for Alchemist {
+    fn idle_notifier_state(&mut self) -> &mut IdleNotifierState<Self> {
+        &mut self.idle_notifier_state
+    }
+}
+
+delegate_idle_notify!(Alchemist);
+
+// Видео и звонки просят не гасить экран (idle-inhibit).
+impl IdleInhibitHandler for Alchemist {
+    fn inhibit(&mut self, surface: WlSurface) {
+        self.inhibitors.insert(surface);
+        self.update_inhibit();
+    }
+
+    fn uninhibit(&mut self, surface: WlSurface) {
+        self.inhibitors.remove(&surface);
+        self.update_inhibit();
+    }
+}
+
+delegate_idle_inhibit!(Alchemist);
+
+impl Alchemist {
+    /// Кто-то просит не засыпать. Закрытые программы не в счёт.
+    pub fn idle_inhibited(&mut self) -> bool {
+        self.inhibitors.retain(|s| s.is_alive());
+        !self.inhibitors.is_empty()
+    }
+
+    fn update_inhibit(&mut self) {
+        let inhibited = self.idle_inhibited();
+        // Видео кончилось: бездействие считаем с этой минуты, а не с
+        // последнего движения мыши час назад.
+        self.idle.touch();
+        self.idle_notifier_state.set_is_inhibited(inhibited);
+    }
+}

@@ -95,6 +95,8 @@ pub struct Udev {
     cursors: Cursors,
     /// Отрисовка уже стоит в цикле событий.
     render_scheduled: bool,
+    /// Мониторы погашены (бездействие или screen-off): не рисуем.
+    powered_off: bool,
     _dmabuf_global: DmabufGlobal,
 }
 
@@ -136,6 +138,9 @@ impl Udev {
     }
 
     pub fn queue_redraw(&mut self, handle: &LoopHandle<'static, Alchemist>) {
+        if self.powered_off {
+            return;
+        }
         let mut queued = false;
         for surface in self.surfaces.values_mut() {
             surface.redraw = match surface.redraw {
@@ -157,6 +162,30 @@ impl Udev {
         if !self.render_scheduled {
             self.render_scheduled = true;
             handle.insert_idle(|state| state.render_queued());
+        }
+    }
+
+    pub fn powered_off(&self) -> bool {
+        self.powered_off
+    }
+
+    /// Погасить мониторы (DPMS off) или зажечь. Зажжённые рисуются заново
+    /// целиком: что было на экране до погашения, видеокарта уже забыла.
+    pub fn set_power(&mut self, on: bool, handle: &LoopHandle<'static, Alchemist>) {
+        if self.powered_off != on {
+            return;
+        }
+        self.powered_off = !on;
+        for surface in self.surfaces.values_mut() {
+            if let Some(token) = surface.frame_timer.take() {
+                handle.remove(token);
+            }
+            surface.redraw = Redraw::Idle;
+            if on {
+                surface.drm.reset_buffers();
+            } else if let Err(e) = surface.drm.with_compositor(|c| c.clear()) {
+                warn!("{}: не погас: {e}", surface.output.name());
+            }
         }
     }
 
@@ -257,6 +286,7 @@ pub fn init(
         config,
         cursors: Cursors::load(),
         render_scheduled: false,
+        powered_off: false,
         _dmabuf_global: dmabuf_global,
     })));
 
@@ -522,7 +552,7 @@ impl Alchemist {
             return;
         };
         udev.render_scheduled = false;
-        if !udev.session.is_active() {
+        if !udev.session.is_active() || udev.powered_off {
             return;
         }
         let queued: Vec<crtc::Handle> = udev
@@ -549,6 +579,9 @@ impl Alchemist {
         self.backend = Some(backend);
         if self.animations_continue() {
             self.queue_redraw();
+        }
+        if let Some((output, Rendered::Shown | Rendered::Empty)) = &rendered {
+            self.lock_frame_shown(&output.name());
         }
         match rendered {
             Some((output, Rendered::Shown)) => self.send_frames(&output),

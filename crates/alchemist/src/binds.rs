@@ -72,6 +72,10 @@ pub enum Action {
     NextLayout,
     /// Команда текущему макету.
     Layout(Command),
+    /// Запустить блокировщик из [idle] lock-command.
+    Lock,
+    /// Погасить мониторы до первого движения мыши или клавиши.
+    ScreenOff,
     /// Перейти на виртуальную консоль. В конфиге его нет: Ctrl+Alt+F1…F12
     /// работают всегда, чтобы из сеанса можно было уйти, что бы ни случилось.
     SwitchVt(i32),
@@ -194,6 +198,8 @@ fn parse_action(s: &str) -> Result<Action> {
         "close" => none().map(|_| Action::Close)?,
         "quit" => none().map(|_| Action::Quit)?,
         "layout-next" => none().map(|_| Action::NextLayout)?,
+        "lock" => none().map(|_| Action::Lock)?,
+        "screen-off" => none().map(|_| Action::ScreenOff)?,
         "workspace" => Action::Workspace(workspace()?),
         "move-to-workspace" => Action::MoveToWorkspace(workspace()?),
         "layout" => Action::SetLayout(one()?.into()),

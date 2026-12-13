@@ -34,8 +34,11 @@ use smithay::{
         compositor::{CompositorClientState, CompositorState, with_states},
         cursor_shape::CursorShapeManagerState,
         dmabuf::DmabufState,
+        idle_inhibit::IdleInhibitManagerState,
+        idle_notify::IdleNotifierState,
         output::OutputManagerState,
         selection::data_device::DataDeviceState,
+        session_lock::SessionLockManagerState,
         shell::{
             wlr_layer::{Layer, WlrLayerShellState},
             xdg::{XdgShellState, XdgToplevelSurfaceData, decoration::XdgDecorationState},
@@ -51,6 +54,8 @@ use crate::{
     backend::Backend,
     binds::{Action, Bind, Mods},
     config::{Decorations, InputConfig, PointerConfig},
+    handlers::session_lock::{Lock, LockSurfaces},
+    idle::{Idle, IdleConfig},
     monitors::Monitors,
     plugins::{Layouts, Registry},
     workspace::{Env, Workspace},
@@ -69,6 +74,7 @@ pub struct Setup {
     pub input: InputConfig,
     pub animations: AnimationConfig,
     pub decorations: Decorations,
+    pub idle: IdleConfig,
 }
 
 pub struct Alchemist {
@@ -96,6 +102,15 @@ pub struct Alchemist {
     /// не получают.
     pub exclusive_layer: Option<WlSurface>,
     pub decorations: Decorations,
+    pub session_lock_state: SessionLockManagerState,
+    /// Сеанс заблокирован (или блокируется).
+    pub lock: Option<Lock>,
+    pub lock_surfaces: LockSurfaces,
+    pub idle_notifier_state: IdleNotifierState<Self>,
+    pub _idle_inhibit_state: IdleInhibitManagerState,
+    /// Поверхности, которые просят не засыпать (видео, звонок).
+    pub inhibitors: HashSet<WlSurface>,
+    pub idle: Idle,
     /// Настройки мышей и тачпадов: применяются, когда устройство появляется.
     pub mouse: PointerConfig,
     pub touchpad: PointerConfig,
@@ -145,6 +160,9 @@ impl Alchemist {
         let layer_shell_state = WlrLayerShellState::new::<Self>(&dh);
         let xdg_decoration_state = XdgDecorationState::new::<Self>(&dh);
         let cursor_shape_state = CursorShapeManagerState::new::<Self>(&dh);
+        let session_lock_state = SessionLockManagerState::new::<Self, _>(&dh, |_| true);
+        let idle_notifier_state = IdleNotifierState::new(&dh, event_loop.handle());
+        let idle_inhibit_state = IdleInhibitManagerState::new::<Self>(&dh);
         let mut seat_state = SeatState::new();
 
         let mut seat: Seat<Self> = seat_state.new_wl_seat(&dh, "seat0");
@@ -192,6 +210,13 @@ impl Alchemist {
             _cursor_shape_state: cursor_shape_state,
             exclusive_layer: None,
             decorations: setup.decorations,
+            session_lock_state,
+            lock: None,
+            lock_surfaces: LockSurfaces::new(),
+            idle_notifier_state,
+            _idle_inhibit_state: idle_inhibit_state,
+            inhibitors: HashSet::new(),
+            idle: Idle::new(setup.idle),
             mouse: setup.input.mouse.clone(),
             touchpad: setup.input.touchpad.clone(),
             backend: None,
@@ -414,6 +439,7 @@ impl Alchemist {
     /// монитора в фокусе — ничего не теряется.
     pub fn monitor_removed(&mut self, output: &Output) {
         self.close_layers(output);
+        self.lock_surfaces.remove(&output.name());
         let Some(gone) = self.monitors.remove(&output.name()) else {
             return;
         };
@@ -533,7 +559,7 @@ impl Alchemist {
     /// если так в конфиге. Окно, видное не целиком, фокус не забирает: макет
     /// сдвинул бы ленту к нему, и под курсором оказалось бы другое окно.
     pub fn hover(&mut self, pos: LogicalPoint<f64, Logical>) {
-        if self.seat.get_pointer().unwrap().is_grabbed() {
+        if self.is_locked() || self.seat.get_pointer().unwrap().is_grabbed() {
             return;
         }
         let Some(index) = self.monitors.at(pos.x, pos.y) else {
@@ -677,7 +703,7 @@ impl Alchemist {
     /// Клавиатура — окну `id`; активным рисуется оно же. Пока клавиатуру
     /// держит лаунчер, окно лишь запоминается.
     fn keyboard_focus(&mut self, id: Option<WindowId>) {
-        if self.exclusive_layer.is_none() {
+        if self.exclusive_layer.is_none() && !self.is_locked() {
             let surface = id
                 .and_then(|id| self.windows.get(&id))
                 .and_then(|w| w.toplevel())
@@ -774,6 +800,9 @@ impl Alchemist {
         &self,
         pos: LogicalPoint<f64, Logical>,
     ) -> Option<(WlSurface, LogicalPoint<f64, Logical>)> {
+        if self.is_locked() {
+            return self.lock_surface_under(pos);
+        }
         let above = |layers: &[Layer]| {
             self.layer_surface_under(pos, layers)
                 .map(|(surface, at, _)| (surface, at))
@@ -833,6 +862,8 @@ impl Alchemist {
                 self.set_layout(&next);
             }
             Action::Layout(command) => self.layout_command(command),
+            Action::Lock => self.lock_now(),
+            Action::ScreenOff => self.screen_off_now(),
         }
     }
 

@@ -24,6 +24,17 @@ pub const BTN_LEFT: u32 = 0x110;
 
 impl Alchemist {
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
+        // Отпущенная клавиша или кнопка не будит: иначе screen-off по
+        // сочетанию тут же зажёг бы мониторы обратно.
+        let wakes = match &event {
+            InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. } => false,
+            InputEvent::Keyboard { event } => event.state() == KeyState::Pressed,
+            InputEvent::PointerButton { event } => event.state() == ButtonState::Pressed,
+            _ => true,
+        };
+        if wakes {
+            self.activity();
+        }
         match event {
             InputEvent::Keyboard { event } => {
                 self.on_key(event.key_code(), event.state(), Event::time_msec(&event));
@@ -126,6 +137,10 @@ impl Alchemist {
                 let vt = (modified - keysyms::KEY_XF86Switch_VT_1 + 1) as i32;
                 return FilterResult::Intercept(Some(Action::SwitchVt(vt)));
             }
+            // Под блокировкой сочетаний нет: всё — блокировщику.
+            if data.is_locked() {
+                return FilterResult::Forward;
+            }
             // Латинское значение клавиши: сочетания работают и в русской раскладке.
             let sym = keysym.raw_latin_sym_or_raw_current_sym();
             let mods = Mods::from(mods);
@@ -151,6 +166,9 @@ impl Alchemist {
     fn on_press(&mut self, button: u32, serial: Serial) {
         let pointer = self.seat.get_pointer().unwrap();
         let location = pointer.current_location();
+        if self.is_locked() {
+            return;
+        }
         self.focus_monitor_at(location);
         // Панель или лаунчер над окнами: клавиатура — им, если просят.
         if let Some((_, _, layer)) =

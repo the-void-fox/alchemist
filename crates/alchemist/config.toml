@@ -73,9 +73,20 @@ workspace-slide = "horizontal"   # или vertical
 # Замедлить все анимации во столько раз — чтобы разглядеть и настроить.
 slowdown = 1.0
 
+# Бездействие: секунды без мыши и клавиатуры, 0 — никогда. Видео и звонки
+# могут запретить и то и другое. Свой swayidle тоже работает.
+[idle]
+lock = 0                       # запустить lock-command
+screen-off = 600               # погасить мониторы; любой ввод зажжёт
+# Блокировщик с ext-session-lock: swaylock, hyprlock, gtklock. Пока сеанс
+# заблокирован, сочетания не работают (кроме Ctrl+Alt+F1…F12). Блокировщик
+# упал — экраны остаются чёрными: запусти его снова, хоть с другой консоли:
+# WAYLAND_DISPLAY=wayland-1 swaylock
+lock-command = "swaylock -f"
+
 # Сочетание = действие. Действия ядра: spawn КОМАНДА (через sh -c), close,
-# quit, workspace N, move-to-workspace N, layout ИМЯ, layout-next, focus и
-# move со стороной (left, right, up, down). Остальное — команды макетов:
+# quit, lock, screen-off, workspace N, move-to-workspace N, layout ИМЯ,
+# layout-next, focus и move со стороной (left, right, up, down). Остальное — команды макетов:
 # команду, которой текущий макет не знает, он пропускает.
 # Перетащить окно: Mod + левая кнопка мыши (если макет это умеет).
 # Фокус и окно, упёршиеся в край стола, переходят на соседний монитор (курсор —
@@ -84,6 +95,7 @@ slowdown = 1.0
 "Mod+Return" = "spawn ${TERMINAL:-foot}"
 "Mod+Q" = "close"
 "Mod+Shift+E" = "quit"
+"Mod+Escape" = "lock"
 
 "Mod+Space" = "layout-next"
 "Mod+S" = "layout scrolling"

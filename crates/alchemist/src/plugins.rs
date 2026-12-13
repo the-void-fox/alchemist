@@ -33,6 +33,7 @@ const RESERVED: &[&str] = &[
     "input",
     "outputs",
     "animations",
+    "idle",
     "binds",
 ];
 

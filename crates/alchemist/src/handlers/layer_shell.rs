@@ -140,6 +140,10 @@ impl Alchemist {
     /// Слой, который хочет клавиатуру целиком (лаунчер, меню выключения):
     /// пока он на экране, клавиатура у него. Ушёл — возвращается окну.
     pub fn update_layer_focus(&mut self) {
+        // Под блокировкой клавиатура только у блокировщика.
+        if self.is_locked() {
+            return;
+        }
         let mut exclusive = None;
         for output in self.space.outputs() {
             let map = layer_map_for_output(output);
@@ -185,7 +189,8 @@ impl Alchemist {
 
     /// Щелчок по слою: если он принимает клавиатуру, она — ему.
     pub fn click_layer(&mut self, layer: &LayerSurface) {
-        if self.exclusive_layer.is_none() && layer.can_receive_keyboard_focus() {
+        if self.exclusive_layer.is_none() && !self.is_locked() && layer.can_receive_keyboard_focus()
+        {
             self.set_keyboard(Some(layer.wl_surface().clone()));
         }
     }

@@ -6,6 +6,7 @@ mod binds;
 mod config;
 mod grabs;
 mod handlers;
+mod idle;
 mod input;
 mod monitors;
 mod plugins;
@@ -128,6 +129,7 @@ fn main() -> Result<()> {
         input: config.input,
         animations: config.animations,
         decorations: config.decorations,
+        idle: config.idle,
     };
     let mut state = Alchemist::new(&mut event_loop, display, setup)?;
     if nested {
@@ -135,6 +137,9 @@ fn main() -> Result<()> {
     } else {
         backend::udev::init(&mut event_loop, &mut state, config.outputs)?;
     }
+
+    // Отсчёт бездействия — с запуска, а не с первого движения мыши.
+    state.arm_idle_timer();
 
     info!("WAYLAND_DISPLAY={}", state.socket_name.to_string_lossy());
     if let Some((program, rest)) = args.command.split_first() {

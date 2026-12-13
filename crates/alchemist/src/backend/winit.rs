@@ -117,6 +117,7 @@ impl Alchemist {
         };
         self.backend = Some(backend);
         if let Some(output) = output {
+            self.lock_frame_shown(&output.name());
             self.send_frames(&output);
         }
         if self.animations_continue() {
