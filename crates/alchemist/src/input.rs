@@ -58,23 +58,7 @@ impl Alchemist {
                 self.hover(location);
             }
             InputEvent::PointerButton { event } => {
-                let serial = SERIAL_COUNTER.next_serial();
-                let button = event.button_code();
-                let state = event.state();
-                let pointer = self.seat.get_pointer().unwrap();
-                if state == ButtonState::Pressed && !pointer.is_grabbed() {
-                    self.on_press(button, serial);
-                }
-                pointer.button(
-                    self,
-                    &ButtonEvent {
-                        button,
-                        state,
-                        serial,
-                        time: event.time_msec(),
-                    },
-                );
-                pointer.frame(self);
+                self.on_button(event.button_code(), event.state(), event.time_msec());
             }
             InputEvent::PointerAxis { event } => {
                 let source = event.source();
@@ -103,6 +87,25 @@ impl Alchemist {
             }
             _ => {}
         }
+    }
+
+    /// Кнопка мыши: от устройства или от скрипта (IPC).
+    pub fn on_button(&mut self, button: u32, state: ButtonState, time: u32) {
+        let serial = SERIAL_COUNTER.next_serial();
+        let pointer = self.seat.get_pointer().unwrap();
+        if state == ButtonState::Pressed && !pointer.is_grabbed() {
+            self.on_press(button, serial);
+        }
+        pointer.button(
+            self,
+            &ButtonEvent {
+                button,
+                state,
+                serial,
+                time,
+            },
+        );
+        pointer.frame(self);
     }
 
     /// Курсор — в точку `location`; фокус от этого не меняется.

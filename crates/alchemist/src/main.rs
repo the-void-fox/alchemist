@@ -163,7 +163,7 @@ fn main() -> Result<()> {
 
     info!("WAYLAND_DISPLAY={}", state.socket_name.to_string_lossy());
     // Сокет — до первой программы: путь к нему у неё в окружении.
-    state.ipc = ipc::Ipc::start(&state.socket_name.clone(), &state.loop_handle);
+    state.ipc = ipc::Ipc::start(&state.socket_name.clone(), &state.loop_handle, &config.ipc);
     // Порталам и службам пользователя — наш дисплей. Останавливается при
     // выходе, раньше состояния: объявлен после него.
     let _session = (!nested).then(|| session::Session::start(state.session_env()));

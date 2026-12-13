@@ -10,6 +10,8 @@
 //! {"focus-window": 5}   {"close-window": 5}
 //! {"focus-workspace": {"monitor": "DP-3", "number": 2}}
 //! "events"    поток: сразу всё состояние, дальше — что изменилось
+//! {"pointer": {"move": {"x": 100, "y": 20}}}   {"pointer": {"click": "left"}}
+//!             мышь — только с `[ipc] pointer = true`
 //! ```
 //!
 //! Каждый клиент — в своём потоке; в цикл композитора приходят только
@@ -35,9 +37,14 @@ use alchemist_api::WindowId;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use smithay::reexports::calloop::{
-    LoopHandle,
-    channel::{self, Event as ChannelEvent},
+use smithay::{
+    backend::input::{Axis, AxisSource, ButtonState},
+    input::pointer::AxisFrame,
+    reexports::calloop::{
+        LoopHandle,
+        channel::{self, Event as ChannelEvent},
+    },
+    utils::{Clock, Monotonic, Point},
 };
 use tracing::{debug, info, warn};
 
@@ -65,6 +72,52 @@ pub enum Request {
     Windows,
     Focus,
     Events,
+    /// Мышь, как от устройства: для автоматических проверок. Только с
+    /// `[ipc] pointer = true`.
+    Pointer(Pointer),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Pointer {
+    /// Курсор — в точку общего пространства мониторов (x, y из monitors).
+    Move {
+        x: f64,
+        y: f64,
+    },
+    Press(MouseButton),
+    Release(MouseButton),
+    /// Нажать и отпустить.
+    Click(MouseButton),
+    /// Колесо, в шагах; вниз — больше нуля.
+    Scroll(f64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MouseButton {
+    Left,
+    Right,
+    Middle,
+}
+
+impl MouseButton {
+    /// Код кнопки (linux/input-event-codes.h).
+    fn code(self) -> u32 {
+        match self {
+            Self::Left => 0x110,
+            Self::Right => 0x111,
+            Self::Middle => 0x112,
+        }
+    }
+}
+
+/// Таблица `[ipc]` конфига.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct IpcConfig {
+    /// Разрешить запросы `pointer`.
+    pub pointer: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -150,13 +203,22 @@ pub struct Ipc {
     sent: Sent,
     /// Окно сменило заголовок или app_id.
     titles_changed: bool,
+    /// Можно ли скриптам водить мышью.
+    pointer: bool,
 }
 
 impl Ipc {
     /// Открыть сокет. Не вышло — Alchemist работает и без него.
-    pub fn start(socket_name: &OsStr, handle: &LoopHandle<'static, Alchemist>) -> Option<Self> {
+    pub fn start(
+        socket_name: &OsStr,
+        handle: &LoopHandle<'static, Alchemist>,
+        config: &IpcConfig,
+    ) -> Option<Self> {
         match Self::bind(socket_name, handle) {
-            Ok(ipc) => Some(ipc),
+            Ok(mut ipc) => {
+                ipc.pointer = config.pointer;
+                Some(ipc)
+            }
             Err(e) => {
                 warn!("IPC: {e:#}");
                 None
@@ -201,6 +263,7 @@ impl Ipc {
             subscribers: Vec::new(),
             sent: Sent::default(),
             titles_changed: false,
+            pointer: false,
         })
     }
 
@@ -345,8 +408,49 @@ impl Alchemist {
             Request::Windows => serde_json::to_value(self.window_states())?,
             Request::Focus => serde_json::to_value(self.focus_state(&self.window_states()))?,
             Request::Events => bail!("events — только первым запросом в соединении"),
+            Request::Pointer(pointer) => {
+                if !self.ipc.as_ref().is_some_and(|ipc| ipc.pointer) {
+                    bail!("мышь по IPC выключена; включает её [ipc] pointer = true");
+                }
+                self.ipc_pointer(pointer)?;
+                Value::Null
+            }
         };
         Ok(value)
+    }
+
+    fn ipc_pointer(&mut self, request: Pointer) -> Result<()> {
+        // Время — по тем же часам, что у libinput.
+        let time = Clock::<Monotonic>::new().now().as_millis();
+        self.activity();
+        match request {
+            Pointer::Move { x, y } => {
+                if self.monitors.at(x, y).is_none() {
+                    bail!("точка {x}, {y} — не на мониторе");
+                }
+                let location = Point::from((x, y));
+                self.pointer_to(location, time);
+                self.hover(location);
+            }
+            Pointer::Press(button) => self.on_button(button.code(), ButtonState::Pressed, time),
+            Pointer::Release(button) => {
+                self.on_button(button.code(), ButtonState::Released, time);
+            }
+            Pointer::Click(button) => {
+                self.on_button(button.code(), ButtonState::Pressed, time);
+                self.on_button(button.code(), ButtonState::Released, time);
+            }
+            Pointer::Scroll(steps) => {
+                let frame = AxisFrame::new(time)
+                    .source(AxisSource::Wheel)
+                    .value(Axis::Vertical, steps * 15.0)
+                    .v120(Axis::Vertical, (steps * 120.0).round() as i32);
+                let pointer = self.seat.get_pointer().unwrap();
+                pointer.axis(self, frame);
+                pointer.frame(self);
+            }
+        }
+        Ok(())
     }
 
     /// Окно сменило заголовок или app_id: подписчикам — новый список окон.
@@ -485,8 +589,34 @@ alchemist msg [--json] ЗАПРОС — спросить запущенный Al
   focus-window ID | close-window ID         окно по номеру из windows
   focus-workspace МОНИТОР НОМЕР             стол на этом мониторе
   events                                    поток событий, строками JSON
+  pointer move X Y | pointer scroll ШАГИ    мышь, как от устройства; только с
+  pointer press|release|click [КНОПКА]      [ipc] pointer = true; КНОПКА —
+                                            left (по умолчанию), right, middle
 
 --json — ответ как есть, для скриптов (jq). Сокет — из $ALCHEMIST_SOCKET.";
+
+fn pointer_request(words: &[&str]) -> Result<Pointer> {
+    let button = |name: Option<&&str>| -> Result<MouseButton> {
+        let name = name.copied().unwrap_or("left");
+        serde_json::from_value(Value::String(name.into()))
+            .map_err(|_| anyhow::anyhow!("кнопки «{name}» нет: left, right, middle"))
+    };
+    let number = |s: &str| {
+        s.parse::<f64>()
+            .with_context(|| format!("«{s}» — не число"))
+    };
+    Ok(match words {
+        ["move", x, y] => Pointer::Move {
+            x: number(x)?,
+            y: number(y)?,
+        },
+        ["press", rest @ ..] if rest.len() <= 1 => Pointer::Press(button(rest.first())?),
+        ["release", rest @ ..] if rest.len() <= 1 => Pointer::Release(button(rest.first())?),
+        ["click", rest @ ..] if rest.len() <= 1 => Pointer::Click(button(rest.first())?),
+        ["scroll", steps] => Pointer::Scroll(number(steps)?),
+        _ => bail!("непонятный запрос мыши; см. alchemist msg --help"),
+    })
+}
 
 pub fn msg(args: &[String]) -> Result<()> {
     let (json, args) = match args {
@@ -511,6 +641,7 @@ pub fn msg(args: &[String]) -> Result<()> {
             monitor: monitor.to_string(),
             number: number.parse().context("НОМЕР — число")?,
         },
+        ["pointer", rest @ ..] => Request::Pointer(pointer_request(rest)?),
         _ => bail!("непонятный запрос; см. alchemist msg --help"),
     };
 
@@ -624,6 +755,47 @@ mod tests {
                 .unwrap();
         assert!(matches!(r, Request::FocusWorkspace { number: 2, .. }));
         assert!(serde_json::from_str::<Request>("\"window\"").is_err());
+    }
+
+    #[test]
+    fn pointer_requests_parse() {
+        let r: Request =
+            serde_json::from_str(r#"{"pointer": {"move": {"x": 10, "y": 20.5}}}"#).unwrap();
+        assert!(matches!(
+            r,
+            Request::Pointer(Pointer::Move { x: 10.0, y: 20.5 })
+        ));
+        let r: Request = serde_json::from_str(r#"{"pointer": {"click": "right"}}"#).unwrap();
+        assert!(matches!(
+            r,
+            Request::Pointer(Pointer::Click(MouseButton::Right))
+        ));
+
+        // Как их пишут в alchemist msg.
+        assert_eq!(
+            pointer_request(&["move", "10", "20.5"]).unwrap(),
+            Pointer::Move { x: 10.0, y: 20.5 }
+        );
+        assert_eq!(
+            pointer_request(&["press"]).unwrap(),
+            Pointer::Press(MouseButton::Left)
+        );
+        assert_eq!(
+            pointer_request(&["release", "middle"]).unwrap(),
+            Pointer::Release(MouseButton::Middle)
+        );
+        assert_eq!(
+            pointer_request(&["scroll", "-2"]).unwrap(),
+            Pointer::Scroll(-2.0)
+        );
+        assert!(pointer_request(&["click", "fourth"]).is_err());
+        assert!(pointer_request(&["move", "10"]).is_err());
+    }
+
+    #[test]
+    fn pointer_is_off_by_default() {
+        let config: crate::config::Config = toml::from_str(crate::config::DEFAULT).unwrap();
+        assert!(!config.ipc.pointer);
     }
 
     #[test]

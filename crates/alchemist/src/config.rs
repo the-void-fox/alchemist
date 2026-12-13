@@ -12,7 +12,8 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
 use crate::{
-    animation::AnimationConfig, idle::IdleConfig, rules::RuleConfig, xwayland::XwaylandConfig,
+    animation::AnimationConfig, idle::IdleConfig, ipc::IpcConfig, rules::RuleConfig,
+    xwayland::XwaylandConfig,
 };
 
 pub const DEFAULT: &str = include_str!("../config.toml");
@@ -40,6 +41,8 @@ pub struct Config {
     /// Команды при запуске, каждая через `sh -c`.
     #[serde(default)]
     pub autostart: Vec<String>,
+    #[serde(default)]
+    pub ipc: IpcConfig,
     pub binds: BTreeMap<String, String>,
     /// Остальные таблицы — настройки плагинов, по имени плагина.
     #[serde(flatten)]

@@ -91,6 +91,13 @@ screen-off = 600               # погасить мониторы; любой �
 # WAYLAND_DISPLAY=wayland-1 swaylock
 lock-command = "swaylock -f"
 
+# Сокет для скриптов и панели: alchemist msg.
+[ipc]
+# Скрипты водят мышью: alchemist msg pointer move/click/scroll. Это для
+# автоматических проверок. Включённым не оставлять: любая программа сеанса
+# сможет нажимать за вас, хоть «Разрешить» в окне портала.
+pointer = false
+
 # X11-программы (Steam, старые игры) — через xwayland-satellite: он
 # запустится сам, когда первая из них откроется. Пакет Nix знает, где он;
 # собранный без Nix Alchemist ищет его в PATH. Нет satellite — нет X11.
