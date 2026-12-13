@@ -273,6 +273,7 @@ impl Alchemist {
             .env("WAYLAND_DISPLAY", &self.socket_name)
             .env_remove("DISPLAY")
             .stdin(Stdio::null());
+        crate::signals::unblock_on_exec(&mut process);
         // SAFETY: между fork и exec — только fcntl, он async-signal-safe.
         // Сокеты открыты с CLOEXEC; satellite должен их унаследовать.
         unsafe {

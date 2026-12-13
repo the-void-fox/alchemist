@@ -4,11 +4,16 @@
 //!
 //! Сигналы блокируются в самом начале, пока потоков нет (новые наследуют
 //! маску), и приходят в цикл событий через signalfd. Запущенным программам
-//! маска не достаётся: std сбрасывает её перед exec.
+//! маску снимаем сами (`unblock_on_exec`): std её не сбрасывает, и без этого
+//! они не завершались бы ни по `kill`, ни по Ctrl+C.
 
 use std::{
     io,
-    os::fd::{FromRawFd, OwnedFd},
+    os::{
+        fd::{FromRawFd, OwnedFd},
+        unix::process::CommandExt,
+    },
+    process::Command,
     ptr,
 };
 
@@ -46,6 +51,23 @@ pub fn block() -> Result<OwnedFd> {
     }
 }
 
+/// Программа, которую запускаем, получит чистую маску сигналов, а не нашу.
+/// Звать у каждой `Command`, что запускает Alchemist.
+pub fn unblock_on_exec(command: &mut Command) -> &mut Command {
+    // SAFETY: между fork и exec — только sigemptyset и pthread_sigmask, они
+    // async-signal-safe и не выделяют память.
+    unsafe {
+        command.pre_exec(|| {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            match libc::pthread_sigmask(libc::SIG_SETMASK, &set, ptr::null_mut()) {
+                0 => Ok(()),
+                error => Err(io::Error::from_raw_os_error(error)),
+            }
+        })
+    }
+}
+
 /// Сигнал пришёл — остановить цикл событий.
 pub fn listen(fd: OwnedFd, handle: &LoopHandle<'static, Alchemist>) -> Result<()> {
     handle
@@ -65,4 +87,36 @@ pub fn listen(fd: OwnedFd, handle: &LoopHandle<'static, Alchemist>) -> Result<()
         )
         .map_err(|e| anyhow!("сигналы: {e}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Маска сигналов процесса по /proc: поле SigBlk, шестнадцатеричное.
+    fn blocked(command: &mut Command) -> u64 {
+        let out = command.arg("/proc/self/status").output().unwrap();
+        let status = String::from_utf8(out.stdout).unwrap();
+        let line = status.lines().find(|l| l.starts_with("SigBlk:")).unwrap();
+        u64::from_str_radix(line["SigBlk:".len()..].trim(), 16).unwrap()
+    }
+
+    #[test]
+    fn children_do_not_inherit_blocked_signals() {
+        // Поток теста — как главный поток Alchemist: SIGTERM заблокирован.
+        // SAFETY: маска только этого потока; sigset_t заполнен sigemptyset.
+        unsafe {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            libc::sigaddset(&mut set, libc::SIGTERM);
+            libc::pthread_sigmask(libc::SIG_BLOCK, &set, ptr::null_mut());
+        }
+        let term = 1 << (libc::SIGTERM - 1);
+        assert_ne!(
+            blocked(&mut Command::new("cat")) & term,
+            0,
+            "std маску передаёт — потому и нужен unblock_on_exec"
+        );
+        assert_eq!(blocked(unblock_on_exec(&mut Command::new("cat"))), 0);
+    }
 }

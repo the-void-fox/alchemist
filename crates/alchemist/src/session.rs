@@ -58,7 +58,7 @@ impl Drop for Session {
 
 fn run(program: &str, args: &[&str]) -> bool {
     debug!(program, ?args, "сеанс");
-    let status = Command::new(program)
+    let status = crate::signals::unblock_on_exec(&mut Command::new(program))
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

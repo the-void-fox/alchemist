@@ -1144,6 +1144,7 @@ impl Alchemist {
         // не должны уйти во внешний сеанс.
         process.env_remove("DISPLAY").stdin(Stdio::null());
         process.envs(self.session_env());
+        crate::signals::unblock_on_exec(&mut process);
         match process.spawn() {
             // Ждём в отдельном потоке, иначе завершившийся процесс останется зомби.
             Ok(mut child) => {
