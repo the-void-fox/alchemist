@@ -62,6 +62,7 @@ use crate::{
     config::{Decorations, InputConfig, PointerConfig},
     handlers::session_lock::{Lock, LockSurfaces},
     idle::{Idle, IdleConfig},
+    ipc::{self, Ipc},
     monitors::Monitors,
     plugins::{Layouts, Registry},
     rules::Rules,
@@ -131,6 +132,8 @@ pub struct Alchemist {
     pub xwayland: Option<Xwayland>,
     /// Снимки экрана, ждущие кадра.
     pub screencopy: Screencopy,
+    /// Сокет для скриптов и панели.
+    pub ipc: Option<Ipc>,
     /// Настройки мышей и тачпадов: применяются, когда устройство появляется.
     pub mouse: PointerConfig,
     pub touchpad: PointerConfig,
@@ -260,6 +263,7 @@ impl Alchemist {
             _relative_pointer_state: relative_pointer_state,
             xwayland: None,
             screencopy,
+            ipc: None,
             mouse: setup.input.mouse.clone(),
             touchpad: setup.input.touchpad.clone(),
             backend: None,
@@ -345,7 +349,7 @@ impl Alchemist {
         self.windows.insert(id, window);
     }
 
-    fn info(&self, id: WindowId) -> WindowInfo {
+    pub fn info(&self, id: WindowId) -> WindowInfo {
         let mut info = WindowInfo::new(id);
         if let Some(toplevel) = self.windows.get(&id).and_then(|w| w.toplevel()) {
             with_states(toplevel.wl_surface(), |states| {
@@ -1121,6 +1125,9 @@ impl Alchemist {
         if let Some(display) = self.x_display() {
             env.push(("DISPLAY", display.into()));
         }
+        if let Some(ipc) = &self.ipc {
+            env.push((ipc::SOCKET_VAR, ipc.path().to_string_lossy().into_owned()));
+        }
         env
     }
 
@@ -1184,6 +1191,21 @@ impl Alchemist {
     }
 
     /// Открыть на мониторе в фокусе его стол номер `number` (с нуля).
+    /// Стол `number` (с 1) на мониторе `name` — для панели на этом мониторе.
+    pub fn show_workspace_on(&mut self, name: &str, number: usize) -> anyhow::Result<()> {
+        let Some(index) = self.monitors.iter().position(|m| m.name == name) else {
+            anyhow::bail!("монитора {name} нет");
+        };
+        if !(1..=WORKSPACES).contains(&number) {
+            anyhow::bail!("столы — от 1 до {}", WORKSPACES);
+        }
+        if self.monitors.focused_index() != Some(index) {
+            self.focus_monitor(index, false);
+        }
+        self.switch_workspace(number - 1);
+        Ok(())
+    }
+
     fn switch_workspace(&mut self, number: usize) {
         let Some((from, to)) = self.monitors.show(number) else {
             return;

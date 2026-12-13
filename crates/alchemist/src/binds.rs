@@ -121,6 +121,14 @@ pub fn parse(
     Ok(out)
 }
 
+/// Действие строкой, как в [binds], — для IPC. Действие незагруженного
+/// плагина — ошибка, а не пропуск.
+pub fn action(s: &str, registry: &Registry) -> Result<Action> {
+    let action = parse_action(s)?;
+    available(&action, registry).map_err(anyhow::Error::msg)?;
+    Ok(action)
+}
+
 /// Есть ли загруженный плагин, который выполнит это действие.
 fn available(action: &Action, registry: &Registry) -> Result<(), String> {
     match action {

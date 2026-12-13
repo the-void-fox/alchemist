@@ -8,6 +8,7 @@ mod grabs;
 mod handlers;
 mod idle;
 mod input;
+mod ipc;
 mod monitors;
 mod plugins;
 mod rules;
@@ -35,6 +36,8 @@ alchemist — Wayland-композитор, в котором раскладку
 
   alchemist [--config ПУТЬ] [-- КОМАНДА…]   запустить; КОМАНДА откроется внутри
   alchemist --check [--config ПУТЬ]         проверить конфиг и показать плагины
+  alchemist msg ЗАПРОС…                     спросить запущенный или дать команду
+                                            (alchemist msg --help)
 
 Запущенный с текстовой консоли (TTY) — сам выводит картинку на мониторы.
 Запущенный в графическом сеансе — открывается окном внутри него.
@@ -81,6 +84,10 @@ fn parse_args() -> Result<Option<Args>> {
 }
 
 fn main() -> Result<()> {
+    let argv: Vec<String> = env::args().skip(1).collect();
+    if let Some(("msg", rest)) = argv.split_first().map(|(a, rest)| (a.as_str(), rest)) {
+        return ipc::msg(rest);
+    }
     // Журнал — в stderr: stdout остаётся для --check.
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
@@ -155,6 +162,8 @@ fn main() -> Result<()> {
     state.xwayland = xwayland::Xwayland::setup(&config.xwayland, &state.loop_handle);
 
     info!("WAYLAND_DISPLAY={}", state.socket_name.to_string_lossy());
+    // Сокет — до первой программы: путь к нему у неё в окружении.
+    state.ipc = ipc::Ipc::start(&state.socket_name.clone(), &state.loop_handle);
     // Порталам и службам пользователя — наш дисплей. Останавливается при
     // выходе, раньше состояния: объявлен после него.
     let _session = (!nested).then(|| session::Session::start(state.session_env()));
@@ -173,6 +182,7 @@ fn main() -> Result<()> {
     event_loop.run(None, &mut state, |state| {
         state.space.refresh();
         state.popups.cleanup();
+        state.ipc_events();
         let _ = state.display_handle.flush_clients();
     })?;
     Ok(())

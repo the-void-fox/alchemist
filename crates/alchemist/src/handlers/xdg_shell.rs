@@ -23,6 +23,14 @@ impl XdgShellHandler for Alchemist {
         &mut self.xdg_shell_state
     }
 
+    fn title_changed(&mut self, _: ToplevelSurface) {
+        self.ipc_titles_changed();
+    }
+
+    fn app_id_changed(&mut self, _: ToplevelSurface) {
+        self.ipc_titles_changed();
+    }
+
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         // Многие программы перед закрытием сначала убирают картинку (пустой
         // буфер), и к закрытию снимать уже нечего. Снимаем до того, как

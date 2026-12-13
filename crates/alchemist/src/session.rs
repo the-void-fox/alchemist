@@ -45,7 +45,13 @@ impl Drop for Session {
         // Чтобы следующая служба не пошла к закрытому дисплею.
         run(
             "systemctl",
-            &["--user", "unset-environment", "WAYLAND_DISPLAY", "DISPLAY"],
+            &[
+                "--user",
+                "unset-environment",
+                "WAYLAND_DISPLAY",
+                "DISPLAY",
+                crate::ipc::SOCKET_VAR,
+            ],
         );
     }
 }
