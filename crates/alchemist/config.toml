@@ -91,9 +91,31 @@ lock-command = "swaylock -f"
 enable = true
 # command = "xwayland-satellite"   # своя сборка satellite
 
+# Правила окон: проверяются, когда окно появляется; подходят все, у которых
+# совпали app-id и title (регулярные выражения, ищутся в любом месте строки:
+# точно — "^steam$"), и последнее перекрывает предыдущие. app_id окна виден
+# в журнале: «новое окно». Что можно задать:
+#   workspace = N         — открыть на столе N (стол не переключается)
+#   monitor = "HDMI-A-1"  — на этом мониторе
+#   floating = true       — плавать поверх макета (false — в макет, даже
+#                           диалог: диалоги и окна неизменного размера
+#                           плавают сами)
+#   fullscreen = true     — весь монитор
+#   maximized = true      — всё место без панелей
+#
+# [[rules]]
+# app-id = "^steam$"
+# workspace = 5
+#
+# [[rules]]
+# title = "^Picture-in-Picture$"
+# floating = true
+
 # Сочетание = действие. Действия ядра: spawn КОМАНДА (через sh -c), close,
-# quit, lock, screen-off, workspace N, move-to-workspace N, layout ИМЯ,
-# layout-next, focus и move со стороной (left, right, up, down). Остальное — команды макетов:
+# quit, lock, screen-off, fullscreen, maximize, float, workspace N,
+# move-to-workspace N, layout ИМЯ, layout-next, focus и move со стороной
+# (left, right, up, down). Плавающее окно ядро ведёт само: focus — к
+# ближайшему окну, move — сдвиг, center — в середину. Остальное — команды макетов:
 # команду, которой текущий макет не знает, он пропускает.
 # Перетащить окно: Mod + левая кнопка мыши (если макет это умеет).
 # Фокус и окно, упёршиеся в край стола, переходят на соседний монитор (курсор —
@@ -103,6 +125,9 @@ enable = true
 "Mod+Q" = "close"
 "Mod+Shift+E" = "quit"
 "Mod+Escape" = "lock"
+"Mod+Shift+F" = "fullscreen"
+"Mod+M" = "maximize"
+"Mod+Shift+T" = "float"
 
 "Mod+Space" = "layout-next"
 "Mod+S" = "layout scrolling"

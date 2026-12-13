@@ -42,6 +42,7 @@ use smithay::{
         selection::data_device::DataDeviceState,
         selection::primary_selection::PrimarySelectionState,
         session_lock::SessionLockManagerState,
+        shell::xdg::SurfaceCachedState,
         shell::{
             wlr_layer::{Layer, WlrLayerShellState},
             xdg::{XdgShellState, XdgToplevelSurfaceData, decoration::XdgDecorationState},
@@ -63,7 +64,8 @@ use crate::{
     idle::{Idle, IdleConfig},
     monitors::Monitors,
     plugins::{Layouts, Registry},
-    workspace::{Env, Workspace},
+    rules::Rules,
+    workspace::{Cover, Env, Kind, Workspace},
     xwayland::Xwayland,
 };
 
@@ -81,6 +83,7 @@ pub struct Setup {
     pub animations: AnimationConfig,
     pub decorations: Decorations,
     pub idle: IdleConfig,
+    pub rules: Rules,
 }
 
 pub struct Alchemist {
@@ -143,6 +146,11 @@ pub struct Alchemist {
     pub windows: HashMap<WindowId, Window>,
     /// Геометрия окна при последней раскладке: изменилась — раскладываем заново.
     geometries: HashMap<WindowId, Rectangle<i32, Logical>>,
+    /// Правила окон из конфига.
+    rules: Rules,
+    /// Окно попросило весь экран (или развернуться) раньше, чем появилось
+    /// на столе: так открываются игры и плееры.
+    wanted_cover: HashMap<WindowId, Cover>,
     next_window: u64,
     /// Столы всех мониторов. У монитора свои девять (см. `monitors`).
     pub workspaces: Vec<Workspace>,
@@ -255,6 +263,8 @@ impl Alchemist {
             suppressed: HashSet::new(),
             windows: HashMap::new(),
             geometries: HashMap::new(),
+            rules: setup.rules,
+            wanted_cover: HashMap::new(),
             next_window: 1,
             workspaces,
             monitors: Monitors::default(),
@@ -352,11 +362,7 @@ impl Alchemist {
         };
         if !toplevel.is_initial_configure_sent() {
             if self.workspace_of(id).is_none() {
-                let info = self.info(id);
-                debug!(?info, "новое окно");
-                let active = self.active;
-                self.with_workspace(active, |ws, env| ws.add(&info, env));
-                self.focus_window(Some(id));
+                self.place_new_window(id, window);
             }
             toplevel.send_configure();
             return;
@@ -375,6 +381,140 @@ impl Alchemist {
         if previous != Some(geometry) {
             self.relayout();
         }
+    }
+
+    /// Куда ставить новое окно и каким: правила, потом сами окна — диалоги
+    /// (у окна есть родитель) и окна неизменного размера плавают.
+    fn place_new_window(&mut self, id: WindowId, window: &Window) {
+        let info = self.info(id);
+        let decision = self.rules.decide(&info);
+        let floating = decision.floating.unwrap_or_else(|| wants_to_float(window));
+        let cover = match decision.cover {
+            Some(cover) => cover,
+            None => self.wanted_cover.remove(&id),
+        };
+        self.wanted_cover.remove(&id);
+        let monitor = decision
+            .monitor
+            .as_deref()
+            .and_then(|name| self.monitors.by_name(name))
+            .or(self.monitors.focused());
+        let ws = monitor
+            .map(|m| match decision.workspace {
+                Some(n) => m.workspaces.get(n).copied().unwrap_or(m.workspace()),
+                None => m.workspace(),
+            })
+            .unwrap_or(self.active);
+        debug!(?info, ws = ws + 1, floating, ?cover, "новое окно");
+        self.with_workspace(ws, |w, env| w.add(&info, env, Kind { floating, cover }));
+        if ws == self.active {
+            self.focus_window(Some(id));
+        } else {
+            // Стол не в фокусе: окно ждёт там, фокус не трогаем.
+            self.relayout();
+        }
+    }
+
+    /// Закрыть стол окном (весь экран, развернуть) или открыть обратно.
+    /// Окно ещё не на столе — запомним до его появления.
+    pub fn set_cover(&mut self, id: WindowId, cover: Option<Cover>) {
+        let Some(ws) = self.workspace_of(id) else {
+            match cover {
+                Some(cover) => self.wanted_cover.insert(id, cover),
+                None => self.wanted_cover.remove(&id),
+            };
+            return;
+        };
+        self.workspaces[ws].set_cover(id, cover);
+        if cover.is_some() && ws == self.active {
+            self.focus_window(Some(id));
+        } else {
+            self.relayout();
+        }
+    }
+
+    /// Программа просит весь экран или развернуть окно (`on`) или вернуть
+    /// как было. Вернуть просят только то, что есть: «не во весь экран» не
+    /// сворачивает развёрнутое.
+    pub fn request_cover(&mut self, id: WindowId, kind: Cover, on: bool) {
+        let now = match self.workspace_of(id) {
+            Some(ws) => self.workspaces[ws].kind(id).cover,
+            None => self.wanted_cover.get(&id).copied(),
+        };
+        if on {
+            self.set_cover(id, Some(kind));
+        } else if now == Some(kind) {
+            self.set_cover(id, None);
+        }
+    }
+
+    /// Окно в фокусе — во весь экран или развернуть; уже так — вернуть.
+    fn toggle_cover(&mut self, kind: Cover) {
+        let ws = self.active;
+        let Some(id) = self.workspaces[ws].focused else {
+            return;
+        };
+        let now = self.workspaces[ws].kind(id).cover;
+        self.set_cover(id, (now != Some(kind)).then_some(kind));
+    }
+
+    /// Окно в фокусе — плавать или обратно в макет.
+    fn toggle_floating(&mut self) {
+        let ws = self.active;
+        let Some(id) = self.workspaces[ws].focused else {
+            return;
+        };
+        let info = self.info(id);
+        self.with_workspace(ws, |w, env| w.toggle_floating(&info, env));
+        self.focus_window(Some(id));
+    }
+
+    /// Слои над окнами монитора. Полноэкранное окно закрывает панели (Top);
+    /// лаунчер, забравший клавиатуру, всё равно виден.
+    pub fn layers_above(&self, output: &Output) -> &'static [Layer] {
+        if self.fullscreen_on(output) && self.exclusive_layer.is_none() {
+            &[Layer::Overlay]
+        } else {
+            &[Layer::Overlay, Layer::Top]
+        }
+    }
+
+    /// Слои под окнами. Под полноэкранным — только обои: сквозь прозрачное
+    /// окно видно их, а не панель (waybar по умолчанию живёт в Bottom).
+    pub fn layers_below(&self, output: &Output) -> &'static [Layer] {
+        if self.fullscreen_on(output) {
+            &[Layer::Background]
+        } else {
+            &[Layer::Bottom, Layer::Background]
+        }
+    }
+
+    fn output_at(&self, pos: LogicalPoint<f64, Logical>) -> Option<&Output> {
+        let monitor = self.monitors.get(self.monitors.at(pos.x, pos.y)?)?;
+        self.space.outputs().find(|o| o.name() == monitor.name)
+    }
+
+    /// Слои над окнами монитора под точкой.
+    pub fn layers_above_at(&self, pos: LogicalPoint<f64, Logical>) -> &'static [Layer] {
+        self.output_at(pos)
+            .map_or(&[Layer::Overlay, Layer::Top], |o| self.layers_above(o))
+    }
+
+    /// Слои под окнами монитора под точкой.
+    pub fn layers_below_at(&self, pos: LogicalPoint<f64, Logical>) -> &'static [Layer] {
+        self.output_at(pos)
+            .map_or(&[Layer::Bottom, Layer::Background], |o| {
+                self.layers_below(o)
+            })
+    }
+
+    /// Полноэкранное окно на мониторе.
+    pub fn fullscreen_on(&self, output: &Output) -> bool {
+        self.output_workspace(output).is_some_and(|(ws, _)| {
+            self.workspaces[ws]
+                .cover
+                .is_some_and(|(_, c)| c == Cover::Fullscreen)
+        })
     }
 
     /// Окно закрылось.
@@ -403,6 +543,7 @@ impl Alchemist {
         let Some(ws) = self.workspace_of(id) else {
             return;
         };
+        self.wanted_cover.remove(&id);
         self.with_workspace(ws, |ws, env| ws.remove(id, env));
         if ws == self.active {
             self.focus_window(self.workspaces[ws].focused);
@@ -472,8 +613,8 @@ impl Alchemist {
             for (from, to) in gone.workspaces.iter().zip(target) {
                 for id in self.workspaces[*from].windows.clone() {
                     let info = self.info(id);
-                    self.with_workspace(*from, |ws, env| ws.remove(id, env));
-                    self.with_workspace(to, |ws, env| ws.add(&info, env));
+                    let kind = self.with_workspace(*from, |ws, env| ws.remove(id, env));
+                    self.with_workspace(to, |ws, env| ws.add(&info, env, kind));
                     self.animator.stop_move(id);
                 }
             }
@@ -608,7 +749,7 @@ impl Alchemist {
         let monitor = Rectangle::new((area.x, area.y).into(), (area.w, area.h).into());
         if Some(id) != self.workspaces[self.active].focused && monitor.contains_rect(geometry) {
             // Без макета: плавающее окно от наведения не всплывает.
-            self.workspaces[self.active].focused = Some(id);
+            self.workspaces[self.active].hover(id);
             self.keyboard_focus(Some(id));
         }
     }
@@ -635,9 +776,18 @@ impl Alchemist {
     /// Стол `index` вместе с тем, что его макету нужно знать. Поля берутся по
     /// отдельности, поэтому стол можно менять, пока макет смотрит на окна.
     fn with_workspace<R>(&mut self, index: usize, f: impl FnOnce(&mut Workspace, &Env) -> R) -> R {
-        let area = self
-            .workspace_area(index)
-            .map_or(Rect::default(), |a| Rect::new(0, 0, a.w, a.h));
+        let monitor = self
+            .monitors
+            .owner(index)
+            .and_then(|i| self.monitors.get(i))
+            .or(self.monitors.focused());
+        let (area, full) = monitor.map_or((Rect::default(), Rect::default()), |m| {
+            (
+                Rect::new(0, 0, m.work.w, m.work.h),
+                // Весь монитор — от угла свободной части.
+                Rect::new(m.area.x - m.work.x, m.area.y - m.work.y, m.area.w, m.area.h),
+            )
+        });
         let geometries = &self.geometries;
         let sizes = |id: WindowId| {
             geometries
@@ -646,6 +796,7 @@ impl Alchemist {
         };
         let env = Env {
             area,
+            full,
             sizes: &sizes,
         };
         f(&mut self.workspaces[index], &env)
@@ -685,7 +836,8 @@ impl Alchemist {
             };
             // Активно только окно с фокусом клавиатуры.
             let activated = ws == self.active && focused == Some(placement.id);
-            configure(window, &placement, activated);
+            let cover = self.workspaces[ws].kind(placement.id).cover;
+            configure(window, &placement, activated, cover);
             // Макет ставит само окно, а у Space — его поверхность вместе с
             // тенями, которые рисует клиент.
             let shadow = window.geometry().loc;
@@ -790,9 +942,9 @@ impl Alchemist {
         }
         let at = at + window.geometry().loc;
         let info = self.info(id);
-        self.with_workspace(from, |ws, env| ws.remove(id, env));
+        let kind = self.with_workspace(from, |ws, env| ws.remove(id, env));
         self.with_workspace(to, |ws, env| {
-            ws.add(&info, env);
+            ws.add(&info, env, kind);
             ws.drag(id, Point::new(at.x - area.x, at.y - area.y), env);
         });
         self.focus_monitor(target, false);
@@ -802,7 +954,7 @@ impl Alchemist {
     /// закрывает панель.
     pub fn window_under(&self, pos: LogicalPoint<f64, Logical>) -> Option<Window> {
         if self
-            .layer_surface_under(pos, &[Layer::Overlay, Layer::Top])
+            .layer_surface_under(pos, self.layers_above_at(pos))
             .is_some()
         {
             return None;
@@ -831,7 +983,7 @@ impl Alchemist {
             self.layer_surface_under(pos, layers)
                 .map(|(surface, at, _)| (surface, at))
         };
-        if let Some(found) = above(&[Layer::Overlay, Layer::Top]) {
+        if let Some(found) = above(self.layers_above_at(pos)) {
             return Some(found);
         }
         let monitor = self.monitors.get(self.monitors.at(pos.x, pos.y)?)?;
@@ -842,7 +994,7 @@ impl Alchemist {
                 w.surface_under(pos - loc.to_f64(), WindowSurfaceType::ALL)
                     .map(|(s, p)| (s, (p + loc).to_f64()))
             })
-            .or_else(|| above(&[Layer::Bottom, Layer::Background]))
+            .or_else(|| above(self.layers_below_at(pos)))
     }
 
     /// Нажали на монитор: фокус ему, даже если окон под курсором нет.
@@ -887,6 +1039,9 @@ impl Alchemist {
             }
             Action::Layout(command) => self.layout_command(command),
             Action::Lock => self.lock_now(),
+            Action::Fullscreen => self.toggle_cover(Cover::Fullscreen),
+            Action::Maximize => self.toggle_cover(Cover::Maximized),
+            Action::Float => self.toggle_floating(),
             Action::ScreenOff => self.screen_off_now(),
         }
     }
@@ -935,8 +1090,8 @@ impl Alchemist {
             return;
         };
         let info = self.info(id);
-        self.with_workspace(from, |ws, env| ws.remove(id, env));
-        self.with_workspace(to, |ws, env| ws.add(&info, env));
+        let kind = self.with_workspace(from, |ws, env| ws.remove(id, env));
+        self.with_workspace(to, |ws, env| ws.add(&info, env, kind));
         self.focus_monitor(monitor, true);
     }
 
@@ -1060,8 +1215,8 @@ impl Alchemist {
             return;
         }
         let info = self.info(id);
-        self.with_workspace(active, |ws, env| ws.remove(id, env));
-        self.with_workspace(index, |ws, env| ws.add(&info, env));
+        let kind = self.with_workspace(active, |ws, env| ws.remove(id, env));
+        self.with_workspace(index, |ws, env| ws.add(&info, env, kind));
         // Стол виден на другом мониторе — окно появится там при раскладке.
         if self.monitors.of_workspace(index).is_none()
             && let Some(window) = self.windows.get(&id)
@@ -1103,13 +1258,23 @@ impl Alchemist {
 
 /// Сообщить окну размер и состояние из раскладки. Пока окно не получило
 /// первый configure, всё копится и уйдёт с ним.
-fn configure(window: &Window, placement: &Placement, activated: bool) {
+fn configure(window: &Window, placement: &Placement, activated: bool, cover: Option<Cover>) {
     let Some(toplevel) = window.toplevel() else {
         return;
     };
     window.set_activated(activated);
     toplevel.with_pending_state(|state| {
         state.size = placement.size.map(|s| (s.w, s.h).into());
+        for (kind, flag) in [
+            (Cover::Fullscreen, ToplevelState::Fullscreen),
+            (Cover::Maximized, ToplevelState::Maximized),
+        ] {
+            if cover == Some(kind) {
+                state.states.set(flag);
+            } else {
+                state.states.unset(flag);
+            }
+        }
         // Окно в тайлинге: клиент не рисует тени и скругления по краям.
         for edge in [
             ToplevelState::TiledLeft,
@@ -1127,6 +1292,23 @@ fn configure(window: &Window, placement: &Placement, activated: bool) {
     if toplevel.is_initial_configure_sent() {
         toplevel.send_pending_configure();
     }
+}
+
+/// Диалог (у окна есть родитель) или окно неизменного размера: в макете его
+/// растянули бы, а оно для этого не сделано.
+fn wants_to_float(window: &Window) -> bool {
+    let Some(toplevel) = window.toplevel() else {
+        return false;
+    };
+    if toplevel.parent().is_some() {
+        return true;
+    }
+    with_states(toplevel.wl_surface(), |states| {
+        let mut cached = states.cached_state.get::<SurfaceCachedState>();
+        let current = cached.current();
+        let (min, max) = (current.min_size, current.max_size);
+        min.w > 0 && min.h > 0 && min == max
+    })
 }
 
 #[derive(Default)]

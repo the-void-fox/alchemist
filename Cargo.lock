@@ -35,6 +35,7 @@ dependencies = [
  "alchemist-tiling",
  "anyhow",
  "libc",
+ "regex-automata",
  "serde",
  "smithay",
  "smithay-drm-extras",

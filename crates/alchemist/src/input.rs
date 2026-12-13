@@ -10,7 +10,6 @@ use smithay::{
         pointer::{AxisFrame, ButtonEvent, Focus, GrabStartData, MotionEvent},
     },
     utils::{Logical, Point, SERIAL_COUNTER, Serial},
-    wayland::shell::wlr_layer::Layer,
 };
 
 use crate::{
@@ -174,14 +173,14 @@ impl Alchemist {
         self.focus_monitor_at(location);
         // Панель или лаунчер над окнами: клавиатура — им, если просят.
         if let Some((_, _, layer)) =
-            self.layer_surface_under(location, &[Layer::Overlay, Layer::Top])
+            self.layer_surface_under(location, self.layers_above_at(location))
         {
             self.click_layer(&layer);
             return;
         }
         let Some(window) = self.window_under(location) else {
             if let Some((_, _, layer)) =
-                self.layer_surface_under(location, &[Layer::Bottom, Layer::Background])
+                self.layer_surface_under(location, self.layers_below_at(location))
             {
                 self.click_layer(&layer);
             }

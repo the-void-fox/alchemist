@@ -4,7 +4,7 @@ use smithay::{
     input::{Seat, pointer::GrabStartData},
     reexports::wayland_server::{
         Resource,
-        protocol::{wl_seat, wl_surface::WlSurface},
+        protocol::{wl_output, wl_seat, wl_surface::WlSurface},
     },
     utils::{Rectangle, Serial},
     wayland::{
@@ -14,9 +14,9 @@ use smithay::{
         },
     },
 };
-use tracing::warn;
+use tracing::{debug, warn};
 
-use crate::state::Alchemist;
+use crate::{state::Alchemist, workspace::Cover};
 
 impl XdgShellHandler for Alchemist {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
@@ -91,6 +91,29 @@ impl XdgShellHandler for Alchemist {
         }
     }
 
+    /// Весь экран: игры, плееры, F11 в браузере. Монитор, который просит
+    /// программа, не слушаем: окно остаётся на своём столе.
+    fn fullscreen_request(
+        &mut self,
+        surface: ToplevelSurface,
+        _output: Option<wl_output::WlOutput>,
+    ) {
+        self.cover_request(&surface, Cover::Fullscreen, true);
+    }
+
+    fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
+        self.cover_request(&surface, Cover::Fullscreen, false);
+    }
+
+    /// Развернуть: кнопка в заголовке, который рисует само окно.
+    fn maximize_request(&mut self, surface: ToplevelSurface) {
+        self.cover_request(&surface, Cover::Maximized, true);
+    }
+
+    fn unmaximize_request(&mut self, surface: ToplevelSurface) {
+        self.cover_request(&surface, Cover::Maximized, false);
+    }
+
     fn grab(&mut self, _surface: PopupSurface, _seat: wl_seat::WlSeat, _serial: Serial) {
         // Захват мыши всплывающими окнами (меню) — позже.
     }
@@ -100,6 +123,20 @@ delegate_xdg_shell!(Alchemist);
 
 /// Просьба потащить окно честная, только если кнопка мыши зажата над этим
 /// же клиентом.
+impl Alchemist {
+    fn cover_request(&mut self, surface: &ToplevelSurface, kind: Cover, on: bool) {
+        if let Some((id, _)) = self.window_by_surface(surface.wl_surface()) {
+            debug!(?id, ?kind, on, "окно просит");
+            self.request_cover(id, kind, on);
+        }
+        // Ответ обязателен, даже если ничего не поменялось. До первого
+        // configure отвечать рано: он и будет ответом.
+        if surface.is_initial_configure_sent() {
+            surface.send_configure();
+        }
+    }
+}
+
 fn check_grab(
     seat: &Seat<Alchemist>,
     surface: &WlSurface,

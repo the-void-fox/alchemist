@@ -139,13 +139,9 @@ impl Alchemist {
                 );
             return surfaces.into_iter().map(WindowElement::Layer).collect();
         }
-        let mut elements = layer_elements(renderer, output, &[Layer::Overlay, Layer::Top]);
+        let mut elements = layer_elements(renderer, output, self.layers_above(output));
         elements.extend(self.window_elements(renderer, output, now));
-        elements.extend(layer_elements(
-            renderer,
-            output,
-            &[Layer::Bottom, Layer::Background],
-        ));
+        elements.extend(layer_elements(renderer, output, self.layers_below(output)));
         elements
     }
 

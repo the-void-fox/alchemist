@@ -76,6 +76,12 @@ pub enum Action {
     Lock,
     /// Погасить мониторы до первого движения мыши или клавиши.
     ScreenOff,
+    /// Окно в фокусе — во весь монитор поверх панелей; ещё раз — обратно.
+    Fullscreen,
+    /// Окно в фокусе — на всё место без панелей; ещё раз — обратно.
+    Maximize,
+    /// Окно в фокусе — плавать поверх макета; ещё раз — обратно в макет.
+    Float,
     /// Перейти на виртуальную консоль. В конфиге его нет: Ctrl+Alt+F1…F12
     /// работают всегда, чтобы из сеанса можно было уйти, что бы ни случилось.
     SwitchVt(i32),
@@ -200,6 +206,9 @@ fn parse_action(s: &str) -> Result<Action> {
         "layout-next" => none().map(|_| Action::NextLayout)?,
         "lock" => none().map(|_| Action::Lock)?,
         "screen-off" => none().map(|_| Action::ScreenOff)?,
+        "fullscreen" => none().map(|_| Action::Fullscreen)?,
+        "maximize" => none().map(|_| Action::Maximize)?,
+        "float" => none().map(|_| Action::Float)?,
         "workspace" => Action::Workspace(workspace()?),
         "move-to-workspace" => Action::MoveToWorkspace(workspace()?),
         "layout" => Action::SetLayout(one()?.into()),

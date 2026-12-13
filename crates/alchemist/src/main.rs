@@ -10,6 +10,7 @@ mod idle;
 mod input;
 mod monitors;
 mod plugins;
+mod rules;
 mod signals;
 mod state;
 mod workspace;
@@ -134,6 +135,7 @@ fn main() -> Result<()> {
         animations: config.animations,
         decorations: config.decorations,
         idle: config.idle,
+        rules: rules::Rules::compile(&config.rules)?,
     };
     let mut state = Alchemist::new(&mut event_loop, display, setup)?;
     if nested {
