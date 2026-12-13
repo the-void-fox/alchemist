@@ -21,7 +21,6 @@ use crate::state::Alchemist;
 pub struct Winit {
     graphics: WinitGraphicsBackend<GlesRenderer>,
     output: Output,
-    damage_tracker: OutputDamageTracker,
     _dmabuf_global: DmabufGlobal,
 }
 
@@ -54,10 +53,9 @@ pub fn init(event_loop: &mut EventLoop<'static, Alchemist>, state: &mut Alchemis
         },
     );
     output.create_global::<Alchemist>(&state.display_handle);
-    // В winit картинка OpenGL перевёрнута.
     output.change_current_state(
         Some(mode),
-        Some(Transform::Flipped180),
+        Some(Transform::Normal),
         None,
         Some((0, 0).into()),
     );
@@ -68,7 +66,6 @@ pub fn init(event_loop: &mut EventLoop<'static, Alchemist>, state: &mut Alchemis
     let dmabuf_global = super::dmabuf_global(graphics.renderer(), state);
     state.backend = Some(Backend::Winit(Box::new(Winit {
         graphics,
-        damage_tracker: OutputDamageTracker::from_output(&output),
         output,
         _dmabuf_global: dmabuf_global,
     })));
@@ -101,6 +98,16 @@ pub fn init(event_loop: &mut EventLoop<'static, Alchemist>, state: &mut Alchemis
     Ok(())
 }
 
+/// Рисует в окно. Картинка OpenGL в окне перевёрнута — переворачиваем при
+/// выводе, а программам (и снимкам экрана) монитор виден обычным. Кадр
+/// рисуется целиком, так что хранить его между кадрами незачем: размер и
+/// масштаб всегда свежие.
+fn window_tracker(output: &Output) -> OutputDamageTracker {
+    let size = output.current_mode().map(|m| m.size).unwrap_or_default();
+    let scale = output.current_scale().fractional_scale();
+    OutputDamageTracker::new(size, scale, Transform::Flipped180)
+}
+
 impl Alchemist {
     fn redraw_winit(&mut self) {
         // Бэкенд на время кадра — отдельно от состояния: отрисовке нужны и
@@ -118,6 +125,7 @@ impl Alchemist {
         self.backend = Some(backend);
         if let Some(output) = output {
             self.lock_frame_shown(&output.name());
+            self.serve_screencopy(&output);
             self.send_frames(&output);
         }
         if self.animations_continue() {
@@ -130,13 +138,9 @@ impl Alchemist {
         let elements = self.scene_elements(winit.graphics.renderer(), &winit.output, self.now());
         match winit.graphics.bind() {
             Ok((renderer, mut framebuffer)) => {
-                let result = winit.damage_tracker.render_output(
-                    renderer,
-                    &mut framebuffer,
-                    0,
-                    &elements,
-                    BACKGROUND,
-                );
+                let mut tracker = window_tracker(&winit.output);
+                let result =
+                    tracker.render_output(renderer, &mut framebuffer, 0, &elements, BACKGROUND);
                 if let Err(e) = result {
                     warn!("кадр не нарисован: {e:?}");
                 }

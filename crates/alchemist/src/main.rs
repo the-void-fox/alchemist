@@ -11,6 +11,8 @@ mod input;
 mod monitors;
 mod plugins;
 mod rules;
+mod screencopy;
+mod session;
 mod signals;
 mod state;
 mod workspace;
@@ -152,6 +154,9 @@ fn main() -> Result<()> {
     state.xwayland = xwayland::Xwayland::setup(&config.xwayland, &state.loop_handle);
 
     info!("WAYLAND_DISPLAY={}", state.socket_name.to_string_lossy());
+    // Порталам и службам пользователя — наш дисплей. Останавливается при
+    // выходе, раньше состояния: объявлен после него.
+    let _session = (!nested).then(|| session::Session::start(state.session_env()));
     if let Some((program, rest)) = args.command.split_first() {
         let mut command = Command::new(program);
         command.args(rest);

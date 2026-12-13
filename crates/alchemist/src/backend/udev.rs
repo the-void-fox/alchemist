@@ -51,9 +51,9 @@ use smithay::{
         drm::control::{Mode as DrmMode, ModeTypeFlags, connector, crtc},
         input::{self, Libinput},
         rustix::fs::OFlags,
-        wayland_server::backend::GlobalId,
+        wayland_server::{backend::GlobalId, protocol::wl_buffer::WlBuffer},
     },
-    utils::{DeviceFd, IsAlive, Scale},
+    utils::{Buffer, DeviceFd, IsAlive, Rectangle, Scale},
     wayland::{compositor::with_states, dmabuf::DmabufGlobal},
 };
 use smithay_drm_extras::drm_scanner::{DrmScanEvent, DrmScanner};
@@ -583,6 +583,9 @@ impl Alchemist {
         if let Some((output, Rendered::Shown | Rendered::Empty)) = &rendered {
             self.lock_frame_shown(&output.name());
         }
+        if let Some((output, Rendered::Shown)) = &rendered {
+            self.serve_screencopy(output);
+        }
         match rendered {
             Some((output, Rendered::Shown)) => self.send_frames(&output),
             Some((_, Rendered::Empty)) => self.frames_later(crtc),
@@ -591,63 +594,100 @@ impl Alchemist {
         }
     }
 
-    fn render_surface(&self, udev: &mut Udev, crtc: crtc::Handle) -> Option<(Output, Rendered)> {
-        let surface = udev.surfaces.get_mut(&crtc)?;
-        let output = surface.output.clone();
-        let geometry = self.space.output_geometry(&output)?;
-        let renderer = &mut udev.renderer;
-        let cursors = &mut udev.cursors;
+    /// Курсор на мониторе `output`, если он там: картинка программы или из
+    /// темы по имени.
+    fn cursor_elements(
+        &self,
+        renderer: &mut GlesRenderer,
+        cursors: &mut Cursors,
+        output: &Output,
+    ) -> Vec<OutputElement> {
+        let mut elements = Vec::new();
+        let Some(geometry) = self.space.output_geometry(output) else {
+            return elements;
+        };
         let scale = Scale::from(output.current_scale().fractional_scale());
-
-        // Элементы — сверху вниз: курсор, потом панели, окна, фон.
-        let mut elements: Vec<OutputElement> = Vec::new();
         let pointer = self.seat.get_pointer().unwrap().current_location();
-        if geometry.to_f64().contains(pointer) {
-            let at = pointer - geometry.loc.to_f64();
-            match &self.cursor_status {
-                CursorImageStatus::Hidden => {}
-                CursorImageStatus::Surface(surface) if surface.alive() => {
-                    let hotspot = with_states(surface, |states| {
-                        states
-                            .data_map
-                            .get::<CursorImageSurfaceData>()
-                            .map(|data| data.lock().unwrap().hotspot)
-                            .unwrap_or_default()
-                    });
-                    let at = (at - hotspot.to_f64()).to_physical(scale).to_i32_round();
-                    elements.extend(render_elements_from_surface_tree(
-                        renderer,
-                        surface,
-                        at,
-                        scale,
-                        1.0,
-                        Kind::Cursor,
-                    ));
-                }
-                // Курсор из темы по имени. Картинка уже закрытой программы —
-                // стрелка.
-                status => {
-                    let icon = match status {
-                        CursorImageStatus::Named(icon) => *icon,
-                        _ => CursorIcon::Default,
-                    };
-                    let cursor = cursors.get(icon);
-                    let at = (at - cursor.hotspot.to_f64()).to_physical(scale);
-                    match MemoryRenderBufferRenderElement::from_buffer(
-                        renderer,
-                        at,
-                        &cursor.buffer,
-                        None,
-                        None,
-                        None,
-                        Kind::Cursor,
-                    ) {
-                        Ok(element) => elements.push(element.into()),
-                        Err(e) => warn!("курсор: {e}"),
-                    }
+        if !geometry.to_f64().contains(pointer) {
+            return elements;
+        }
+        let at = pointer - geometry.loc.to_f64();
+        match &self.cursor_status {
+            CursorImageStatus::Hidden => {}
+            CursorImageStatus::Surface(surface) if surface.alive() => {
+                let hotspot = with_states(surface, |states| {
+                    states
+                        .data_map
+                        .get::<CursorImageSurfaceData>()
+                        .map(|data| data.lock().unwrap().hotspot)
+                        .unwrap_or_default()
+                });
+                let at = (at - hotspot.to_f64()).to_physical(scale).to_i32_round();
+                elements.extend(render_elements_from_surface_tree(
+                    renderer,
+                    surface,
+                    at,
+                    scale,
+                    1.0,
+                    Kind::Cursor,
+                ));
+            }
+            // Курсор из темы по имени. Картинка уже закрытой программы —
+            // стрелка.
+            status => {
+                let icon = match status {
+                    CursorImageStatus::Named(icon) => *icon,
+                    _ => CursorIcon::Default,
+                };
+                let cursor = cursors.get(icon);
+                let at = (at - cursor.hotspot.to_f64()).to_physical(scale);
+                match MemoryRenderBufferRenderElement::from_buffer(
+                    renderer,
+                    at,
+                    &cursor.buffer,
+                    None,
+                    None,
+                    None,
+                    Kind::Cursor,
+                ) {
+                    Ok(element) => elements.push(element.into()),
+                    Err(e) => warn!("курсор: {e}"),
                 }
             }
         }
+        elements
+    }
+
+    /// Снимок экрана: тот же кадр, что монитору, — в буфер клиента.
+    pub(super) fn capture_udev(
+        &self,
+        udev: &mut Udev,
+        output: &Output,
+        cursor: bool,
+        region: Rectangle<i32, Buffer>,
+        buffer: &WlBuffer,
+    ) -> anyhow::Result<()> {
+        let renderer = &mut udev.renderer;
+        let mut elements = if cursor {
+            self.cursor_elements(renderer, &mut udev.cursors, output)
+        } else {
+            Vec::new()
+        };
+        elements.extend(
+            self.scene_elements(renderer, output, self.now())
+                .into_iter()
+                .map(OutputElement::from),
+        );
+        crate::screencopy::render(renderer, output, &elements, region, buffer)
+    }
+
+    fn render_surface(&self, udev: &mut Udev, crtc: crtc::Handle) -> Option<(Output, Rendered)> {
+        let surface = udev.surfaces.get_mut(&crtc)?;
+        let output = surface.output.clone();
+        let renderer = &mut udev.renderer;
+
+        // Элементы — сверху вниз: курсор, потом панели, окна, фон.
+        let mut elements = self.cursor_elements(renderer, &mut udev.cursors, &output);
         elements.extend(
             self.scene_elements(renderer, &output, self.now())
                 .into_iter()

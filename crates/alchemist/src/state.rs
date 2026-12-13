@@ -26,7 +26,7 @@ use smithay::{
         wayland_server::{
             Display, DisplayHandle,
             backend::{ClientData, ClientId, DisconnectReason},
-            protocol::wl_surface::WlSurface,
+            protocol::{wl_shm, wl_surface::WlSurface},
         },
     },
     utils::{Logical, Point as LogicalPoint, Rectangle, SERIAL_COUNTER},
@@ -65,6 +65,8 @@ use crate::{
     monitors::Monitors,
     plugins::{Layouts, Registry},
     rules::Rules,
+    screencopy::Screencopy,
+    session,
     workspace::{Cover, Env, Kind, Workspace},
     xwayland::Xwayland,
 };
@@ -127,6 +129,8 @@ pub struct Alchemist {
     pub _relative_pointer_state: RelativePointerManagerState,
     /// X-дисплей для X11-программ, если есть satellite.
     pub xwayland: Option<Xwayland>,
+    /// Снимки экрана, ждущие кадра.
+    pub screencopy: Screencopy,
     /// Настройки мышей и тачпадов: применяются, когда устройство появляется.
     pub mouse: PointerConfig,
     pub touchpad: PointerConfig,
@@ -175,7 +179,12 @@ impl Alchemist {
         let dh = display.handle();
         let compositor_state = CompositorState::new::<Self>(&dh);
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
-        let shm_state = ShmState::new::<Self>(&dh, vec![]);
+        // К обязательным ARGB и XRGB — с другим порядком каналов: в таком
+        // буфере снимки экрана читаются с видеокарты без перестановки.
+        let shm_state = ShmState::new::<Self>(
+            &dh,
+            vec![wl_shm::Format::Abgr8888, wl_shm::Format::Xbgr8888],
+        );
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&dh);
         let data_device_state = DataDeviceState::new::<Self>(&dh);
         let layer_shell_state = WlrLayerShellState::new::<Self>(&dh);
@@ -189,6 +198,7 @@ impl Alchemist {
         let viewporter_state = ViewporterState::new::<Self>(&dh);
         let pointer_constraints_state = PointerConstraintsState::new::<Self>(&dh);
         let relative_pointer_state = RelativePointerManagerState::new::<Self>(&dh);
+        let screencopy = Screencopy::new::<Self>(&dh);
         let mut seat_state = SeatState::new();
 
         let mut seat: Seat<Self> = seat_state.new_wl_seat(&dh, "seat0");
@@ -249,6 +259,7 @@ impl Alchemist {
             _pointer_constraints_state: pointer_constraints_state,
             _relative_pointer_state: relative_pointer_state,
             xwayland: None,
+            screencopy,
             mouse: setup.input.mouse.clone(),
             touchpad: setup.input.touchpad.clone(),
             backend: None,
@@ -605,6 +616,7 @@ impl Alchemist {
     pub fn monitor_removed(&mut self, output: &Output) {
         self.close_layers(output);
         self.lock_surfaces.remove(&output.name());
+        self.screencopy_output_gone(output);
         let Some(gone) = self.monitors.remove(&output.name()) else {
             return;
         };
@@ -1096,19 +1108,31 @@ impl Alchemist {
     }
 
     /// Запустить программу в этом композиторе.
-    pub fn spawn(&self, mut process: Process) {
-        process
-            .env("WAYLAND_DISPLAY", &self.socket_name)
+    /// Окружение программ сеанса: и тех, что запускает Alchemist, и служб
+    /// systemd с порталами (см. session.rs).
+    pub fn session_env(&self) -> Vec<(&'static str, String)> {
+        let mut env = vec![
+            (
+                "WAYLAND_DISPLAY",
+                self.socket_name.to_string_lossy().into_owned(),
+            ),
             // С консоли сеанс записан как tty; Electron и Chromium по этой
             // переменной решают, Wayland у них или X11.
-            .env("XDG_SESSION_TYPE", "wayland")
-            .stdin(Stdio::null());
+            ("XDG_SESSION_TYPE", "wayland".into()),
+            // По ней портал выбирает, кто снимает экран.
+            ("XDG_CURRENT_DESKTOP", session::DESKTOP.into()),
+        ];
+        if let Some(display) = self.x_display() {
+            env.push(("DISPLAY", display.into()));
+        }
+        env
+    }
+
+    pub fn spawn(&self, mut process: Process) {
         // X11 — через свой satellite. Нет его — и DISPLAY нет: X11-программы
         // не должны уйти во внешний сеанс.
-        match self.x_display() {
-            Some(display) => process.env("DISPLAY", display),
-            None => process.env_remove("DISPLAY"),
-        };
+        process.env_remove("DISPLAY").stdin(Stdio::null());
+        process.envs(self.session_env());
         match process.spawn() {
             // Ждём в отдельном потоке, иначе завершившийся процесс останется зомби.
             Ok(mut child) => {

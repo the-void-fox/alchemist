@@ -86,6 +86,31 @@ impl Alchemist {
         }
     }
 
+    /// Нарисовать монитор `output` в буфер клиента (снимок экрана).
+    pub fn render_capture(
+        &mut self,
+        output: &Output,
+        cursor: bool,
+        region: Rectangle<i32, smithay::utils::Buffer>,
+        buffer: &smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer,
+    ) -> anyhow::Result<()> {
+        let mut backend = self
+            .backend
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("бэкенд занят"))?;
+        let result = match &mut backend {
+            Backend::Udev(udev) => self.capture_udev(udev, output, cursor, region, buffer),
+            // Курсор во вложенном режиме рисует внешний композитор.
+            Backend::Winit(winit) => {
+                let renderer = winit.renderer();
+                let elements = self.scene_elements(renderer, output, self.now());
+                crate::screencopy::render(renderer, output, &elements, region, buffer)
+            }
+        };
+        self.backend = Some(backend);
+        result
+    }
+
     /// Зажечь или погасить все мониторы. Внутри другого композитора — ничего.
     pub fn set_monitors_on(&mut self, on: bool) {
         if let Some(Backend::Udev(udev)) = &mut self.backend {

@@ -1,5 +1,6 @@
 # Alchemist — свой композитор (crates/alchemist): раскладку окон дают
 # плагины. X11 — через xwayland-satellite, путь к нему зашит в пакет.
+# Скриншоты и трансляция экрана — его wlr-screencopy через портал wlroots.
 # Мониторы, клавиши и бездействие — в
 # ~/.config/alchemist/config.toml, образец — crates/alchemist/config.toml.
 {
@@ -34,6 +35,22 @@ in
       pkgs.swaylock
     ];
     services.displayManager.sessionPackages = [ session ];
+
+    # Alchemist запускает его сам, отдав systemd свой дисплей
+    # (crates/alchemist/src/session.rs), и останавливает при выходе. Без
+    # graphical-session.target молчат службы сеанса, а с xdg-desktop-portal
+    # 1.22 и сами порталы (у них Requisite=).
+    systemd.user.targets.alchemist-session = {
+      description = "Сеанс Alchemist";
+      bindsTo = [ "graphical-session.target" ];
+      wants = [ "graphical-session-pre.target" ];
+      after = [ "graphical-session-pre.target" ];
+      before = [ "graphical-session.target" ];
+    };
+
+    # Снимки и трансляция экрана: Alchemist отдаёт картинку по
+    # zwlr_screencopy, портал wlroots забирает её для браузеров, OBS и звонков.
+    custom.desktop.wlrPortal.desktops = [ "alchemist" ];
     # Без своей службы PAM swaylock не проверит пароль и не разблокирует.
     security.pam.services.swaylock = { };
   };
