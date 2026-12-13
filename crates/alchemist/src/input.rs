@@ -35,10 +35,11 @@ impl Alchemist {
             }
             // Планшет, окно вложенного режима: точка на мониторе.
             InputEvent::PointerMotionAbsolute { event } => {
-                let Some(output) = self.main_output_geometry() else {
+                let Some(a) = self.monitors.focused().map(|m| m.area) else {
                     return;
                 };
-                let location = event.position_transformed(output.size) + output.loc.to_f64();
+                let location = event.position_transformed((a.w, a.h).into())
+                    + Point::from((a.x as f64, a.y as f64));
                 self.pointer_to(location, event.time_msec());
             }
             InputEvent::PointerButton { event } => {
@@ -146,11 +147,8 @@ impl Alchemist {
     fn on_press(&mut self, button: u32, serial: Serial) {
         let pointer = self.seat.get_pointer().unwrap();
         let location = pointer.current_location();
-        let Some((window, _)) = self
-            .space
-            .element_under(location)
-            .map(|(w, l)| (w.clone(), l))
-        else {
+        self.focus_monitor_at(location);
+        let Some(window) = self.window_under(location) else {
             return;
         };
         let Some(id) = Self::window_id(&window) else {

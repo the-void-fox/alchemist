@@ -6,6 +6,7 @@ mod config;
 mod grabs;
 mod handlers;
 mod input;
+mod monitors;
 mod plugins;
 mod state;
 mod workspace;

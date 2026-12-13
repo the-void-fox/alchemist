@@ -15,12 +15,17 @@ use smithay::{
     backend::{
         allocator::dmabuf::Dmabuf,
         egl::EGLDevice,
-        renderer::{ImportDma, gles::GlesRenderer},
+        renderer::{
+            ImportAll, ImportDma, Renderer,
+            element::{AsRenderElements, surface::WaylandSurfaceRenderElement},
+            gles::GlesRenderer,
+        },
     },
     delegate_dmabuf,
     desktop::utils::send_frames_surface_tree,
     input::pointer::CursorImageStatus,
     output::Output,
+    utils::{Point, Scale},
     wayland::dmabuf::{
         DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier,
     },
@@ -65,14 +70,53 @@ impl Alchemist {
         }
     }
 
+    /// Окна монитора для отрисовки, сверху вниз, в координатах монитора.
+    /// Единственное место, где решается, что и где видно: анимации (сдвиг,
+    /// прозрачность, масштаб окна) встанут сюда.
+    pub fn window_elements<R>(
+        &self,
+        renderer: &mut R,
+        output: &Output,
+    ) -> Vec<WaylandSurfaceRenderElement<R>>
+    where
+        R: Renderer + ImportAll,
+        R::TextureId: Clone + 'static,
+    {
+        let Some((ws, area)) = self.output_workspace(output) else {
+            return Vec::new();
+        };
+        let scale = Scale::from(output.current_scale().fractional_scale());
+        let mut elements = Vec::new();
+        for window in self.shown_windows(ws).rev() {
+            let Some(loc) = self.space.element_location(window) else {
+                continue;
+            };
+            let loc = (loc - Point::from((area.x, area.y))).to_physical_precise_round(scale);
+            elements.extend(window.render_elements(renderer, loc, scale, 1.0));
+        }
+        elements
+    }
+
     /// Кадр показан: окнам на этом мониторе пора рисовать следующий. Окна
     /// вне экрана (другой стол, край ленты) кадров не получают и не
     /// перерисовываются впустую.
     pub fn send_frames(&self, output: &Output) {
         let time = self.start_time.elapsed();
         let primary = |_: &_, _: &_| Some(output.clone());
-        for window in self.space.elements_for_output(output) {
-            window.send_frame(output, time, None, primary);
+        let (Some((ws, _)), Some(geometry)) = (
+            self.output_workspace(output),
+            self.space.output_geometry(output),
+        ) else {
+            return;
+        };
+        for window in self.shown_windows(ws) {
+            let visible = self
+                .space
+                .element_geometry(window)
+                .is_some_and(|g| g.overlaps(geometry));
+            if visible {
+                window.send_frame(output, time, None, primary);
+            }
         }
         if let CursorImageStatus::Surface(surface) = &self.cursor_status {
             send_frames_surface_tree(surface, output, time, None, primary);

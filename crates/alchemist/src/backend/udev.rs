@@ -40,7 +40,6 @@ use smithay::{
         session::{Event as SessionEvent, Session, libseat::LibSeatSession},
         udev::{UdevBackend, UdevEvent, primary_gpu},
     },
-    desktop::space::SpaceRenderElements,
     input::pointer::{CursorImageStatus, CursorImageSurfaceData},
     output::{Mode as WlMode, Output, PhysicalProperties, Scale as OutputScale},
     reexports::{
@@ -78,8 +77,8 @@ type Exporter = GbmFramebufferExporter<DrmDeviceFd>;
 
 render_elements! {
     OutputElement<=GlesRenderer>;
-    Space = SpaceRenderElements<GlesRenderer, WaylandSurfaceRenderElement<GlesRenderer>>,
-    CursorSurface = WaylandSurfaceRenderElement<GlesRenderer>,
+    // Окна и картинка курсора от программы.
+    Surface = WaylandSurfaceRenderElement<GlesRenderer>,
     Cursor = MemoryRenderBufferRenderElement<GlesRenderer>,
 }
 
@@ -106,6 +105,16 @@ struct Surface {
     /// Кадр вышел пустым, VBlank не будет, а окна ждут сигнала рисовать
     /// дальше: этот таймер подаёт его через время одного кадра.
     frame_timer: Option<RegistrationToken>,
+}
+
+/// Чем кончилась отрисовка монитора.
+enum Rendered {
+    /// Кадр ушёл на экран.
+    Shown,
+    /// Показывать нечего: ничего не изменилось или кадр не вышел.
+    Empty,
+    /// Видеокарта не приняла кадр; попробовать ещё раз через кадр.
+    Retry,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -289,12 +298,9 @@ pub fn init(
     if state.space.outputs().next().is_none() {
         warn!("ни один монитор не включился");
     }
-    // Курсор — в середину главного монитора.
-    if let Some(g) = state.main_output_geometry() {
-        let center = (
-            g.loc.x as f64 + g.size.w as f64 / 2.0,
-            g.loc.y as f64 + g.size.h as f64 / 2.0,
-        );
+    // Курсор — в середину монитора в фокусе.
+    if let Some(a) = state.monitors.focused().map(|m| m.area) {
+        let center = (a.x as f64 + a.w as f64 / 2.0, a.y as f64 + a.h as f64 / 2.0);
         state
             .seat
             .get_pointer()
@@ -472,6 +478,7 @@ impl Alchemist {
             },
         );
         self.space.map_output(&output, position);
+        self.monitor_added(&output);
         info!(
             "монитор {name}: {}x{}@{:.3}, позиция {},{}, масштаб {}",
             wl_mode.size.w,
@@ -494,6 +501,7 @@ impl Alchemist {
             self.loop_handle.remove(timer);
         }
         self.space.unmap_output(&surface.output);
+        self.monitor_removed(&surface.output);
         self.display_handle
             .remove_global::<Alchemist>(surface.global);
         info!("монитор {} отключён", surface.output.name());
@@ -521,16 +529,28 @@ impl Alchemist {
     }
 
     fn render(&mut self, crtc: crtc::Handle) {
-        let Some(Backend::Udev(udev)) = &mut self.backend else {
+        // Бэкенд на время кадра — отдельно от состояния: отрисовке нужны и
+        // видеокарта, и окна.
+        let Some(mut backend) = self.backend.take() else {
             return;
         };
-        let Some(surface) = udev.surfaces.get_mut(&crtc) else {
-            return;
+        let rendered = match &mut backend {
+            Backend::Udev(udev) => self.render_surface(udev, crtc),
+            Backend::Winit(_) => None,
         };
+        self.backend = Some(backend);
+        match rendered {
+            Some((output, Rendered::Shown)) => self.send_frames(&output),
+            Some((_, Rendered::Empty)) => self.frames_later(crtc),
+            Some((output, Rendered::Retry)) => self.retry_later(&output),
+            None => {}
+        }
+    }
+
+    fn render_surface(&self, udev: &mut Udev, crtc: crtc::Handle) -> Option<(Output, Rendered)> {
+        let surface = udev.surfaces.get_mut(&crtc)?;
         let output = surface.output.clone();
-        let Some(geometry) = self.space.output_geometry(&output) else {
-            return;
-        };
+        let geometry = self.space.output_geometry(&output)?;
         let renderer = &mut udev.renderer;
         let scale = Scale::from(output.current_scale().fractional_scale());
 
@@ -578,38 +598,36 @@ impl Alchemist {
                 }
             }
         }
-        match self
-            .space
-            .render_elements_for_output(renderer, &output, 1.0)
-        {
-            Ok(space) => elements.extend(space.into_iter().map(OutputElement::from)),
-            Err(e) => warn!("{}: окна: {e:?}", output.name()),
-        }
+        elements.extend(
+            self.window_elements(renderer, &output)
+                .into_iter()
+                .map(OutputElement::from),
+        );
 
         let result = surface
             .drm
             .render_frame(renderer, &elements, BACKGROUND, FrameFlags::DEFAULT)
             .map(|frame| frame.is_empty);
-        let shown = match result {
+        let rendered = match result {
             Ok(false) => match surface.drm.queue_frame(()) {
                 Ok(()) => {
                     surface.redraw = Redraw::Waiting { again: false };
-                    true
+                    Rendered::Shown
                 }
                 Err(e) => {
                     warn!("{}: кадр не показан: {e}", output.name());
                     surface.redraw = Redraw::Idle;
-                    false
+                    Rendered::Empty
                 }
             },
             // Ничего не изменилось.
             Ok(true) => {
                 surface.redraw = Redraw::Idle;
-                false
+                Rendered::Empty
             }
             Err(RenderFrameError::PrepareFrame(FrameError::DrmError(DrmError::DeviceInactive))) => {
                 surface.redraw = Redraw::Idle;
-                return;
+                return None;
             }
             Err(RenderFrameError::PrepareFrame(FrameError::DrmError(DrmError::TestFailed(_)))) => {
                 // Обычно после возврата с другой консоли: тамошний композитор
@@ -619,20 +637,15 @@ impl Alchemist {
                 if let Err(e) = udev.manager.device_mut().reset_state() {
                     warn!("сброс DRM: {e}");
                 }
-                self.retry_later(&output);
-                return;
+                Rendered::Retry
             }
             Err(e) => {
                 warn!("{}: кадр не нарисован: {e}", output.name());
                 surface.redraw = Redraw::Idle;
-                false
+                Rendered::Empty
             }
         };
-        if shown {
-            self.send_frames(&output);
-        } else {
-            self.frames_later(crtc);
-        }
+        Some((output, rendered))
     }
 
     fn vblank(&mut self, crtc: crtc::Handle) {

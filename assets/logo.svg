@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 420" role="img" aria-label="Alchemist">
+  <title>Alchemist</title>
+  <!-- Алхимическая сера: огонь (треугольник) над крестом. Набросок, перерисуем. -->
+  <style>
+    .mark { fill: none; stroke: #1b1b1f; stroke-width: 14; }
+    @media (prefers-color-scheme: dark) { .mark { stroke: #e8e6e3; } }
+  </style>
+  <path class="mark" stroke-linejoin="miter" d="M150 20 L280 245 L20 245 Z"/>
+  <path class="mark" stroke-linecap="butt" d="M150 245 V399 M80 293 H220"/>
+</svg>

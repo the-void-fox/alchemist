@@ -5,13 +5,9 @@
 use anyhow::{Result, anyhow};
 use smithay::{
     backend::{
-        renderer::{
-            damage::OutputDamageTracker, element::surface::WaylandSurfaceRenderElement,
-            gles::GlesRenderer,
-        },
+        renderer::{damage::OutputDamageTracker, gles::GlesRenderer},
         winit::{self, WinitEvent, WinitGraphicsBackend},
     },
-    desktop::space::render_output,
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::calloop::EventLoop,
     utils::{Rectangle, Transform},
@@ -67,6 +63,7 @@ pub fn init(event_loop: &mut EventLoop<'static, Alchemist>, state: &mut Alchemis
     );
     output.set_preferred(mode);
     state.space.map_output(&output, (0, 0));
+    state.monitor_added(&output);
 
     let dmabuf_global = super::dmabuf_global(graphics.renderer(), state);
     state.backend = Some(Backend::Winit(Box::new(Winit {
@@ -81,7 +78,8 @@ pub fn init(event_loop: &mut EventLoop<'static, Alchemist>, state: &mut Alchemis
         .insert_source(winit, |event, _, state| match event {
             WinitEvent::Resized { size, .. } => {
                 if let Some(Backend::Winit(winit)) = &state.backend {
-                    winit.output.change_current_state(
+                    let output = winit.output.clone();
+                    output.change_current_state(
                         Some(Mode {
                             size,
                             refresh: 60_000,
@@ -90,8 +88,8 @@ pub fn init(event_loop: &mut EventLoop<'static, Alchemist>, state: &mut Alchemis
                         None,
                         None,
                     );
+                    state.monitor_changed(&output);
                 }
-                state.relayout();
             }
             WinitEvent::Input(event) => state.process_input_event(event),
             WinitEvent::Redraw => state.redraw_winit(),
@@ -105,21 +103,34 @@ pub fn init(event_loop: &mut EventLoop<'static, Alchemist>, state: &mut Alchemis
 
 impl Alchemist {
     fn redraw_winit(&mut self) {
-        let Some(Backend::Winit(winit)) = self.backend.as_mut() else {
+        // Бэкенд на время кадра — отдельно от состояния: отрисовке нужны и
+        // окно, и окна программ.
+        let Some(mut backend) = self.backend.take() else {
             return;
         };
+        let output = match &mut backend {
+            Backend::Winit(winit) => {
+                self.draw(winit);
+                Some(winit.output.clone())
+            }
+            Backend::Udev(_) => None,
+        };
+        self.backend = Some(backend);
+        if let Some(output) = output {
+            self.send_frames(&output);
+        }
+    }
+
+    fn draw(&self, winit: &mut Winit) {
         let size = winit.graphics.window_size();
+        let elements = self.window_elements(winit.graphics.renderer(), &winit.output);
         match winit.graphics.bind() {
             Ok((renderer, mut framebuffer)) => {
-                let result = render_output::<_, WaylandSurfaceRenderElement<GlesRenderer>, _, _>(
-                    &winit.output,
+                let result = winit.damage_tracker.render_output(
                     renderer,
                     &mut framebuffer,
-                    1.0,
                     0,
-                    [&self.space],
-                    &[],
-                    &mut winit.damage_tracker,
+                    &elements,
                     BACKGROUND,
                 );
                 if let Err(e) = result {
@@ -131,7 +142,5 @@ impl Alchemist {
         if let Err(e) = winit.graphics.submit(Some(&[Rectangle::from_size(size)])) {
             warn!("кадр не показан: {e:?}");
         }
-        let output = winit.output.clone();
-        self.send_frames(&output);
     }
 }

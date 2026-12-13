@@ -6,7 +6,7 @@ use smithay::{
         Resource,
         protocol::{wl_seat, wl_surface::WlSurface},
     },
-    utils::Serial,
+    utils::{Rectangle, Serial},
     wayland::shell::xdg::{
         PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
     },
@@ -111,17 +111,16 @@ impl Alchemist {
         let Some((_, window)) = self.window_by_surface(&root) else {
             return;
         };
-        let Some(output) = self.space.outputs().next() else {
-            return;
-        };
-        let (Some(output_geo), Some(window_geo)) = (
-            self.space.output_geometry(output),
+        let (Some(area), Some(window_geo)) = (
+            Self::window_id(&window)
+                .and_then(|id| self.workspace_of(id))
+                .and_then(|ws| self.workspace_area(ws)),
             self.space.element_geometry(&window),
         ) else {
             return;
         };
-        // Цель — в координатах родителя меню.
-        let mut target = output_geo;
+        // Монитор окна; цель — в координатах родителя меню.
+        let mut target = Rectangle::new((area.x, area.y).into(), (area.w, area.h).into());
         target.loc -= get_popup_toplevel_coords(&PopupKind::Xdg(popup.clone()));
         target.loc -= window_geo.loc;
         popup.with_pending_state(|state| {

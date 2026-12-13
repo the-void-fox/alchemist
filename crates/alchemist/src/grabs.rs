@@ -151,5 +151,8 @@ impl PointerGrab<Alchemist> for MoveGrab {
         &self.start
     }
 
-    fn unset(&mut self, _data: &mut Alchemist) {}
+    /// Отпустили: может, уже над другим монитором.
+    fn unset(&mut self, data: &mut Alchemist) {
+        data.drop_window(self.id);
+    }
 }
