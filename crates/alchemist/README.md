@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/logo.svg" width="96" alt="Символ алхимической серы"></p>
+<p align="center"><img src="../../assets/logo.svg" width="96" alt="Символ алхимической серы"></p>
 
 # Alchemist
 
@@ -37,12 +37,12 @@ Wayland-композитор на Rust ([Smithay](https://github.com/Smithay/smi
 ## Запуск
 
 ```sh
-nix develop
+nix develop .#alchemist
 cargo run -- -- ghostty          # композитор и терминал внутри
 cargo run -- --check             # проверить конфиг, показать плагины
 ```
 
-Или пакетом: `nix run . -- -- ghostty`.
+Или пакетом: `nix run .#alchemist -- -- ghostty`.
 
 Где запущен, там и работает: в графическом сеансе — окном (Mod — это Alt,
 Super занят внешним композитором), с текстовой консоли — на мониторах
@@ -70,7 +70,7 @@ Ctrl+Alt+F1…F12 переключают консоли всегда, что б�
 ## Конфиг
 
 `~/.config/alchemist/config.toml` (или `--config ПУТЬ`). Встроенный конфиг —
-[`config/default.toml`](config/default.toml), там же описаны все действия.
+[`config.toml`](config.toml), там же описаны все действия.
 Каждая таблица из вашего файла целиком заменяет одноимённую встроенную.
 Настройки плагина лежат в таблице с его именем:
 

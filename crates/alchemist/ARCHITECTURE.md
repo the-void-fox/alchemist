@@ -72,7 +72,7 @@ smithay, и тот же трейт можно реализовать адапт�
 4. В `crates/alchemist/Cargo.toml` — фича `<имя> = ["dep:alchemist-<имя>"]` и
    необязательная зависимость; фичу — в `default`.
 5. В `crates/alchemist/src/plugins.rs` — строка в `built()`.
-6. В `nix/package.nix` — имя в списке `plugins` по умолчанию.
+6. В `pkgs/alchemist.nix` — имя в списке `plugins` по умолчанию.
 
 Настройки плагин читает сам: `settings.parse::<MyConfig>()` с
 `#[serde(deny_unknown_fields)]`, чтобы опечатка в конфиге была ошибкой.

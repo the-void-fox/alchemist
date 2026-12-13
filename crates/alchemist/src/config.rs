@@ -1,4 +1,4 @@
-//! Конфиг в TOML. Встроенный (config/default.toml) читается первым, таблицы из
+//! Конфиг в TOML. Встроенный (crates/alchemist/config.toml) читается первым, таблицы из
 //! пользовательского целиком заменяют одноимённые встроенные.
 
 use std::{
@@ -11,7 +11,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
-pub const DEFAULT: &str = include_str!("../../../config/default.toml");
+pub const DEFAULT: &str = include_str!("../config.toml");
 
 #[derive(Debug, Deserialize)]
 pub struct Config {
