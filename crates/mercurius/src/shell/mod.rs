@@ -2,28 +2,36 @@
 //! процессоре в общий с композитором буфер, кадры — только когда что-то
 //! изменилось или едет анимация, и не чаще, чем монитор их показывает.
 
+mod dnd;
+
 use std::time::Instant;
 
 use accesskit::{ActionHandler, ActionRequest, ActivationHandler, DeactivationHandler, TreeUpdate};
 use anyhow::{Context, Result};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData},
+    data_device_manager::{DataDeviceManagerState, data_device::DataDevice},
     delegate_dispatch2, delegate_registry,
     output::{OutputHandler, OutputState},
     reexports::{
-        calloop::{EventLoop, channel},
+        calloop::{EventLoop, LoopHandle, channel},
         calloop_wayland_source::WaylandSource,
         client::{
             Connection, QueueHandle,
             globals::registry_queue_init,
             protocol::{wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
         },
+        protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{
+            Shape, WpCursorShapeDeviceV1,
+        },
     },
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
     seat::{
         Capability, SeatHandler, SeatState,
-        pointer::{PointerEvent, PointerEventKind, PointerHandler},
+        pointer::{
+            PointerEvent, PointerEventKind, PointerHandler, cursor_shape::CursorShapeManager,
+        },
     },
     shell::{
         WaylandSurface,
@@ -66,10 +74,23 @@ struct Panel {
     registry: RegistryState,
     seats: SeatState,
     outputs: OutputState,
+    compositor: CompositorState,
+    loop_handle: LoopHandle<'static, Panel>,
     shm: Shm,
     pool: SlotPool,
     layer: LayerSurface,
     pointer: Option<wl_pointer::WlPointer>,
+    /// Форма курсора над панелью (cursor-shape). Нет протокола — курсор
+    /// остаётся, какой был.
+    cursor_shapes: Option<CursorShapeManager>,
+    cursor_shape: Option<WpCursorShapeDeviceV1>,
+    /// Номер последнего нажатия: с ним композитор разрешит начать
+    /// перетаскивание.
+    press_serial: u32,
+    /// Перетаскивание между программами. Нет протокола — его просто нет.
+    data_devices: Option<DataDeviceManagerState>,
+    data_device: Option<DataDevice>,
+    dnd: dnd::State,
     format: wl_shm::Format,
     configured: bool,
     width: u32,
@@ -92,7 +113,7 @@ pub fn run_panel(spec: PanelSpec, ui: Ui, on: OnResponse) -> Result<()> {
     let conn = Connection::connect_to_env().context("нет Wayland-дисплея")?;
     let (globals, queue) = registry_queue_init(&conn).context("реестр Wayland")?;
     let qh = queue.handle();
-    let mut event_loop: EventLoop<Panel> = EventLoop::try_new()?;
+    let mut event_loop: EventLoop<'static, Panel> = EventLoop::try_new()?;
     WaylandSource::new(conn.clone(), queue)
         .insert(event_loop.handle())
         .map_err(|e| anyhow::anyhow!("цикл событий: {e}"))?;
@@ -147,6 +168,14 @@ pub fn run_panel(spec: PanelSpec, ui: Ui, on: OnResponse) -> Result<()> {
         registry: RegistryState::new(&globals),
         seats: SeatState::new(&globals, &qh),
         outputs: OutputState::new(&globals, &qh),
+        compositor,
+        loop_handle: event_loop.handle(),
+        cursor_shapes: CursorShapeManager::bind(&globals, &qh).ok(),
+        cursor_shape: None,
+        press_serial: 0,
+        data_devices: DataDeviceManagerState::bind(&globals, &qh).ok(),
+        data_device: None,
+        dnd: dnd::State::default(),
         pool: SlotPool::new(256 * spec.height as usize * 4, &shm).context("общая память")?,
         shm,
         layer,
@@ -222,7 +251,7 @@ impl Panel {
     /// дерево, на экран — новый кадр.
     fn handle(&mut self, responses: Vec<(String, Response)>) {
         for (id, response) in &responses {
-            (self.on)(&mut self.ui, id, *response);
+            (self.on)(&mut self.ui, id, response.clone());
         }
         if !responses.is_empty() {
             self.update_access();
@@ -373,8 +402,20 @@ impl SeatHandler for Panel {
     ) {
         if capability == Capability::Pointer && self.pointer.is_none() {
             match self.seats.get_pointer(qh, &seat) {
-                Ok(pointer) => self.pointer = Some(pointer),
+                Ok(pointer) => {
+                    self.cursor_shape = self
+                        .cursor_shapes
+                        .as_ref()
+                        .map(|m| m.get_shape_device(&pointer, qh));
+                    self.pointer = Some(pointer);
+                }
                 Err(e) => warn!("мышь: {e}"),
+            }
+            if self.data_device.is_none() {
+                self.data_device = self
+                    .data_devices
+                    .as_ref()
+                    .map(|m| m.get_data_device(qh, &seat));
             }
         }
     }
@@ -388,6 +429,9 @@ impl SeatHandler for Panel {
         if capability == Capability::Pointer
             && let Some(pointer) = self.pointer.take()
         {
+            if let Some(shape) = self.cursor_shape.take() {
+                shape.destroy();
+            }
             pointer.release();
         }
     }
@@ -398,7 +442,7 @@ impl PointerHandler for Panel {
     fn pointer_frame(
         &mut self,
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
         _: &wl_pointer::WlPointer,
         events: &[PointerEvent],
     ) {
@@ -410,10 +454,18 @@ impl PointerHandler for Panel {
             }
             let at = Point::new(event.position.0, event.position.1);
             let input = match event.kind {
-                PointerEventKind::Enter { .. } => Input::Enter(at),
+                PointerEventKind::Enter { serial } => {
+                    if let Some(shape) = &self.cursor_shape {
+                        shape.set_shape(serial, Shape::Default);
+                    }
+                    Input::Enter(at)
+                }
                 PointerEventKind::Leave { .. } => Input::Leave,
                 PointerEventKind::Motion { .. } => Input::Move(at),
-                PointerEventKind::Press { button, .. } if button == BTN_LEFT => Input::Press(at),
+                PointerEventKind::Press { button, serial, .. } if button == BTN_LEFT => {
+                    self.press_serial = serial;
+                    Input::Press(at)
+                }
                 PointerEventKind::Release { button, .. } if button == BTN_LEFT => {
                     Input::Release(at)
                 }
@@ -433,6 +485,9 @@ impl PointerHandler for Panel {
             responses.extend(self.ui.pointer(input, now));
         }
         self.handle(responses);
+        if let Some(drag) = self.ui.take_drag() {
+            self.start_drag(qh, drag);
+        }
         self.dirty = true;
     }
 }

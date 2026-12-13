@@ -32,7 +32,8 @@ spacing = 8.0
 # [x1, y1, x2, y2]), slowdown (замедлить, чтобы разглядеть). Чего в слое нет —
 # берётся из слоя выше.
 #
-# Что анимируется сейчас: button.hover, button.press, slider.hover, slider.move.
+# Что анимируется сейчас: button.hover, button.press, slider.hover, slider.move,
+# chip.hover, chip.press, drop.hover (подсветка места, куда бросают).
 [motion.default]
 duration = 140
 curve = "ease-out-cubic"

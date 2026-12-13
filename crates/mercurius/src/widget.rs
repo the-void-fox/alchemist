@@ -5,6 +5,10 @@
 //! о нажатиях и изменениях по своему имени (`id`), программа меняет их через
 //! `Ui::get_mut`. Каждая анимация виджета называется `вид.что` и
 //! настраивается в теме вплоть до одного виджета (см. `theme.toml`).
+//!
+//! Перетаскивание (drag & drop) — между любыми программами Wayland: виджет
+//! просит начать его через `Cx::start_drag`, а принимает — через
+//! `Widget::accepts` и `Widget::drop_data`. Протоколом занимается `shell`.
 
 use std::{any::Any, time::Duration};
 
@@ -19,6 +23,7 @@ use transmutatio::{Motion, Tween};
 use vello_cpu::kurbo::{Point, Rect};
 
 use crate::{
+    dnd::Drag,
     paint::Painter,
     text::Fonts,
     theme::{Rgba, Theme},
@@ -29,9 +34,16 @@ pub struct Cx<'a> {
     pub theme: &'a Theme,
     pub fonts: &'a mut Fonts,
     pub now: Duration,
+    drag: &'a mut Option<Drag>,
 }
 
 impl Cx<'_> {
+    /// Начать перетаскивание: кнопка мыши нажата на этом виджете и курсор
+    /// сдвинулся.
+    pub fn start_drag(&mut self, drag: Drag) {
+        *self.drag = Some(drag);
+    }
+
     pub fn motion(&self, kind: &str, what: &str, id: &str) -> Motion {
         self.theme.motion(kind, what, id)
     }
@@ -54,10 +66,12 @@ pub enum Input {
     Scroll(f64),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Response {
     Clicked,
     Changed(f64),
+    /// На виджет бросили текст (или список файлов, `text/uri-list`).
+    Dropped(String),
 }
 
 pub trait Widget: Any {
@@ -78,8 +92,21 @@ pub trait Widget: Any {
     fn action(&mut self, _cx: &mut Cx, _request: &ActionRequest) -> Option<Response> {
         None
     }
+    /// Тащат что-то с этими типами: какой из них виджет возьмёт.
+    fn accepts(&self, _mimes: &[String]) -> Option<String> {
+        None
+    }
+    /// Над виджетом держат то, что он примет (или увели).
+    fn drag_over(&mut self, _cx: &mut Cx, _over: bool) {}
+    fn drop_data(&mut self, _cx: &mut Cx, _mime: &str, _data: &[u8]) -> Option<Response> {
+        None
+    }
     fn as_any_mut(&mut self) -> &mut dyn Any;
 }
+
+/// Виджет, на который бросили: данные придут позже, по трубе.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DropTarget(usize);
 
 pub struct Ui {
     pub theme: Theme,
@@ -92,6 +119,10 @@ pub struct Ui {
     /// Раскладка устарела: виджет поменяли или размер другой.
     stale: bool,
     pub title: String,
+    /// Виджет попросил начать перетаскивание.
+    drag: Option<Drag>,
+    /// Над каким виджетом держат перетаскиваемое.
+    drop_over: Option<usize>,
 }
 
 impl Ui {
@@ -106,6 +137,8 @@ impl Ui {
             pressed: None,
             stale: true,
             title: title.into(),
+            drag: None,
+            drop_over: None,
         }
     }
 
@@ -130,6 +163,7 @@ impl Ui {
                 theme: &self.theme,
                 fonts: &mut self.fonts,
                 now,
+                drag: &mut self.drag,
             },
             &mut self.widgets,
         )
@@ -245,6 +279,19 @@ impl Ui {
     pub fn pointer(&mut self, input: Input, now: Duration) -> Vec<(String, Response)> {
         self.layout(now);
         let mut out = Vec::new();
+        // Курсор ушёл с окна. Пока кнопка нажата, так бывает, только если
+        // мышь забрал композитор (началось перетаскивание): нажатие кончилось.
+        if input == Input::Leave {
+            let hover = self.hover.take();
+            let pressed = self.pressed.take();
+            if let Some(i) = hover {
+                self.send(i, Input::Leave, now, &mut out);
+            }
+            if let Some(i) = pressed.filter(|&i| Some(i) != hover) {
+                self.send(i, Input::Leave, now, &mut out);
+            }
+            return out;
+        }
         let target = match input {
             Input::Enter(p) | Input::Move(p) | Input::Press(p) | Input::Release(p) => {
                 self.pressed.or_else(|| self.at(p))
@@ -330,9 +377,78 @@ impl Ui {
         let response = widget.action(&mut cx, request)?;
         Some((widget.id().to_owned(), response))
     }
+
+    /// Виджет попросил начать перетаскивание — забрать просьбу.
+    pub fn take_drag(&mut self) -> Option<Drag> {
+        self.drag.take()
+    }
+
+    /// Над окном держат что-то с типами `mimes`: какой тип возьмёт виджет
+    /// под точкой. `None` — здесь не примут.
+    pub fn drag_motion(&mut self, pos: Point, mimes: &[String], now: Duration) -> Option<String> {
+        self.layout(now);
+        let target = self
+            .at(pos)
+            .filter(|&i| self.widgets[i].accepts(mimes).is_some());
+        if target != self.drop_over {
+            let old = std::mem::replace(&mut self.drop_over, target);
+            let (mut cx, widgets) = self.cx(now);
+            if let Some(i) = old {
+                widgets[i].drag_over(&mut cx, false);
+            }
+            if let Some(i) = target {
+                widgets[i].drag_over(&mut cx, true);
+            }
+        }
+        target.and_then(|i| self.widgets[i].accepts(mimes))
+    }
+
+    /// Перетаскиваемое увели с окна.
+    pub fn drag_leave(&mut self, now: Duration) {
+        if let Some(i) = self.drop_over.take() {
+            let (mut cx, widgets) = self.cx(now);
+            widgets[i].drag_over(&mut cx, false);
+        }
+    }
+
+    /// Отпустили над окном: кому достанутся данные.
+    pub fn drop_target(&mut self, now: Duration) -> Option<DropTarget> {
+        let target = self.drop_over.map(DropTarget);
+        self.drag_leave(now);
+        target
+    }
+
+    /// Данные дошли — виджету, на который их бросили.
+    pub fn drop_data(
+        &mut self,
+        target: DropTarget,
+        mime: &str,
+        data: &[u8],
+        now: Duration,
+    ) -> Option<(String, Response)> {
+        let (mut cx, widgets) = self.cx(now);
+        let widget = widgets.get_mut(target.0)?;
+        let response = widget.drop_data(&mut cx, mime, data)?;
+        let id = widget.id().to_owned();
+        self.stale = true;
+        Some((id, response))
+    }
+
+    /// Размер значка перетаскивания, в логических точках.
+    pub fn drag_icon_size(&mut self, drag: &Drag, now: Duration) -> (f64, f64) {
+        let (mut cx, _) = self.cx(now);
+        crate::dnd::icon_size(&mut cx, drag)
+    }
+
+    /// Нарисовать значок перетаскивания (начатый `Painter::begin` нужного
+    /// размера).
+    pub fn paint_drag_icon(&mut self, painter: &mut Painter, drag: &Drag, now: Duration) {
+        let (mut cx, _) = self.cx(now);
+        crate::dnd::paint_icon(&mut cx, painter, drag);
+    }
 }
 
-fn bounds(rect: Rect) -> accesskit::Rect {
+pub(crate) fn bounds(rect: Rect) -> accesskit::Rect {
     accesskit::Rect {
         x0: rect.x0,
         y0: rect.y0,
@@ -626,7 +742,10 @@ impl Widget for Slider {
         let hover = cx.motion("slider", "hover", &self.id);
         match input {
             Input::Enter(_) => self.hover.go(1.0, &hover, cx.now),
-            Input::Leave if !self.dragging => self.hover.go(0.0, &hover, cx.now),
+            Input::Leave => {
+                self.dragging = false;
+                self.hover.go(0.0, &hover, cx.now);
+            }
             Input::Press(p) => {
                 self.dragging = true;
                 return self.set(cx, Self::value_at(rect, p.x), true);
