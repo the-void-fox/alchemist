@@ -1,5 +1,6 @@
 //! Alchemist — Wayland-композитор, в котором раскладку окон дают плагины.
 
+mod animation;
 mod backend;
 mod binds;
 mod config;
@@ -125,6 +126,7 @@ fn main() -> Result<()> {
         binds,
         modkey,
         input: config.input,
+        animations: config.animations,
     };
     let mut state = Alchemist::new(&mut event_loop, display, setup)?;
     if nested {

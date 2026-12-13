@@ -119,11 +119,14 @@ impl Alchemist {
         if let Some(output) = output {
             self.send_frames(&output);
         }
+        if self.animations_continue() {
+            self.queue_redraw();
+        }
     }
 
     fn draw(&self, winit: &mut Winit) {
         let size = winit.graphics.window_size();
-        let elements = self.window_elements(winit.graphics.renderer(), &winit.output);
+        let elements = self.window_elements(winit.graphics.renderer(), &winit.output, self.now());
         match winit.graphics.bind() {
             Ok((renderer, mut framebuffer)) => {
                 let result = winit.damage_tracker.render_output(

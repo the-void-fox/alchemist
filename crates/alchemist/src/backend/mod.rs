@@ -11,31 +11,51 @@ mod cursor;
 pub mod udev;
 pub mod winit;
 
+use std::time::Duration;
+
+use alchemist_api::WindowId;
 use smithay::{
     backend::{
-        allocator::dmabuf::Dmabuf,
+        allocator::{Fourcc, dmabuf::Dmabuf},
         egl::EGLDevice,
         renderer::{
-            ImportAll, ImportDma, Renderer,
-            element::{AsRenderElements, surface::WaylandSurfaceRenderElement},
-            gles::GlesRenderer,
+            Bind, Color32F, Frame, ImportDma, Offscreen, Renderer,
+            element::{
+                AsRenderElements, Kind,
+                surface::WaylandSurfaceRenderElement,
+                texture::{TextureBuffer, TextureRenderElement},
+                utils::RescaleRenderElement,
+            },
+            gles::{GlesRenderer, GlesTexture},
+            utils::draw_render_elements,
         },
     },
     delegate_dmabuf,
-    desktop::utils::send_frames_surface_tree,
+    desktop::{Window, utils::send_frames_surface_tree},
     input::pointer::CursorImageStatus,
     output::Output,
-    utils::{Point, Scale},
+    render_elements,
+    utils::{Logical, Physical, Point, Rectangle, Scale, Transform},
     wayland::dmabuf::{
         DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier,
     },
 };
 use tracing::warn;
 
-use crate::state::Alchemist;
+use crate::{
+    animation::{Snapshot, ZOOM_FROM},
+    state::Alchemist,
+};
 
 /// Фон там, где нет окон.
 pub const BACKGROUND: [f32; 4] = [0.06, 0.06, 0.07, 1.0];
+
+render_elements! {
+    /// Что рисуется от окна: его поверхности или снимок закрывшегося.
+    pub WindowElement<=GlesRenderer>;
+    Surface = RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>,
+    Snapshot = RescaleRenderElement<TextureRenderElement<GlesTexture>>,
+}
 
 pub enum Backend {
     Winit(Box<winit::Winit>),
@@ -71,30 +91,135 @@ impl Alchemist {
     }
 
     /// Окна монитора для отрисовки, сверху вниз, в координатах монитора.
-    /// Единственное место, где решается, что и где видно: анимации (сдвиг,
-    /// прозрачность, масштаб окна) встанут сюда.
-    pub fn window_elements<R>(
+    /// Единственное место, где решается, что и где видно: здесь окна едут,
+    /// появляются, тают, а столы сменяют друг друга.
+    pub fn window_elements(
         &self,
-        renderer: &mut R,
+        renderer: &mut GlesRenderer,
         output: &Output,
-    ) -> Vec<WaylandSurfaceRenderElement<R>>
-    where
-        R: Renderer + ImportAll,
-        R::TextureId: Clone + 'static,
-    {
+        now: Duration,
+    ) -> Vec<WindowElement> {
         let Some((ws, area)) = self.output_workspace(output) else {
             return Vec::new();
         };
-        let scale = Scale::from(output.current_scale().fractional_scale());
+        let scale = output.current_scale().fractional_scale();
+        let size = (area.w as f64, area.h as f64);
+        let origin = Point::<f64, Logical>::from((area.x as f64, area.y as f64));
         let mut elements = Vec::new();
+
+        // Закрывающиеся — поверх всего.
+        for closing in self.animator.closing.iter().filter(|c| c.workspace == ws) {
+            let p = closing.anim.progress(now);
+            let rect = closing.snapshot.rect.to_f64();
+            let loc = (rect.loc - origin).to_physical(scale);
+            let alpha = (1.0 - p).clamp(0.0, 1.0) as f32;
+            let element = TextureRenderElement::from_texture_buffer(
+                loc,
+                &closing.snapshot.buffer,
+                Some(alpha),
+                None,
+                Some(closing.snapshot.rect.size),
+                Kind::Unspecified,
+            );
+            let center = (rect.loc + rect.size.downscale(2.0).to_point() - origin)
+                .to_physical(scale)
+                .to_i32_round();
+            let zoom = 1.0 - (1.0 - ZOOM_FROM) * p;
+            elements.push(WindowElement::Snapshot(RescaleRenderElement::from_element(
+                element, center, zoom,
+            )));
+        }
+
+        // Смена стола: новый въезжает, старый уезжает.
+        let switch = self.animator.switches.get(&output.name());
+        let (shift_new, shift_old) = switch.map_or((0.0, 0.0), |s| s.shifts(now));
+        let along = |shift: f64| match switch {
+            Some(s) if s.vertical => (0.0, shift * size.1),
+            _ => (shift * size.0, 0.0),
+        };
+
         for window in self.shown_windows(ws).rev() {
-            let Some(loc) = self.space.element_location(window) else {
+            let (Some(loc), Some(id)) = (
+                self.space.element_location(window),
+                Alchemist::window_id(window),
+            ) else {
                 continue;
             };
-            let loc = (loc - Point::from((area.x, area.y))).to_physical_precise_round(scale);
-            elements.extend(window.render_elements(renderer, loc, scale, 1.0));
+            let (dx, dy) = self.animator.offset(id, now);
+            let (sx, sy) = along(shift_new);
+            let loc = loc.to_f64() + Point::from((dx + sx, dy + sy));
+            let (alpha, zoom) = match self.animator.opening(id, now) {
+                Some(p) => (p.clamp(0.0, 1.0), ZOOM_FROM + (1.0 - ZOOM_FROM) * p),
+                None => (1.0, 1.0),
+            };
+            push_window(
+                &mut elements,
+                renderer,
+                window,
+                loc - origin,
+                scale,
+                alpha,
+                zoom,
+            );
+        }
+
+        if let Some(switch) = switch {
+            let (sx, sy) = along(shift_old);
+            for (window, loc) in switch.leaving.iter().rev() {
+                let loc = loc.to_f64() + Point::from((sx, sy));
+                push_window(
+                    &mut elements,
+                    renderer,
+                    window,
+                    loc - origin,
+                    scale,
+                    1.0,
+                    1.0,
+                );
+            }
         }
         elements
+    }
+
+    /// Нарисованы кадры для всех мониторов, а анимация ещё идёт: нужен
+    /// следующий. Закончившиеся анимации убираются.
+    pub fn animations_continue(&mut self) -> bool {
+        self.animator.prune(self.now());
+        self.animator.active()
+    }
+
+    /// Снять картинку окна, пока оно ещё на экране: по ней окно растает,
+    /// когда его не станет.
+    pub fn snapshot(&mut self, id: WindowId) -> Option<Snapshot> {
+        let window = self.windows.get(&id)?.clone();
+        let loc = self.space.element_location(&window)?;
+        let ws = self.workspace_of(id)?;
+        let monitor = self.monitors.get(self.monitors.of_workspace(ws)?)?;
+        let scale = self
+            .space
+            .outputs()
+            .find(|o| o.name() == monitor.name)?
+            .current_scale()
+            .fractional_scale();
+        let (dx, dy) = self.animator.offset(id, self.now());
+        let bbox = window.bbox();
+        if bbox.is_empty() {
+            return None;
+        }
+        let renderer = self.backend.as_mut()?.renderer();
+        match render_snapshot(renderer, &window, bbox, scale) {
+            Ok(buffer) => {
+                let at = loc + bbox.loc + Point::from((dx.round() as i32, dy.round() as i32));
+                Some(Snapshot {
+                    buffer,
+                    rect: Rectangle::new(at, bbox.size),
+                })
+            }
+            Err(e) => {
+                warn!("снимок окна: {e}");
+                None
+            }
+        }
     }
 
     /// Кадр показан: окнам на этом мониторе пора рисовать следующий. Окна
@@ -122,6 +247,70 @@ impl Alchemist {
             send_frames_surface_tree(surface, output, time, None, primary);
         }
     }
+}
+
+/// Окно в `elements`: в точке `loc` монитора, с прозрачностью и масштабом
+/// вокруг середины окна.
+fn push_window(
+    elements: &mut Vec<WindowElement>,
+    renderer: &mut GlesRenderer,
+    window: &Window,
+    loc: Point<f64, Logical>,
+    scale: f64,
+    alpha: f64,
+    zoom: f64,
+) {
+    let geometry = window.geometry().to_f64();
+    let center = (loc + geometry.loc + geometry.size.downscale(2.0).to_point())
+        .to_physical(scale)
+        .to_i32_round();
+    let loc: Point<i32, Physical> = loc.to_physical(scale).to_i32_round();
+    let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+        window.render_elements(renderer, loc, Scale::from(scale), alpha as f32);
+    elements.extend(
+        surfaces
+            .into_iter()
+            .map(|e| WindowElement::Surface(RescaleRenderElement::from_element(e, center, zoom))),
+    );
+}
+
+/// Окно целиком (`bbox` — от его начала) — в текстуру.
+fn render_snapshot(
+    renderer: &mut GlesRenderer,
+    window: &Window,
+    bbox: Rectangle<i32, Logical>,
+    scale: f64,
+) -> anyhow::Result<TextureBuffer<GlesTexture>> {
+    let size = bbox.size.to_physical_precise_ceil(scale);
+    let elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> = window.render_elements(
+        renderer,
+        Point::from((-bbox.loc.x, -bbox.loc.y)).to_physical_precise_round(scale),
+        Scale::from(scale),
+        1.0,
+    );
+    let mut texture: GlesTexture = renderer.create_buffer(
+        Fourcc::Abgr8888,
+        size.to_logical(1).to_buffer(1, Transform::Normal),
+    )?;
+    {
+        let mut target = renderer.bind(&mut texture)?;
+        let all = Rectangle::from_size(size);
+        let mut frame = renderer.render(&mut target, size, Transform::Normal)?;
+        frame.clear(Color32F::TRANSPARENT, &[all])?;
+        draw_render_elements(&mut frame, scale, &elements, &[all])?;
+        // Текстура пригодится через кадр, но клиент может отдать буфер уже
+        // сейчас: дождёмся видеокарты.
+        if frame.finish()?.wait().is_err() {
+            warn!("снимок окна: видеокарта не дождалась");
+        }
+    }
+    Ok(TextureBuffer::from_texture(
+        renderer,
+        texture,
+        1,
+        Transform::Normal,
+        None,
+    ))
 }
 
 /// Глобал linux-dmabuf: через него программы с OpenGL и Vulkan отдают кадры

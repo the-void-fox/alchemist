@@ -7,8 +7,11 @@ use smithay::{
         protocol::{wl_seat, wl_surface::WlSurface},
     },
     utils::{Rectangle, Serial},
-    wayland::shell::xdg::{
-        PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
+    wayland::{
+        compositor::{BufferAssignment, SurfaceAttributes, add_pre_commit_hook, with_states},
+        shell::xdg::{
+            PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
+        },
     },
 };
 use tracing::warn;
@@ -21,6 +24,30 @@ impl XdgShellHandler for Alchemist {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        // Многие программы перед закрытием сначала убирают картинку (пустой
+        // буфер), и к закрытию снимать уже нечего. Снимаем до того, как
+        // пустой буфер примут.
+        add_pre_commit_hook::<Self, _>(surface.wl_surface(), |state, _, surface| {
+            if !state.animator.wants_close() {
+                return;
+            }
+            let unmapping = with_states(surface, |states| {
+                matches!(
+                    states
+                        .cached_state
+                        .get::<SurfaceAttributes>()
+                        .pending()
+                        .buffer,
+                    Some(BufferAssignment::Removed)
+                )
+            });
+            if unmapping
+                && let Some((id, _)) = state.window_by_surface(surface)
+                && let Some(snapshot) = state.snapshot(id)
+            {
+                state.animator.snapshots.insert(id, snapshot);
+            }
+        });
         self.new_window(Window::new_wayland_window(surface));
     }
 

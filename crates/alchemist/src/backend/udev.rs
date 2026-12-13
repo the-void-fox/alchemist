@@ -58,7 +58,7 @@ use smithay::{
 use smithay_drm_extras::drm_scanner::{DrmScanEvent, DrmScanner};
 use tracing::{debug, info, warn};
 
-use super::{BACKGROUND, Backend, cursor::Cursor};
+use super::{BACKGROUND, Backend, WindowElement, cursor::Cursor};
 use crate::{
     config::{ModeSpec, OutputConfig},
     state::Alchemist,
@@ -77,7 +77,8 @@ type Exporter = GbmFramebufferExporter<DrmDeviceFd>;
 
 render_elements! {
     OutputElement<=GlesRenderer>;
-    // Окна и картинка курсора от программы.
+    Window = WindowElement,
+    // Картинка курсора от программы.
     Surface = WaylandSurfaceRenderElement<GlesRenderer>,
     Cursor = MemoryRenderBufferRenderElement<GlesRenderer>,
 }
@@ -539,6 +540,9 @@ impl Alchemist {
             Backend::Winit(_) => None,
         };
         self.backend = Some(backend);
+        if self.animations_continue() {
+            self.queue_redraw();
+        }
         match rendered {
             Some((output, Rendered::Shown)) => self.send_frames(&output),
             Some((_, Rendered::Empty)) => self.frames_later(crtc),
@@ -599,7 +603,7 @@ impl Alchemist {
             }
         }
         elements.extend(
-            self.window_elements(renderer, &output)
+            self.window_elements(renderer, &output, self.now())
                 .into_iter()
                 .map(OutputElement::from),
         );

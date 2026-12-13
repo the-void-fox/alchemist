@@ -11,6 +11,8 @@ use std::{
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
+use crate::animation::AnimationConfig;
+
 pub const DEFAULT: &str = include_str!("../config.toml");
 
 #[derive(Debug, Deserialize)]
@@ -22,6 +24,8 @@ pub struct Config {
     /// Мониторы по имени разъёма (DP-3, HDMI-A-1). Для вложенного режима не нужны.
     #[serde(default)]
     pub outputs: BTreeMap<String, OutputConfig>,
+    #[serde(default)]
+    pub animations: AnimationConfig,
     pub binds: BTreeMap<String, String>,
     /// Остальные таблицы — настройки плагинов, по имени плагина.
     #[serde(flatten)]
@@ -173,6 +177,9 @@ pub fn merge(user: Option<&str>) -> Result<Config> {
         }
     }
     let config: Config = toml::Value::Table(table).try_into()?;
+    if let Err(e) = config.animations.check() {
+        bail!(e);
+    }
     for (name, output) in &config.outputs {
         if !(0.5..=4.0).contains(&output.scale) {
             bail!(
@@ -240,6 +247,27 @@ mod tests {
             "1920x1080".parse::<ModeSpec>().unwrap().to_string(),
             "1920x1080"
         );
+    }
+
+    #[test]
+    fn animations() {
+        use crate::animation::{Curve, Named, Slide};
+
+        let config = merge(None).unwrap();
+        assert!(config.animations.enabled);
+        let config = merge(Some(
+            "[animations]\ncurve = [0.05, 0.9, 0.1, 1.05]\nworkspace-slide = \"vertical\"\n",
+        ))
+        .unwrap();
+        let a = &config.animations;
+        assert_eq!(a.curve, Curve::Bezier([0.05, 0.9, 0.1, 1.05]));
+        assert_eq!(a.workspace_slide, Slide::Vertical);
+        // Чего нет в таблице — по умолчанию.
+        assert_eq!(a.windows, 250);
+        let config = merge(Some("[animations]\ncurve = \"ease-out-expo\"\n")).unwrap();
+        assert_eq!(config.animations.curve, Curve::Named(Named::EaseOutExpo));
+        assert!(merge(Some("[animations]\ncurve = \"bounce\"\n")).is_err());
+        assert!(merge(Some("[animations]\nslowdown = 0\n")).is_err());
     }
 
     #[test]

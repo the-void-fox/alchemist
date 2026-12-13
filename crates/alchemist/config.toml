@@ -36,6 +36,22 @@ repeat-rate = 30
 # [outputs.HDMI-A-1]
 # position = [-1920, 0]
 
+# Анимации меняют только картинку: окно сразу на своём месте, клики идут
+# туда же. Длительности — в миллисекундах, 0 — без этой анимации.
+[animations]
+enabled = true
+# Кривая: linear, ease-out-cubic, ease-out-quint, ease-out-expo или кубическая
+# Безье [x1, y1, x2, y2], как в CSS и Hyprland. y больше 1 — окно проскакивает
+# цель и возвращается, например [0.05, 0.9, 0.1, 1.05].
+curve = "ease-out-quint"
+windows = 250             # окно едет на новое место
+workspaces = 300          # смена стола
+open = 200                # окно появляется
+close = 180               # окно закрывается
+workspace-slide = "horizontal"   # или vertical
+# Замедлить все анимации во столько раз — чтобы разглядеть и настроить.
+slowdown = 1.0
+
 # Сочетание = действие. Действия ядра: spawn КОМАНДА (через sh -c), close,
 # quit, workspace N, move-to-workspace N, layout ИМЯ, layout-next, focus и
 # move со стороной (left, right, up, down). Остальное — команды макетов:

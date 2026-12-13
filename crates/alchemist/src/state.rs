@@ -5,7 +5,7 @@ use std::{
     ffi::OsString,
     process::{Command as Process, Stdio},
     sync::Arc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use alchemist_api::{Command, Placement, Point, Rect, Response, Size, WindowId, WindowInfo};
@@ -43,6 +43,7 @@ use smithay::{
 use tracing::{debug, info, trace, warn};
 
 use crate::{
+    animation::{AnimationConfig, Animator},
     backend::Backend,
     binds::{Action, Bind, Mods},
     config::InputConfig,
@@ -62,6 +63,7 @@ pub struct Setup {
     /// Что значит «Mod».
     pub modkey: Mods,
     pub input: InputConfig,
+    pub animations: AnimationConfig,
 }
 
 pub struct Alchemist {
@@ -103,6 +105,7 @@ pub struct Alchemist {
     pub monitors: Monitors,
     /// Стол в фокусе: тот, что на мониторе в фокусе.
     pub active: usize,
+    pub animator: Animator,
 }
 
 impl Alchemist {
@@ -169,6 +172,7 @@ impl Alchemist {
             workspaces,
             monitors: Monitors::default(),
             active: 0,
+            animator: Animator::new(setup.animations),
         })
     }
 
@@ -204,6 +208,11 @@ impl Alchemist {
             )
             .map_err(|e| anyhow!("цикл событий Wayland: {e}"))?;
         Ok(name)
+    }
+
+    /// Часы анимаций.
+    pub fn now(&self) -> Duration {
+        self.start_time.elapsed()
     }
 
     // ── Окна ────────────────────────────────────────────────────────────
@@ -266,13 +275,38 @@ impl Alchemist {
             return;
         }
         let geometry = window.geometry();
-        if self.geometries.insert(id, geometry) != Some(geometry) {
+        let previous = self.geometries.insert(id, geometry);
+        // Появляется с первой картинкой, а не с первым configure: до неё
+        // показывать нечего.
+        if previous.is_none_or(|g| g.size.is_empty()) && !geometry.size.is_empty() {
+            self.animator.opened(id, self.now());
+        }
+        if self.animator.snapshots.contains_key(&id) && !geometry.size.is_empty() {
+            // Окно убирало картинку, но не закрылось и снова видно.
+            self.animator.snapshots.remove(&id);
+        }
+        if previous != Some(geometry) {
             self.relayout();
         }
     }
 
     /// Окно закрылось.
     pub fn window_destroyed(&mut self, id: WindowId) {
+        // Картинку — пока окно ещё есть: она растает на его месте.
+        if self.animator.wants_close()
+            && let Some(ws) = self.workspace_of(id)
+        {
+            let snapshot = self
+                .animator
+                .snapshots
+                .remove(&id)
+                .or_else(|| self.snapshot(id));
+            if let Some(snapshot) = snapshot {
+                let now = self.now();
+                self.animator.closed(snapshot, ws, now);
+            }
+        }
+        self.animator.forget(id);
         let window = self.windows.remove(&id);
         self.geometries.remove(&id);
         if let Some(window) = &window {
@@ -456,10 +490,20 @@ impl Alchemist {
             // Макет ставит само окно, а у Space — его поверхность вместе с
             // тенями, которые рисует клиент.
             let shadow = window.geometry().loc;
-            let loc = (
+            let loc = LogicalPoint::from((
                 area.x + placement.loc.x - shadow.x,
                 area.y + placement.loc.y - shadow.y,
+            ));
+            // Было на экране и макет его переставил — пусть едет, а не
+            // прыгает. Сравниваются места из макета: отступ под тень клиент
+            // сообщает только с первой картинкой, и от него окно не едет.
+            let target = (
+                (area.x + placement.loc.x) as f64,
+                (area.y + placement.loc.y) as f64,
             );
+            let shown = self.space.element_location(window).is_some();
+            let now = self.now();
+            self.animator.place(placement.id, target, shown, now);
             self.space.map_element(window.clone(), loc, false);
         }
     }
@@ -506,6 +550,8 @@ impl Alchemist {
         let moved = self.with_workspace(ws, |w, env| w.drag(id, to, env));
         if moved {
             self.relayout();
+            // Окно — под курсором, без догоняния.
+            self.animator.stop_move(id);
         }
         moved
     }
@@ -685,11 +731,32 @@ impl Alchemist {
             return;
         }
         if let Some(hidden) = self.monitors.show(index) {
+            self.slide(hidden, index);
             self.hide_workspace(hidden);
         }
         self.active = index;
         info!("стол {} ({})", index + 1, self.workspaces[index].layout);
         self.focus_window(self.workspaces[index].focused);
+    }
+
+    /// Монитор показывал стол `from`, теперь `to`: старый уезжает, новый
+    /// въезжает. Окна старого запоминаются до того, как их уберут.
+    fn slide(&mut self, from: usize, to: usize) {
+        let Some(monitor) = self
+            .monitors
+            .of_workspace(to)
+            .and_then(|i| self.monitors.get(i))
+        else {
+            return;
+        };
+        let name = monitor.name.clone();
+        let leaving = self
+            .shown_windows(from)
+            .filter_map(|w| Some((w.clone(), self.space.element_location(w)?)))
+            .collect();
+        let direction = if to > from { 1.0 } else { -1.0 };
+        let now = self.now();
+        self.animator.switched(&name, leaving, direction, now);
     }
 
     fn move_to_workspace(&mut self, index: usize) {
