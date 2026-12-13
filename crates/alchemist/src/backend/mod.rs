@@ -31,13 +31,14 @@ use smithay::{
         },
     },
     delegate_dmabuf,
-    desktop::{Window, utils::send_frames_surface_tree},
+    desktop::{Window, layer_map_for_output, utils::send_frames_surface_tree},
     input::pointer::CursorImageStatus,
     output::Output,
     render_elements,
     utils::{Logical, Physical, Point, Rectangle, Scale, Transform},
-    wayland::dmabuf::{
-        DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier,
+    wayland::{
+        dmabuf::{DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
+        shell::wlr_layer::Layer,
     },
 };
 use tracing::warn;
@@ -54,6 +55,8 @@ render_elements! {
     /// Что рисуется от окна: его поверхности или снимок закрывшегося.
     pub WindowElement<=GlesRenderer>;
     Surface = RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>,
+    // Панели и фон: без анимаций.
+    Layer = WaylandSurfaceRenderElement<GlesRenderer>,
     Snapshot = RescaleRenderElement<TextureRenderElement<GlesTexture>>,
 }
 
@@ -88,6 +91,24 @@ impl Alchemist {
         if let Some(Backend::Udev(udev)) = &mut self.backend {
             udev.change_vt(vt);
         }
+    }
+
+    /// Всё на мониторе сверху вниз: оверлей и панели, окна, нижний слой и
+    /// фон. Координаты — монитора.
+    pub fn scene_elements(
+        &self,
+        renderer: &mut GlesRenderer,
+        output: &Output,
+        now: Duration,
+    ) -> Vec<WindowElement> {
+        let mut elements = layer_elements(renderer, output, &[Layer::Overlay, Layer::Top]);
+        elements.extend(self.window_elements(renderer, output, now));
+        elements.extend(layer_elements(
+            renderer,
+            output,
+            &[Layer::Bottom, Layer::Background],
+        ));
+        elements
     }
 
     /// Окна монитора для отрисовки, сверху вниз, в координатах монитора.
@@ -243,10 +264,37 @@ impl Alchemist {
                 window.send_frame(output, time, None, primary);
             }
         }
+        for layer in layer_map_for_output(output).layers() {
+            layer.send_frame(output, time, None, primary);
+        }
         if let CursorImageStatus::Surface(surface) = &self.cursor_status {
             send_frames_surface_tree(surface, output, time, None, primary);
         }
     }
+}
+
+/// Слои `layers` монитора, сверху вниз.
+fn layer_elements(
+    renderer: &mut GlesRenderer,
+    output: &Output,
+    layers: &[Layer],
+) -> Vec<WindowElement> {
+    let scale = output.current_scale().fractional_scale();
+    let map = layer_map_for_output(output);
+    let mut elements = Vec::new();
+    for &layer in layers {
+        // Позже открытый — выше.
+        for surface in map.layers_on(layer).rev() {
+            let Some(geometry) = map.layer_geometry(surface) else {
+                continue;
+            };
+            let loc = geometry.loc.to_physical_precise_round(scale);
+            let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+                surface.render_elements(renderer, loc, Scale::from(scale), 1.0);
+            elements.extend(surfaces.into_iter().map(WindowElement::Layer));
+        }
+    }
+    elements
 }
 
 /// Окно в `elements`: в точке `loc` монитора, с прозрачностью и масштабом

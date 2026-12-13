@@ -6,6 +6,11 @@
 # Убрать плагин с диска совсем — собрать без него (см. crates/alchemist/README.md).
 # plugins = ["floating", "scrolling", "tiling"]
 
+# Заголовки окон с кнопками: none — программы просят обойтись без них (кто
+# умеет: Firefox, Chromium, Qt, foot; GTK рисует всегда), client — пусть
+# рисуют сами.
+decorations = "none"
+
 [layout]
 # Макет новых рабочих столов.
 default = "scrolling"
@@ -25,6 +30,18 @@ repeat-rate = 30
 # Фокус окну под курсором, без клика. Окно, видное не целиком, фокус не
 # забирает. Монитор в фокусе — всегда тот, что под курсором.
 focus-follows-mouse = true
+
+# Мыши и тачпады (libinput). Чего нет в таблице — как решил libinput.
+# accel-profile: adaptive (ускорение) или flat (без него, для игр);
+# accel-speed: от -1 до 1; natural-scroll: прокрутка «как на телефоне»;
+# left-handed, middle-emulation (обе кнопки — средняя); у тачпада ещё
+# tap (касание — щелчок) и disable-while-typing.
+[input.mouse]
+# accel-profile = "flat"
+
+[input.touchpad]
+tap = true
+natural-scroll = true
 
 # Мониторы по имени разъёма; имена — в журнале при запуске с консоли. Без
 # записи монитор включается в предпочтительном режиме справа от остальных.

@@ -11,7 +11,7 @@ use std::{
 use alchemist_api::{Command, Placement, Point, Rect, Response, Size, WindowId, WindowInfo};
 use anyhow::{Result, anyhow};
 use smithay::{
-    desktop::{PopupManager, Space, Window, WindowSurfaceType},
+    desktop::{PopupManager, Space, Window, WindowSurfaceType, layer_map_for_output},
     input::{
         Seat, SeatState,
         keyboard::{Keycode, XkbConfig},
@@ -32,10 +32,14 @@ use smithay::{
     utils::{Logical, Point as LogicalPoint, Rectangle, SERIAL_COUNTER},
     wayland::{
         compositor::{CompositorClientState, CompositorState, with_states},
+        cursor_shape::CursorShapeManagerState,
         dmabuf::DmabufState,
         output::OutputManagerState,
         selection::data_device::DataDeviceState,
-        shell::xdg::{XdgShellState, XdgToplevelSurfaceData},
+        shell::{
+            wlr_layer::{Layer, WlrLayerShellState},
+            xdg::{XdgShellState, XdgToplevelSurfaceData, decoration::XdgDecorationState},
+        },
         shm::ShmState,
         socket::ListeningSocketSource,
     },
@@ -46,7 +50,7 @@ use crate::{
     animation::{AnimationConfig, Animator},
     backend::Backend,
     binds::{Action, Bind, Mods},
-    config::InputConfig,
+    config::{Decorations, InputConfig, PointerConfig},
     monitors::Monitors,
     plugins::{Layouts, Registry},
     workspace::{Env, Workspace},
@@ -64,6 +68,7 @@ pub struct Setup {
     pub modkey: Mods,
     pub input: InputConfig,
     pub animations: AnimationConfig,
+    pub decorations: Decorations,
 }
 
 pub struct Alchemist {
@@ -84,6 +89,16 @@ pub struct Alchemist {
     pub data_device_state: DataDeviceState,
     pub seat: Seat<Self>,
     pub dmabuf_state: DmabufState,
+    pub layer_shell_state: WlrLayerShellState,
+    pub _xdg_decoration_state: XdgDecorationState,
+    pub _cursor_shape_state: CursorShapeManagerState,
+    /// Слой, забравший клавиатуру целиком (лаунчер): пока он есть, окна её
+    /// не получают.
+    pub exclusive_layer: Option<WlSurface>,
+    pub decorations: Decorations,
+    /// Настройки мышей и тачпадов: применяются, когда устройство появляется.
+    pub mouse: PointerConfig,
+    pub touchpad: PointerConfig,
     /// Вывод на экран. Появляется сразу после `Alchemist::new`.
     pub backend: Option<Backend>,
     /// Что программа под курсором просит рисовать вместо стрелки.
@@ -127,6 +142,9 @@ impl Alchemist {
         let shm_state = ShmState::new::<Self>(&dh, vec![]);
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&dh);
         let data_device_state = DataDeviceState::new::<Self>(&dh);
+        let layer_shell_state = WlrLayerShellState::new::<Self>(&dh);
+        let xdg_decoration_state = XdgDecorationState::new::<Self>(&dh);
+        let cursor_shape_state = CursorShapeManagerState::new::<Self>(&dh);
         let mut seat_state = SeatState::new();
 
         let mut seat: Seat<Self> = seat_state.new_wl_seat(&dh, "seat0");
@@ -169,6 +187,13 @@ impl Alchemist {
             data_device_state,
             seat,
             dmabuf_state: DmabufState::new(),
+            layer_shell_state,
+            _xdg_decoration_state: xdg_decoration_state,
+            _cursor_shape_state: cursor_shape_state,
+            exclusive_layer: None,
+            decorations: setup.decorations,
+            mouse: setup.input.mouse.clone(),
+            touchpad: setup.input.touchpad.clone(),
             backend: None,
             cursor_status: CursorImageStatus::default_named(),
             registry: setup.registry,
@@ -388,6 +413,7 @@ impl Alchemist {
     /// Монитор отключили. Его окна переезжают на столы с теми же номерами
     /// монитора в фокусе — ничего не теряется.
     pub fn monitor_removed(&mut self, output: &Output) {
+        self.close_layers(output);
         let Some(gone) = self.monitors.remove(&output.name()) else {
             return;
         };
@@ -412,6 +438,8 @@ impl Alchemist {
         if let Some(area) = self.output_area(output) {
             self.monitors.set_area(&output.name(), area);
         }
+        layer_map_for_output(output).arrange();
+        self.update_work_area(output);
         self.relayout();
     }
 
@@ -420,13 +448,13 @@ impl Alchemist {
         Some(Rect::new(g.loc.x, g.loc.y, g.size.w, g.size.h))
     }
 
-    /// Где раскладывается стол: на мониторе, чей он.
+    /// Где раскладывается стол: на мониторе, чей он, без краёв под панели.
     pub fn workspace_area(&self, ws: usize) -> Option<Rect> {
         self.monitors
             .owner(ws)
             .and_then(|i| self.monitors.get(i))
             .or(self.monitors.focused())
-            .map(|m| m.area)
+            .map(|m| m.work)
     }
 
     /// Стол, который показывает монитор, и место монитора.
@@ -578,7 +606,7 @@ impl Alchemist {
         let shown: Vec<(usize, Rect)> = self
             .monitors
             .iter()
-            .map(|m| (m.workspace(), m.area))
+            .map(|m| (m.workspace(), m.work))
             .collect();
         for (ws, area) in shown {
             self.arrange(ws, area);
@@ -646,18 +674,26 @@ impl Alchemist {
         self.keyboard_focus(id);
     }
 
-    /// Клавиатура — окну `id`; активным рисуется оно же.
+    /// Клавиатура — окну `id`; активным рисуется оно же. Пока клавиатуру
+    /// держит лаунчер, окно лишь запоминается.
     fn keyboard_focus(&mut self, id: Option<WindowId>) {
-        let surface = id
-            .and_then(|id| self.windows.get(&id))
-            .and_then(|w| w.toplevel())
-            .map(|t| t.wl_surface().clone());
+        if self.exclusive_layer.is_none() {
+            let surface = id
+                .and_then(|id| self.windows.get(&id))
+                .and_then(|w| w.toplevel())
+                .map(|t| t.wl_surface().clone());
+            self.set_keyboard(surface);
+        }
+        self.relayout();
+    }
+
+    /// Клавиатура — поверхности `surface` (окну, панели, лаунчеру).
+    pub fn set_keyboard(&mut self, surface: Option<WlSurface>) {
         let keyboard = self
             .seat
             .get_keyboard()
             .expect("клавиатура добавлена при запуске");
         keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
-        self.relayout();
     }
 
     /// Левый верхний угол окна на его мониторе, как его видит макет.
@@ -692,7 +728,7 @@ impl Alchemist {
         let (Some(from), Some(monitor)) = (self.workspace_of(id), self.monitors.get(target)) else {
             return;
         };
-        let (to, area) = (monitor.workspace(), monitor.area);
+        let (to, area) = (monitor.workspace(), monitor.work);
         let Some(window) = self.windows.get(&id) else {
             return;
         };
@@ -712,8 +748,15 @@ impl Alchemist {
         self.focus_monitor(target, false);
     }
 
-    /// Окно под точкой — только на столе монитора, где точка.
+    /// Окно под точкой — только на столе монитора, где точка, и если его не
+    /// закрывает панель.
     pub fn window_under(&self, pos: LogicalPoint<f64, Logical>) -> Option<Window> {
+        if self
+            .layer_surface_under(pos, &[Layer::Overlay, Layer::Top])
+            .is_some()
+        {
+            return None;
+        }
         let monitor = self.monitors.get(self.monitors.at(pos.x, pos.y)?)?;
         self.shown_windows(monitor.workspace())
             .rev()
@@ -726,16 +769,27 @@ impl Alchemist {
             .cloned()
     }
 
+    /// Поверхность под точкой: панели и оверлеи, окна, фон.
     pub fn surface_under(
         &self,
         pos: LogicalPoint<f64, Logical>,
     ) -> Option<(WlSurface, LogicalPoint<f64, Logical>)> {
+        let above = |layers: &[Layer]| {
+            self.layer_surface_under(pos, layers)
+                .map(|(surface, at, _)| (surface, at))
+        };
+        if let Some(found) = above(&[Layer::Overlay, Layer::Top]) {
+            return Some(found);
+        }
         let monitor = self.monitors.get(self.monitors.at(pos.x, pos.y)?)?;
-        self.shown_windows(monitor.workspace()).rev().find_map(|w| {
-            let loc = self.space.element_location(w)?;
-            w.surface_under(pos - loc.to_f64(), WindowSurfaceType::ALL)
-                .map(|(s, p)| (s, (p + loc).to_f64()))
-        })
+        self.shown_windows(monitor.workspace())
+            .rev()
+            .find_map(|w| {
+                let loc = self.space.element_location(w)?;
+                w.surface_under(pos - loc.to_f64(), WindowSurfaceType::ALL)
+                    .map(|(s, p)| (s, (p + loc).to_f64()))
+            })
+            .or_else(|| above(&[Layer::Bottom, Layer::Background]))
     }
 
     /// Нажали на монитор: фокус ему, даже если окон под курсором нет.

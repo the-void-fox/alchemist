@@ -10,6 +10,8 @@ pub struct Monitor {
     pub name: String,
     /// Место монитора среди остальных, в логических пикселях.
     pub area: Rect,
+    /// Место для окон: `area` без краёв, занятых панелями.
+    pub work: Rect,
     /// Его столы по номерам: индексы в общем списке столов ядра.
     pub workspaces: Vec<usize>,
     /// Номер открытого стола, с нуля.
@@ -45,6 +47,7 @@ impl Monitors {
         self.list.push(Monitor {
             name: name.to_string(),
             area,
+            work: area,
             workspaces,
             current: 0,
         });
@@ -61,9 +64,18 @@ impl Monitors {
         Some(monitor)
     }
 
+    /// Монитор сменил режим или место. Края под панели пересчитает тот,
+    /// кто их знает (`set_work`).
     pub fn set_area(&mut self, name: &str, area: Rect) {
         if let Some(monitor) = self.list.iter_mut().find(|m| m.name == name) {
             monitor.area = area;
+            monitor.work = area;
+        }
+    }
+
+    pub fn set_work(&mut self, name: &str, work: Rect) {
+        if let Some(monitor) = self.list.iter_mut().find(|m| m.name == name) {
+            monitor.work = work;
         }
     }
 

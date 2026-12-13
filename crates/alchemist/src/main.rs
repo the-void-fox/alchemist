@@ -127,6 +127,7 @@ fn main() -> Result<()> {
         modkey,
         input: config.input,
         animations: config.animations,
+        decorations: config.decorations,
     };
     let mut state = Alchemist::new(&mut event_loop, display, setup)?;
     if nested {

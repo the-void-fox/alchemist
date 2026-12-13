@@ -1,12 +1,17 @@
 //! Обработчики протоколов Wayland. По мотивам smallvil из Smithay (MIT).
 
 mod compositor;
+mod layer_shell;
 mod xdg_shell;
 
 use smithay::{
-    delegate_data_device, delegate_output, delegate_seat,
+    delegate_cursor_shape, delegate_data_device, delegate_output, delegate_seat,
+    delegate_xdg_decoration,
     input::{Seat, SeatHandler, SeatState, pointer::CursorImageStatus},
-    reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
+    reexports::{
+        wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode,
+        wayland_server::{Resource, protocol::wl_surface::WlSurface},
+    },
     wayland::{
         output::OutputHandler,
         selection::{
@@ -16,10 +21,12 @@ use smithay::{
                 set_data_device_focus,
             },
         },
+        shell::xdg::{ToplevelSurface, decoration::XdgDecorationHandler},
+        tablet_manager::TabletSeatHandler,
     },
 };
 
-use crate::state::Alchemist;
+use crate::{config::Decorations, state::Alchemist};
 
 impl SeatHandler for Alchemist {
     type KeyboardFocus = WlSurface;
@@ -65,3 +72,41 @@ delegate_data_device!(Alchemist);
 impl OutputHandler for Alchemist {}
 
 delegate_output!(Alchemist);
+
+/// Кто рисует заголовок окна. При `decorations = "none"` программам
+/// отвечаем «рисует композитор» — а он не рисует ничего.
+impl XdgDecorationHandler for Alchemist {
+    fn new_decoration(&mut self, toplevel: ToplevelSurface) {
+        self.set_decoration(&toplevel, Mode::ClientSide);
+    }
+
+    fn request_mode(&mut self, toplevel: ToplevelSurface, mode: Mode) {
+        self.set_decoration(&toplevel, mode);
+    }
+
+    fn unset_mode(&mut self, toplevel: ToplevelSurface) {
+        self.set_decoration(&toplevel, Mode::ClientSide);
+    }
+}
+
+impl Alchemist {
+    /// `wanted` — чего просит программа; решает конфиг.
+    fn set_decoration(&self, toplevel: &ToplevelSurface, wanted: Mode) {
+        let mode = match self.decorations {
+            Decorations::None => Mode::ServerSide,
+            Decorations::Client => wanted,
+        };
+        toplevel.with_pending_state(|state| state.decoration_mode = Some(mode));
+        if toplevel.is_initial_configure_sent() {
+            toplevel.send_pending_configure();
+        }
+    }
+}
+
+delegate_xdg_decoration!(Alchemist);
+
+// Курсоры по имени (cursor-shape): программа просит «текст», «рука»,
+// «растянуть», а картинку берём из темы. Протокол требует планшетов.
+impl TabletSeatHandler for Alchemist {}
+
+delegate_cursor_shape!(Alchemist);

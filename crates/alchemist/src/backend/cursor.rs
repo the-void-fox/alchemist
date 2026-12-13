@@ -1,45 +1,82 @@
-//! Стрелка мыши для своего вывода на мониторы. Берётся из темы XCursor
+//! Курсоры для своего вывода на мониторы. Берутся из темы XCursor
 //! ($XCURSOR_THEME, $XCURSOR_SIZE); нет темы — встроенная стрелка.
 //!
-//! Это стрелка «по умолчанию». Программа может поставить свою картинку
-//! (поверхность курсора), тогда рисуется она.
+//! Программа может попросить курсор по имени (cursor-shape: «текст»,
+//! «рука», «растянуть»), тогда он грузится из темы при первой просьбе. Или
+//! поставить свою картинку (поверхность курсора) — тогда рисуется она.
+
+use std::collections::HashMap;
 
 use smithay::{
     backend::{allocator::Fourcc, renderer::element::memory::MemoryRenderBuffer},
+    input::pointer::CursorIcon,
     utils::{Logical, Point, Transform},
 };
 use tracing::{debug, warn};
 use xcursor::{CursorTheme, parser::parse_xcursor};
 
+#[derive(Clone)]
 pub struct Cursor {
     pub buffer: MemoryRenderBuffer,
     /// Точка картинки, которая и есть «кончик» курсора.
     pub hotspot: Point<i32, Logical>,
 }
 
-impl Cursor {
+/// Тема курсоров: стрелка сразу, остальные — когда попросят.
+pub struct Cursors {
+    theme: CursorTheme,
+    size: u32,
+    default: Cursor,
+    named: HashMap<CursorIcon, Cursor>,
+}
+
+impl Cursors {
     pub fn load() -> Self {
-        let theme = std::env::var("XCURSOR_THEME").unwrap_or_else(|_| "default".into());
+        let name = std::env::var("XCURSOR_THEME").unwrap_or_else(|_| "default".into());
         let size = std::env::var("XCURSOR_SIZE")
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(24);
-        match from_theme(&theme, size) {
+        let theme = CursorTheme::load(&name);
+        let default = match from_theme(&theme, &["default", "left_ptr"], size) {
             Ok(cursor) => cursor,
             Err(e) => {
-                warn!("курсор из темы «{theme}»: {e}; рисую встроенную стрелку");
+                warn!("курсор из темы «{name}»: {e}; рисую встроенную стрелку");
                 fallback()
             }
+        };
+        Self {
+            theme,
+            size,
+            default,
+            named: HashMap::new(),
         }
+    }
+
+    /// Курсор по имени; в теме такого нет — стрелка.
+    pub fn get(&mut self, icon: CursorIcon) -> &Cursor {
+        if icon == CursorIcon::Default {
+            return &self.default;
+        }
+        if !self.named.contains_key(&icon) {
+            let mut names = vec![icon.name()];
+            names.extend_from_slice(icon.alt_names());
+            let cursor = from_theme(&self.theme, &names, self.size).unwrap_or_else(|e| {
+                debug!("курсор «{}»: {e}; будет стрелка", icon.name());
+                self.default.clone()
+            });
+            self.named.insert(icon, cursor);
+        }
+        &self.named[&icon]
     }
 }
 
-fn from_theme(name: &str, size: u32) -> Result<Cursor, String> {
-    let theme = CursorTheme::load(name);
-    let path = ["default", "left_ptr"]
+/// Первая из иконок `names`, что есть в теме.
+fn from_theme(theme: &CursorTheme, names: &[&str], size: u32) -> Result<Cursor, String> {
+    let path = names
         .iter()
         .find_map(|icon| theme.load_icon(icon))
-        .ok_or("в теме нет стрелки default")?;
+        .ok_or_else(|| format!("в теме нет {}", names.join(" и ")))?;
     let data = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let images = parse_xcursor(&data).ok_or_else(|| format!("{}: не XCursor", path.display()))?;
     // Ближайший к нужному размер. Анимированные стрелки рисуются первым кадром.

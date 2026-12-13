@@ -25,6 +25,7 @@ use smithay::{
             output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
         },
         egl::{EGLContext, EGLDevice, EGLDisplay, context::ContextPriority},
+        input::InputEvent,
         input::KeyState,
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::{
@@ -40,7 +41,7 @@ use smithay::{
         session::{Event as SessionEvent, Session, libseat::LibSeatSession},
         udev::{UdevBackend, UdevEvent, primary_gpu},
     },
-    input::pointer::{CursorImageStatus, CursorImageSurfaceData},
+    input::pointer::{CursorIcon, CursorImageStatus, CursorImageSurfaceData},
     output::{Mode as WlMode, Output, PhysicalProperties, Scale as OutputScale},
     reexports::{
         calloop::{
@@ -48,7 +49,7 @@ use smithay::{
             timer::{TimeoutAction, Timer},
         },
         drm::control::{Mode as DrmMode, ModeTypeFlags, connector, crtc},
-        input::Libinput,
+        input::{self, Libinput},
         rustix::fs::OFlags,
         wayland_server::backend::GlobalId,
     },
@@ -58,9 +59,9 @@ use smithay::{
 use smithay_drm_extras::drm_scanner::{DrmScanEvent, DrmScanner};
 use tracing::{debug, info, warn};
 
-use super::{BACKGROUND, Backend, WindowElement, cursor::Cursor};
+use super::{BACKGROUND, Backend, WindowElement, cursor::Cursors};
 use crate::{
-    config::{ModeSpec, OutputConfig},
+    config::{AccelProfile, ModeSpec, OutputConfig},
     state::Alchemist,
 };
 
@@ -91,7 +92,7 @@ pub struct Udev {
     renderer: GlesRenderer,
     surfaces: HashMap<crtc::Handle, Surface>,
     config: BTreeMap<String, OutputConfig>,
-    cursor: Cursor,
+    cursors: Cursors,
     /// Отрисовка уже стоит в цикле событий.
     render_scheduled: bool,
     _dmabuf_global: DmabufGlobal,
@@ -254,7 +255,7 @@ pub fn init(
         renderer,
         surfaces: HashMap::new(),
         config,
-        cursor: Cursor::load(),
+        cursors: Cursors::load(),
         render_scheduled: false,
         _dmabuf_global: dmabuf_global,
     })));
@@ -267,9 +268,15 @@ pub fn init(
         })
         .map_err(source)?;
     handle
-        .insert_source(LibinputInputBackend::new(libinput), |event, _, state| {
-            state.process_input_event(event)
-        })
+        .insert_source(
+            LibinputInputBackend::new(libinput),
+            |mut event, _, state| {
+                if let InputEvent::DeviceAdded { device } = &mut event {
+                    state.configure_device(device);
+                }
+                state.process_input_event(event)
+            },
+        )
         .map_err(source)?;
     handle
         .insert_source(notifier, |event, _, state| match event {
@@ -556,9 +563,10 @@ impl Alchemist {
         let output = surface.output.clone();
         let geometry = self.space.output_geometry(&output)?;
         let renderer = &mut udev.renderer;
+        let cursors = &mut udev.cursors;
         let scale = Scale::from(output.current_scale().fractional_scale());
 
-        // Элементы — сверху вниз: курсор, потом окна.
+        // Элементы — сверху вниз: курсор, потом панели, окна, фон.
         let mut elements: Vec<OutputElement> = Vec::new();
         let pointer = self.seat.get_pointer().unwrap().current_location();
         if geometry.to_f64().contains(pointer) {
@@ -583,14 +591,19 @@ impl Alchemist {
                         Kind::Cursor,
                     ));
                 }
-                // Стрелка по умолчанию. Ею же — именованные курсоры (их пока
-                // нет) и картинка уже закрытой программы.
-                _ => {
-                    let at = (at - udev.cursor.hotspot.to_f64()).to_physical(scale);
+                // Курсор из темы по имени. Картинка уже закрытой программы —
+                // стрелка.
+                status => {
+                    let icon = match status {
+                        CursorImageStatus::Named(icon) => *icon,
+                        _ => CursorIcon::Default,
+                    };
+                    let cursor = cursors.get(icon);
+                    let at = (at - cursor.hotspot.to_f64()).to_physical(scale);
                     match MemoryRenderBufferRenderElement::from_buffer(
                         renderer,
                         at,
-                        &udev.cursor.buffer,
+                        &cursor.buffer,
                         None,
                         None,
                         None,
@@ -603,7 +616,7 @@ impl Alchemist {
             }
         }
         elements.extend(
-            self.window_elements(renderer, &output, self.now())
+            self.scene_elements(renderer, &output, self.now())
                 .into_iter()
                 .map(OutputElement::from),
         );
@@ -758,6 +771,62 @@ fn frame_duration(output: &Output) -> Duration {
         .map_or(60_000, |mode| mode.refresh)
         .max(1_000);
     Duration::from_micros(1_000_000_000 / refresh as u64)
+}
+
+impl Alchemist {
+    /// Подключили мышь или тачпад: настройки из [input.mouse] или
+    /// [input.touchpad]. Чего устройство не умеет — пропускаем.
+    fn configure_device(&self, device: &mut input::Device) {
+        if !device.has_capability(input::DeviceCapability::Pointer) {
+            return;
+        }
+        let touchpad = device.config_tap_finger_count() > 0;
+        let config = if touchpad {
+            &self.touchpad
+        } else {
+            &self.mouse
+        };
+        let name = device.name().to_owned();
+        let check = |what: &str, result: Result<(), input::DeviceConfigError>| {
+            if let Err(e) = result {
+                debug!("{name}: {what}: {e:?}");
+            }
+        };
+        if let Some(profile) = config.accel_profile {
+            let profile = match profile {
+                AccelProfile::Adaptive => input::AccelProfile::Adaptive,
+                AccelProfile::Flat => input::AccelProfile::Flat,
+            };
+            check("accel-profile", device.config_accel_set_profile(profile));
+        }
+        if let Some(speed) = config.accel_speed {
+            check("accel-speed", device.config_accel_set_speed(speed));
+        }
+        if let Some(on) = config.natural_scroll {
+            check(
+                "natural-scroll",
+                device.config_scroll_set_natural_scroll_enabled(on),
+            );
+        }
+        if let Some(on) = config.left_handed {
+            check("left-handed", device.config_left_handed_set(on));
+        }
+        if let Some(on) = config.middle_emulation {
+            check(
+                "middle-emulation",
+                device.config_middle_emulation_set_enabled(on),
+            );
+        }
+        if touchpad {
+            if let Some(on) = config.tap {
+                check("tap", device.config_tap_set_enabled(on));
+            }
+            if let Some(on) = config.disable_while_typing {
+                check("disable-while-typing", device.config_dwt_set_enabled(on));
+            }
+        }
+        info!("{}: {name}", if touchpad { "тачпад" } else { "мышь" });
+    }
 }
 
 #[cfg(test)]

@@ -28,6 +28,7 @@ pub fn built() -> Vec<&'static Plugin> {
 /// Таблицы ядра в конфиге: плагину так называться нельзя.
 const RESERVED: &[&str] = &[
     "plugins",
+    "decorations",
     "layout",
     "input",
     "outputs",

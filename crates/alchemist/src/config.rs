@@ -19,6 +19,9 @@ pub const DEFAULT: &str = include_str!("../config.toml");
 pub struct Config {
     /// Какие собранные плагины загружать; `None` — все.
     pub plugins: Option<Vec<String>>,
+    /// Кто рисует заголовки окон.
+    #[serde(default)]
+    pub decorations: Decorations,
     pub layout: LayoutConfig,
     pub input: InputConfig,
     /// Мониторы по имени разъёма (DP-3, HDMI-A-1). Для вложенного режима не нужны.
@@ -55,6 +58,46 @@ pub struct InputConfig {
     /// Фокус окну под курсором, без клика. Монитор в фокусе — всегда тот,
     /// что под курсором.
     pub focus_follows_mouse: bool,
+    pub mouse: PointerConfig,
+    pub touchpad: PointerConfig,
+}
+
+/// Настройки libinput для мышей или тачпадов. Чего нет — как решил libinput.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct PointerConfig {
+    pub accel_profile: Option<AccelProfile>,
+    /// От -1 (медленно) до 1 (быстро).
+    pub accel_speed: Option<f64>,
+    pub natural_scroll: Option<bool>,
+    pub left_handed: Option<bool>,
+    /// Нажатие обеими кнопками — средняя кнопка.
+    pub middle_emulation: Option<bool>,
+    /// Касание тачпада — щелчок.
+    pub tap: Option<bool>,
+    /// Тачпад молчит, пока печатаешь.
+    pub disable_while_typing: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum AccelProfile {
+    /// Чем быстрее движение, тем дальше курсор.
+    Adaptive,
+    /// Без ускорения: для игр.
+    Flat,
+}
+
+/// Кто рисует заголовок окна с кнопками.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Decorations {
+    /// Никто: программы просят обойтись без своих заголовков (если умеют),
+    /// окна в раскладке — чистые прямоугольники.
+    #[default]
+    None,
+    /// Программа сама.
+    Client,
 }
 
 impl Default for InputConfig {
@@ -67,6 +110,12 @@ impl Default for InputConfig {
             repeat_delay: 300,
             repeat_rate: 30,
             focus_follows_mouse: true,
+            mouse: PointerConfig::default(),
+            touchpad: PointerConfig {
+                tap: Some(true),
+                natural_scroll: Some(true),
+                ..PointerConfig::default()
+            },
         }
     }
 }
@@ -184,6 +233,16 @@ pub fn merge(user: Option<&str>) -> Result<Config> {
     if let Err(e) = config.animations.check() {
         bail!(e);
     }
+    for (name, pointer) in [
+        ("mouse", &config.input.mouse),
+        ("touchpad", &config.input.touchpad),
+    ] {
+        if let Some(speed) = pointer.accel_speed
+            && !(-1.0..=1.0).contains(&speed)
+        {
+            bail!("[input.{name}] accel-speed = {speed}: нужно от -1 до 1");
+        }
+    }
     for (name, output) in &config.outputs {
         if !(0.5..=4.0).contains(&output.scale) {
             bail!(
@@ -272,6 +331,22 @@ mod tests {
         assert_eq!(config.animations.curve, Curve::Named(Named::EaseOutExpo));
         assert!(merge(Some("[animations]\ncurve = \"bounce\"\n")).is_err());
         assert!(merge(Some("[animations]\nslowdown = 0\n")).is_err());
+    }
+
+    #[test]
+    fn pointers_and_decorations() {
+        let config = merge(None).unwrap();
+        assert_eq!(config.decorations, Decorations::None);
+        assert_eq!(config.input.touchpad.tap, Some(true));
+        assert_eq!(config.input.mouse.accel_profile, None);
+        let config = merge(Some(
+            "decorations = \"client\"\n\n[input.mouse]\naccel-profile = \"flat\"\naccel-speed = -0.5\n",
+        ))
+        .unwrap();
+        assert_eq!(config.decorations, Decorations::Client);
+        assert_eq!(config.input.mouse.accel_profile, Some(AccelProfile::Flat));
+        assert!(merge(Some("[input.mouse]\naccel-speed = 2\n")).is_err());
+        assert!(merge(Some("[input.touchpad]\ntapp = true\n")).is_err());
     }
 
     #[test]

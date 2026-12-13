@@ -36,6 +36,8 @@ impl CompositorHandler for Alchemist {
             if let Some((id, window)) = self.window_by_surface(&root) {
                 window.on_commit();
                 self.toplevel_commit(id, &window);
+            } else {
+                self.layer_commit(&root);
             }
         }
         self.popup_commit(surface);
