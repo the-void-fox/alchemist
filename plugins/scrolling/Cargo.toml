@@ -1,0 +1,11 @@
+[package]
+name = "alchemist-scrolling"
+description = "Плагин Alchemist: прокручиваемые колонки, как в niri"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+alchemist-api.workspace = true
+serde.workspace = true

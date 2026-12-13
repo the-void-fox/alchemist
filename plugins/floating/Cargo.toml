@@ -1,0 +1,11 @@
+[package]
+name = "alchemist-floating"
+description = "Плагин Alchemist: плавающие окна"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+alchemist-api.workspace = true
+serde.workspace = true

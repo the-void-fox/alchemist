@@ -1,0 +1,150 @@
+//! Alchemist — Wayland-композитор, в котором раскладку окон дают плагины.
+
+mod backend;
+mod binds;
+mod config;
+mod grabs;
+mod handlers;
+mod input;
+mod plugins;
+mod state;
+mod workspace;
+
+use std::{env, io::IsTerminal, path::PathBuf, process::Command};
+
+use anyhow::{Context, Result, bail};
+use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
+use tracing::info;
+use tracing_subscriber::EnvFilter;
+
+use crate::{
+    plugins::Registry,
+    state::{Alchemist, Setup},
+};
+
+const HELP: &str = "\
+alchemist — Wayland-композитор, в котором раскладку окон дают плагины
+
+  alchemist [--config ПУТЬ] [-- КОМАНДА…]   запустить; КОМАНДА откроется внутри
+  alchemist --check [--config ПУТЬ]         проверить конфиг и показать плагины
+
+Запущенный с текстовой консоли (TTY) — сам выводит картинку на мониторы.
+Запущенный в графическом сеансе — открывается окном внутри него.
+Ctrl+Alt+F1…F12 переключают консоли, Mod+Shift+E — выход.
+
+Конфиг по умолчанию: $XDG_CONFIG_HOME/alchemist/config.toml.
+Подробнее в журнале: RUST_LOG=debug.";
+
+struct Args {
+    config: Option<PathBuf>,
+    check: bool,
+    command: Vec<String>,
+}
+
+fn parse_args() -> Result<Option<Args>> {
+    let mut args = Args {
+        config: None,
+        check: false,
+        command: Vec::new(),
+    };
+    let mut it = env::args().skip(1);
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "-c" | "--config" => {
+                args.config = Some(it.next().context("--config: нужен путь")?.into())
+            }
+            "--check" => args.check = true,
+            "-h" | "--help" => {
+                println!("{HELP}");
+                return Ok(None);
+            }
+            "-V" | "--version" => {
+                println!("alchemist {}", env!("CARGO_PKG_VERSION"));
+                return Ok(None);
+            }
+            "--" => {
+                args.command = it.collect();
+                break;
+            }
+            other => bail!("непонятный аргумент «{other}»; см. --help"),
+        }
+    }
+    Ok(Some(args))
+}
+
+fn main() -> Result<()> {
+    // Журнал — в stderr: stdout остаётся для --check.
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(std::io::stderr().is_terminal())
+        .with_env_filter(
+            EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new("warn,alchemist=info")),
+        )
+        .init();
+
+    let Some(args) = parse_args()? else {
+        return Ok(());
+    };
+
+    let (config, path) = config::load(args.config.as_deref())?;
+    let registry = Registry::load(&config)?;
+    let layouts = registry.resolve(&config.layout)?;
+    // Внутри другого композитора Super занят им: Mod по умолчанию — Alt.
+    let nested = env::var_os("WAYLAND_DISPLAY").is_some() || env::var_os("DISPLAY").is_some();
+    let modkey = binds::modifier(config.input.modifier, nested);
+    let binds = binds::parse(&config.binds, modkey, &registry)?;
+
+    if args.check {
+        match &path {
+            Some(path) => println!("конфиг: {}", path.display()),
+            None => println!("конфиг: встроенный"),
+        }
+        println!("плагины:");
+        for plugin in plugins::built() {
+            let on = registry.plugins().iter().any(|p| p.name() == plugin.name());
+            println!(
+                "  {} {:<10} {}",
+                if on { "+" } else { "-" },
+                plugin.name(),
+                plugin.about()
+            );
+        }
+        println!("столы: {}", layouts.workspaces.join(" "));
+        println!("layout-next: {}", layouts.cycle.join(" → "));
+        println!("сочетаний: {}", binds.len());
+        return Ok(());
+    }
+
+    let mut event_loop: EventLoop<Alchemist> = EventLoop::try_new()?;
+    let display: Display<Alchemist> = Display::new()?;
+    let setup = Setup {
+        registry,
+        layouts,
+        binds,
+        modkey,
+        input: config.input,
+    };
+    let mut state = Alchemist::new(&mut event_loop, display, setup)?;
+    if nested {
+        backend::winit::init(&mut event_loop, &mut state)?;
+    } else {
+        backend::udev::init(&mut event_loop, &mut state, config.outputs)?;
+    }
+
+    info!("WAYLAND_DISPLAY={}", state.socket_name.to_string_lossy());
+    if let Some((program, rest)) = args.command.split_first() {
+        let mut command = Command::new(program);
+        command.args(rest);
+        state.spawn(command);
+    }
+
+    // После каждого витка: убрать закрытые окна и меню, отдать клиентам
+    // накопленные сообщения.
+    event_loop.run(None, &mut state, |state| {
+        state.space.refresh();
+        state.popups.cleanup();
+        let _ = state.display_handle.flush_clients();
+    })?;
+    Ok(())
+}

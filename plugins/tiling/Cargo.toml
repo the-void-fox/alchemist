@@ -1,0 +1,11 @@
+[package]
+name = "alchemist-tiling"
+description = "Плагин Alchemist: тайлинг деревом, как dwindle в Hyprland"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+alchemist-api.workspace = true
+serde.workspace = true
