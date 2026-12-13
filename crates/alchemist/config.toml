@@ -1,0 +1,113 @@
+# Конфиг Alchemist по умолчанию, он вшит в бинарь. Свой кладите в
+# ~/.config/alchemist/config.toml (или передайте --config ПУТЬ): каждая
+# таблица оттуда целиком заменяет одноимённую таблицу отсюда.
+
+# Какие из собранных плагинов загружать. Без этой строки — все собранные.
+# Убрать плагин с диска совсем — собрать без него (см. crates/alchemist/README.md).
+# plugins = ["floating", "scrolling", "tiling"]
+
+[layout]
+# Макет новых рабочих столов.
+default = "scrolling"
+# Порядок для команды layout-next. Пусто — все загруженные макеты.
+cycle = ["scrolling", "tiling", "floating"]
+# Свой макет для отдельных столов (1–9).
+workspaces = { "9" = "floating" }
+
+[input]
+# Клавиша Mod в сочетаниях: auto — Super, а во вложенном режиме Alt
+# (Super забирает себе внешний композитор). Можно super, alt, ctrl.
+modifier = "auto"
+xkb-layout = "us,ru"
+xkb-options = "grp:caps_toggle"
+repeat-delay = 300
+repeat-rate = 30
+
+# Мониторы по имени разъёма; имена — в журнале при запуске с консоли. Без
+# записи монитор включается в предпочтительном режиме справа от остальных.
+# Каждый монитор показывает свой стол: первый подключённый — стол 1, второй —
+# стол 2 и так далее. Во вложенном режиме таблица не нужна.
+#
+# [outputs.DP-1]
+# mode = "2560x1440@165"       # без @ — самая высокая частота
+# position = [0, 0]            # левый верхний угол, логические пиксели
+# scale = 1.0
+#
+# [outputs.HDMI-A-1]
+# position = [-1920, 0]
+
+# Сочетание = действие. Действия ядра: spawn КОМАНДА (через sh -c), close,
+# quit, workspace N, move-to-workspace N, layout ИМЯ, layout-next, focus и
+# move со стороной (left, right, up, down). Остальное — команды макетов:
+# команду, которой текущий макет не знает, он пропускает.
+# Перетащить окно: Mod + левая кнопка мыши (если макет это умеет).
+# Фокус и окно, упёршиеся в край стола, переходят на соседний монитор.
+[binds]
+"Mod+Return" = "spawn ${TERMINAL:-foot}"
+"Mod+Q" = "close"
+"Mod+Shift+E" = "quit"
+
+"Mod+Space" = "layout-next"
+"Mod+S" = "layout scrolling"
+"Mod+T" = "layout tiling"
+"Mod+F" = "layout floating"
+
+"Mod+Left" = "focus left"
+"Mod+Right" = "focus right"
+"Mod+Up" = "focus up"
+"Mod+Down" = "focus down"
+"Mod+H" = "focus left"
+"Mod+L" = "focus right"
+"Mod+K" = "focus up"
+"Mod+J" = "focus down"
+
+"Mod+Shift+Left" = "move left"
+"Mod+Shift+Right" = "move right"
+"Mod+Shift+Up" = "move up"
+"Mod+Shift+Down" = "move down"
+"Mod+Shift+H" = "move left"
+"Mod+Shift+L" = "move right"
+"Mod+Shift+K" = "move up"
+"Mod+Shift+J" = "move down"
+
+# Команды макетов.
+"Mod+Equal" = "grow +0.1"   # scrolling: шире колонка; tiling: больше доля
+"Mod+Minus" = "grow -0.1"
+"Mod+Comma" = "consume"     # scrolling: окно в колонку слева
+"Mod+Period" = "expel"      # scrolling: окно в свою колонку
+"Mod+C" = "center"          # floating: окно обратно в центр
+
+"Mod+1" = "workspace 1"
+"Mod+2" = "workspace 2"
+"Mod+3" = "workspace 3"
+"Mod+4" = "workspace 4"
+"Mod+5" = "workspace 5"
+"Mod+6" = "workspace 6"
+"Mod+7" = "workspace 7"
+"Mod+8" = "workspace 8"
+"Mod+9" = "workspace 9"
+"Mod+Shift+1" = "move-to-workspace 1"
+"Mod+Shift+2" = "move-to-workspace 2"
+"Mod+Shift+3" = "move-to-workspace 3"
+"Mod+Shift+4" = "move-to-workspace 4"
+"Mod+Shift+5" = "move-to-workspace 5"
+"Mod+Shift+6" = "move-to-workspace 6"
+"Mod+Shift+7" = "move-to-workspace 7"
+"Mod+Shift+8" = "move-to-workspace 8"
+"Mod+Shift+9" = "move-to-workspace 9"
+
+# Настройки плагина — таблица с его именем. Здесь — значения по умолчанию;
+# раскомментируйте в своём конфиге то, что хотите поменять.
+#
+# [scrolling]
+# gap = 8          # зазор между колонками, окнами и краем
+# width = 0.5      # ширина новой колонки, доля экрана
+# center = false   # держать колонку в фокусе посередине
+#
+# [tiling]
+# gap = 8
+# ratio = 0.5      # доля старого окна, когда новое делит его
+#
+# [floating]
+# cascade = 32     # сдвиг каждого следующего нового окна
+# step = 48        # шаг команды move

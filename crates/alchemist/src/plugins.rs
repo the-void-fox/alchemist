@@ -1,0 +1,186 @@
+//! Плагины: какие собраны, какие включены в конфиге, их настройки.
+
+use std::collections::HashMap;
+
+use alchemist_api::{Layout, Plugin, Settings};
+use anyhow::{Context, Result, anyhow, bail};
+use tracing::warn;
+
+use crate::{
+    config::{Config, LayoutConfig},
+    state::WORKSPACES,
+};
+
+/// Плагины, вошедшие в сборку. Какие — решают cargo-фичи с их именами.
+// По push на плагин: у каждого свой #[cfg], в vec![] так не записать.
+#[allow(unused_mut, clippy::vec_init_then_push)]
+pub fn built() -> Vec<&'static Plugin> {
+    let mut list: Vec<&'static Plugin> = Vec::new();
+    #[cfg(feature = "floating")]
+    list.push(&alchemist_floating::PLUGIN);
+    #[cfg(feature = "scrolling")]
+    list.push(&alchemist_scrolling::PLUGIN);
+    #[cfg(feature = "tiling")]
+    list.push(&alchemist_tiling::PLUGIN);
+    list
+}
+
+/// Таблицы ядра в конфиге: плагину так называться нельзя.
+const RESERVED: &[&str] = &["plugins", "layout", "input", "outputs", "binds"];
+
+/// Макеты из таблицы [layout], сверенные с загруженными плагинами.
+pub struct Layouts {
+    /// Порядок для layout-next.
+    pub cycle: Vec<String>,
+    /// Макет каждого стола, с нуля.
+    pub workspaces: Vec<String>,
+}
+
+pub struct Registry {
+    plugins: Vec<&'static Plugin>,
+    settings: HashMap<&'static str, Settings>,
+}
+
+impl Registry {
+    pub fn load(config: &Config) -> Result<Self> {
+        let built = built();
+        let names =
+            |list: &[&'static Plugin]| list.iter().map(|p| p.name()).collect::<Vec<_>>().join(", ");
+
+        let plugins: Vec<&'static Plugin> = match &config.plugins {
+            None => built.clone(),
+            Some(wanted) => wanted
+                .iter()
+                .map(|name| {
+                    built
+                        .iter()
+                        .copied()
+                        .find(|p| p.name() == name)
+                        .ok_or_else(|| {
+                            anyhow!("плагин «{name}» не собран; в сборке: {}", names(&built))
+                        })
+                })
+                .collect::<Result<_>>()?,
+        };
+
+        if let Some(p) = plugins.iter().find(|p| RESERVED.contains(&p.name())) {
+            bail!(
+                "плагин не может называться «{}»: так называется таблица ядра",
+                p.name()
+            );
+        }
+        for key in config.plugin_settings.keys() {
+            if !built.iter().any(|p| p.name() == key) {
+                warn!("в конфиге таблица [{key}], но плагина «{key}» в сборке нет");
+            }
+        }
+
+        let mut settings = HashMap::new();
+        for p in &plugins {
+            let table = match config.plugin_settings.get(p.name()) {
+                None => toml::Table::new(),
+                Some(toml::Value::Table(table)) => table.clone(),
+                Some(_) => bail!("[{}] в конфиге должна быть таблицей", p.name()),
+            };
+            settings.insert(p.name(), Settings::new(table));
+        }
+
+        let registry = Self { plugins, settings };
+        // Настройки проверяем сразу: ошибка видна при запуске, а не при
+        // первом переключении на этот макет.
+        let layouts = registry.layouts();
+        if layouts.is_empty() {
+            bail!("ни один включённый плагин не даёт макет: окна некуда ставить");
+        }
+        for name in layouts {
+            registry.new_layout(name)?;
+        }
+        Ok(registry)
+    }
+
+    pub fn plugins(&self) -> &[&'static Plugin] {
+        &self.plugins
+    }
+
+    /// Имена макетов из включённых плагинов.
+    pub fn layouts(&self) -> Vec<&'static str> {
+        self.plugins
+            .iter()
+            .filter(|p| p.layout().is_some())
+            .map(|p| p.name())
+            .collect()
+    }
+
+    pub fn check_layout(&self, name: &str) -> Result<()> {
+        if self.layouts().contains(&name) {
+            Ok(())
+        } else {
+            bail!("макета «{name}» нет; есть: {}", self.layouts().join(", "))
+        }
+    }
+
+    /// Знает ли какой-нибудь включённый плагин эту команду.
+    pub fn knows_command(&self, name: &str) -> bool {
+        self.plugins.iter().any(|p| p.commands().contains(&name))
+    }
+
+    pub fn new_layout(&self, name: &str) -> Result<Box<dyn Layout>> {
+        self.check_layout(name)?;
+        let plugin = self
+            .plugins
+            .iter()
+            .find(|p| p.name() == name)
+            .expect("проверено выше");
+        let factory = plugin.layout().expect("проверено выше");
+        factory(&self.settings[plugin.name()])
+            .map_err(|e| anyhow!(e))
+            .with_context(|| format!("настройки [{name}]"))
+    }
+
+    /// Сверяет [layout] с загруженными макетами. Недоступный макет (плагин
+    /// выключен или не собран) заменяется с предупреждением, как и в [binds].
+    pub fn resolve(&self, config: &LayoutConfig) -> Result<Layouts> {
+        let available = self.layouts();
+        let default = if available.contains(&config.default.as_str()) {
+            config.default.clone()
+        } else {
+            let first = available[0];
+            warn!(
+                "[layout] default = «{}»: такого макета нет, беру «{first}»",
+                config.default
+            );
+            first.to_string()
+        };
+
+        let mut cycle = Vec::new();
+        for name in &config.cycle {
+            if available.contains(&name.as_str()) {
+                cycle.push(name.clone());
+            } else {
+                warn!("[layout] cycle: макета «{name}» нет, пропускаю");
+            }
+        }
+        if cycle.is_empty() {
+            cycle = available.iter().map(|s| s.to_string()).collect();
+        }
+
+        let mut workspaces = vec![default; WORKSPACES];
+        for (key, name) in &config.workspaces {
+            let n = key
+                .parse::<usize>()
+                .ok()
+                .filter(|n| (1..=WORKSPACES).contains(n))
+                .ok_or_else(|| {
+                    anyhow!("[layout] workspaces: «{key}» — не номер стола от 1 до {WORKSPACES}")
+                })?;
+            if available.contains(&name.as_str()) {
+                workspaces[n - 1] = name.clone();
+            } else {
+                warn!(
+                    "[layout] workspaces: макета «{name}» для стола {n} нет, там будет макет по умолчанию"
+                );
+            }
+        }
+        Ok(Layouts { cycle, workspaces })
+    }
+}

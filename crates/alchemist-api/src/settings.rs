@@ -1,0 +1,19 @@
+use serde::de::DeserializeOwned;
+
+/// Настройки плагина — таблица `[имя]` из конфига Alchemist.
+#[derive(Clone, Debug, Default)]
+pub struct Settings(toml::Table);
+
+impl Settings {
+    pub fn new(table: toml::Table) -> Self {
+        Self(table)
+    }
+
+    /// Разобрать в структуру плагина. Чтобы опечатка в конфиге не прошла
+    /// молча, ставьте ей `#[serde(deny_unknown_fields)]`.
+    pub fn parse<T: DeserializeOwned>(&self) -> Result<T, String> {
+        toml::Value::Table(self.0.clone())
+            .try_into()
+            .map_err(|e: toml::de::Error| e.message().to_string())
+    }
+}

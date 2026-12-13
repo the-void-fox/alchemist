@@ -1,0 +1,47 @@
+[package]
+name = "alchemist"
+description = "Wayland-композитор, в котором раскладку окон дают плагины"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# Плагины в сборке: фича с именем плагина. Nix выбирает их списком `plugins`
+# (nix/package.nix), и невыбранных нет ни в бинаре, ни на диске.
+[features]
+default = ["floating", "scrolling", "tiling"]
+floating = ["dep:alchemist-floating"]
+scrolling = ["dep:alchemist-scrolling"]
+tiling = ["dep:alchemist-tiling"]
+
+[dependencies]
+alchemist-api.workspace = true
+alchemist-floating = { workspace = true, optional = true }
+alchemist-scrolling = { workspace = true, optional = true }
+alchemist-tiling = { workspace = true, optional = true }
+anyhow = "1.0.105"
+serde.workspace = true
+# Какой разъём к какому CRTC: подключение и отключение мониторов на ходу.
+smithay-drm-extras = { version = "0.1.0", default-features = false }
+toml.workspace = true
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+# Тема курсора: свой вывод на монитор рисует курсор сам.
+xcursor = "0.3.12"
+
+# Два способа показать картинку: свой вывод на мониторы (DRM/KMS, GBM, ввод
+# через libinput, права на устройства у сессии libseat) и окно внутри другого
+# композитора (winit) для разработки.
+[dependencies.smithay]
+version = "0.7.0"
+default-features = false
+features = [
+  "backend_drm",
+  "backend_gbm",
+  "backend_libinput",
+  "backend_session_libseat",
+  "backend_udev",
+  "backend_winit",
+  "desktop",
+  "wayland_frontend",
+]
