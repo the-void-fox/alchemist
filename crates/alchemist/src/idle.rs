@@ -149,9 +149,7 @@ impl Alchemist {
         if self.is_locked() {
             return;
         }
-        let mut process = std::process::Command::new("sh");
-        process.arg("-c").arg(&self.idle.config.lock_command);
-        self.spawn(process);
+        self.spawn_shell(&self.idle.config.lock_command);
     }
 
     /// Погасить мониторы сейчас (действие screen-off). Любой ввод зажжёт.

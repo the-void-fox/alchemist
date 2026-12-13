@@ -36,6 +36,7 @@ const RESERVED: &[&str] = &[
     "idle",
     "xwayland",
     "rules",
+    "autostart",
     "binds",
 ];
 

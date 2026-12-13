@@ -1022,11 +1022,7 @@ impl Alchemist {
 
     pub fn run(&mut self, action: Action) {
         match action {
-            Action::Spawn(command) => {
-                let mut process = Process::new("sh");
-                process.arg("-c").arg(&command);
-                self.spawn(process);
-            }
+            Action::Spawn(command) => self.spawn_shell(&command),
             Action::Close => {
                 let focused = self.workspaces[self.active].focused;
                 if let Some(toplevel) = focused
@@ -1126,6 +1122,14 @@ impl Alchemist {
             env.push(("DISPLAY", display.into()));
         }
         env
+    }
+
+    /// Команда строкой, как в конфиге: через `sh -c` — с `~`, переменными и
+    /// конвейерами.
+    pub fn spawn_shell(&self, command: &str) {
+        let mut process = Process::new("sh");
+        process.arg("-c").arg(command);
+        self.spawn(process);
     }
 
     pub fn spawn(&self, mut process: Process) {

@@ -11,6 +11,13 @@
 # рисуют сами.
 decorations = "none"
 
+# Программы при запуске, каждая строка — через sh -c (можно ~, переменные,
+# конвейеры). Запускаются один раз и не перезапускаются, если упали: то, что
+# должно жить всегда, лучше сделать службой systemd с
+# WantedBy=graphical-session.target — этот target Alchemist поднимает сам.
+autostart = []
+# autostart = ["waybar", "swaybg -m fill -i ~/wall.png", "mako"]
+
 [layout]
 # Макет новых рабочих столов.
 default = "scrolling"

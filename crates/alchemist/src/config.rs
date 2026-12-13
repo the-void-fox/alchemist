@@ -37,6 +37,9 @@ pub struct Config {
     pub xwayland: XwaylandConfig,
     #[serde(default)]
     pub rules: Vec<RuleConfig>,
+    /// Команды при запуске, каждая через `sh -c`.
+    #[serde(default)]
+    pub autostart: Vec<String>,
     pub binds: BTreeMap<String, String>,
     /// Остальные таблицы — настройки плагинов, по имени плагина.
     #[serde(flatten)]
@@ -355,6 +358,14 @@ mod tests {
         assert_eq!(config.input.mouse.accel_profile, Some(AccelProfile::Flat));
         assert!(merge(Some("[input.mouse]\naccel-speed = 2\n")).is_err());
         assert!(merge(Some("[input.touchpad]\ntapp = true\n")).is_err());
+    }
+
+    #[test]
+    fn autostart() {
+        assert!(merge(None).unwrap().autostart.is_empty());
+        let config = merge(Some("autostart = [\"waybar\", \"swaybg -i ~/a.png\"]\n")).unwrap();
+        assert_eq!(config.autostart, ["waybar", "swaybg -i ~/a.png"]);
+        assert!(merge(Some("autostart = \"waybar\"\n")).is_err());
     }
 
     #[test]

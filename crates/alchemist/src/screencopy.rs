@@ -58,6 +58,10 @@ impl Screencopy {
     where
         D: GlobalDispatch<ZwlrScreencopyManagerV1, ()> + 'static,
     {
+        // TODO: протокол видят все программы сеанса, и любая может молча
+        // снять экран. Отдавать его только разрешённым (create_global_with_filter:
+        // не программам из песочницы по security-context, список в конфиге),
+        // остальным — через портал с вопросом. См. README, «Дальше».
         dh.create_global::<D, ZwlrScreencopyManagerV1, _>(3, ());
         Self::default()
     }

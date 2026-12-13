@@ -123,6 +123,7 @@ fn main() -> Result<()> {
         println!("столы: {}", layouts.workspaces.join(" "));
         println!("layout-next: {}", layouts.cycle.join(" → "));
         println!("сочетаний: {}", binds.len());
+        println!("автозапуск: {}", config.autostart.len());
         return Ok(());
     }
 
@@ -157,6 +158,10 @@ fn main() -> Result<()> {
     // Порталам и службам пользователя — наш дисплей. Останавливается при
     // выходе, раньше состояния: объявлен после него.
     let _session = (!nested).then(|| session::Session::start(state.session_env()));
+    for command in &config.autostart {
+        info!("автозапуск: {command}");
+        state.spawn_shell(command);
+    }
     if let Some((program, rest)) = args.command.split_first() {
         let mut command = Command::new(program);
         command.args(rest);
