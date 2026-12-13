@@ -32,6 +32,7 @@ impl Alchemist {
                 let pointer = self.seat.get_pointer().unwrap();
                 let location = self.clamp_to_outputs(pointer.current_location() + event.delta());
                 self.pointer_to(location, event.time_msec());
+                self.hover(location);
             }
             // Планшет, окно вложенного режима: точка на мониторе.
             InputEvent::PointerMotionAbsolute { event } => {
@@ -41,6 +42,7 @@ impl Alchemist {
                 let location = event.position_transformed((a.w, a.h).into())
                     + Point::from((a.x as f64, a.y as f64));
                 self.pointer_to(location, event.time_msec());
+                self.hover(location);
             }
             InputEvent::PointerButton { event } => {
                 let serial = SERIAL_COUNTER.next_serial();
@@ -90,7 +92,8 @@ impl Alchemist {
         }
     }
 
-    fn pointer_to(&mut self, location: Point<f64, Logical>, time: u32) {
+    /// Курсор — в точку `location`; фокус от этого не меняется.
+    pub fn pointer_to(&mut self, location: Point<f64, Logical>, time: u32) {
         let pointer = self.seat.get_pointer().unwrap();
         let under = self.surface_under(location);
         let motion = MotionEvent {

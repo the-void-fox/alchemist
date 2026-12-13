@@ -52,6 +52,9 @@ pub struct InputConfig {
     pub xkb_options: Option<String>,
     pub repeat_delay: i32,
     pub repeat_rate: i32,
+    /// Фокус окну под курсором, без клика. Монитор в фокусе — всегда тот,
+    /// что под курсором.
+    pub focus_follows_mouse: bool,
 }
 
 impl Default for InputConfig {
@@ -63,6 +66,7 @@ impl Default for InputConfig {
             xkb_options: None,
             repeat_delay: 300,
             repeat_rate: 30,
+            focus_follows_mouse: true,
         }
     }
 }

@@ -1,6 +1,6 @@
-//! Мониторы и столы. Столы общие и нумерованные (Mod+1…9), каждый монитор
-//! показывает один из них. Стол, уже открытый на другом мониторе, не
-//! переезжает: Mod+N просто переводит туда фокус. Как в i3 и sway.
+//! Мониторы и их столы. У каждого монитора свои столы 1–9, как в hyprstack:
+//! Mod+N открывает стол N того монитора, что в фокусе (под курсором). Сами
+//! окна между мониторами не переезжают — только когда их переносят.
 
 use alchemist_api::{Direction, Rect, WindowId, neighbor};
 
@@ -10,8 +10,22 @@ pub struct Monitor {
     pub name: String,
     /// Место монитора среди остальных, в логических пикселях.
     pub area: Rect,
+    /// Его столы по номерам: индексы в общем списке столов ядра.
+    pub workspaces: Vec<usize>,
+    /// Номер открытого стола, с нуля.
+    pub current: usize,
+}
+
+impl Monitor {
     /// Стол, который он показывает.
-    pub workspace: usize,
+    pub fn workspace(&self) -> usize {
+        self.workspaces[self.current]
+    }
+
+    /// Номер его стола `ws`, с нуля.
+    pub fn number_of(&self, ws: usize) -> Option<usize> {
+        self.workspaces.iter().position(|&w| w == ws)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -21,28 +35,30 @@ pub struct Monitors {
 }
 
 impl Monitors {
-    /// Новый монитор показывает первый стол, которого не видно на других.
-    /// `None` — свободных столов нет, монитор останется пустым.
-    pub fn add(&mut self, name: &str, area: Rect, workspaces: usize) -> Option<usize> {
+    /// Новый монитор со своими столами; показывает первый.
+    pub fn add(&mut self, name: &str, area: Rect, workspaces: Vec<usize>) {
+        assert!(
+            !workspaces.is_empty(),
+            "у монитора должен быть хоть один стол"
+        );
         self.remove(name);
-        let workspace = (0..workspaces).find(|&ws| self.of_workspace(ws).is_none())?;
         self.list.push(Monitor {
             name: name.to_string(),
             area,
-            workspace,
+            workspaces,
+            current: 0,
         });
-        Some(workspace)
     }
 
-    /// Монитор отключили. Возвращает стол, который он показывал: тот
-    /// теперь не виден, пока его не откроют на другом мониторе.
-    pub fn remove(&mut self, name: &str) -> Option<usize> {
+    /// Монитор отключили. Возвращает его: окна с его столов надо куда-то
+    /// деть.
+    pub fn remove(&mut self, name: &str) -> Option<Monitor> {
         let index = self.list.iter().position(|m| m.name == name)?;
         let monitor = self.list.remove(index);
         if self.focused > index || self.focused >= self.list.len() {
             self.focused = self.focused.saturating_sub(1);
         }
-        Some(monitor.workspace)
+        Some(monitor)
     }
 
     pub fn set_area(&mut self, name: &str, area: Rect) {
@@ -63,7 +79,7 @@ impl Monitors {
         self.list.iter().find(|m| m.name == name)
     }
 
-    /// Монитор в фокусе: на нём открываются новые окна и столы.
+    /// Монитор в фокусе: на нём открываются новые окна и действуют Mod+N.
     pub fn focused(&self) -> Option<&Monitor> {
         self.list.get(self.focused)
     }
@@ -80,7 +96,12 @@ impl Monitors {
 
     /// Монитор, который показывает стол `ws`.
     pub fn of_workspace(&self, ws: usize) -> Option<usize> {
-        self.list.iter().position(|m| m.workspace == ws)
+        self.list.iter().position(|m| m.workspace() == ws)
+    }
+
+    /// Монитор, чей это стол, — виден стол сейчас или нет.
+    pub fn owner(&self, ws: usize) -> Option<usize> {
+        self.list.iter().position(|m| m.workspaces.contains(&ws))
     }
 
     /// Монитор под точкой.
@@ -91,16 +112,17 @@ impl Monitors {
         })
     }
 
-    /// Открыть стол `ws`. Виден на каком-то мониторе — фокус туда; нет —
-    /// показать на мониторе в фокусе. Возвращает стол, который при этом
-    /// перестал быть виден.
-    pub fn show(&mut self, ws: usize) -> Option<usize> {
-        if let Some(index) = self.of_workspace(ws) {
-            self.focused = index;
+    /// Открыть на мониторе в фокусе его стол номер `number` (с нуля).
+    /// Возвращает стол, который был, и стол, который стал; `None` — ничего
+    /// не сменилось.
+    pub fn show(&mut self, number: usize) -> Option<(usize, usize)> {
+        let monitor = self.list.get_mut(self.focused)?;
+        if number >= monitor.workspaces.len() || number == monitor.current {
             return None;
         }
-        let monitor = self.list.get_mut(self.focused)?;
-        Some(std::mem::replace(&mut monitor.workspace, ws))
+        let from = monitor.workspace();
+        monitor.current = number;
+        Some((from, monitor.workspace()))
     }
 
     /// Ближайший монитор в сторону `dir` от монитора в фокусе.
@@ -119,13 +141,15 @@ impl Monitors {
 mod tests {
     use super::*;
 
-    /// Широкий монитор в начале координат, второй слева.
+    /// Широкий монитор в начале координат со столами 0–8, второй слева со
+    /// столами 9–17.
     fn two() -> Monitors {
         let mut m = Monitors::default();
-        assert_eq!(m.add("DP-1", Rect::new(0, 0, 2560, 1440), 9), Some(0));
-        assert_eq!(
-            m.add("HDMI-A-1", Rect::new(-1920, 0, 1920, 1080), 9),
-            Some(1)
+        m.add("DP-1", Rect::new(0, 0, 2560, 1440), (0..9).collect());
+        m.add(
+            "HDMI-A-1",
+            Rect::new(-1920, 0, 1920, 1080),
+            (9..18).collect(),
         );
         m
     }
@@ -134,22 +158,29 @@ mod tests {
     fn each_monitor_shows_its_own_workspace() {
         let m = two();
         assert_eq!(m.focused().unwrap().name, "DP-1");
-        assert_eq!(m.of_workspace(1), Some(1));
+        assert_eq!(m.of_workspace(0), Some(0));
+        assert_eq!(m.of_workspace(9), Some(1));
+        assert_eq!(m.of_workspace(10), None);
+        assert_eq!(m.owner(10), Some(1));
         assert_eq!(m.at(-10.0, 500.0), Some(1));
         assert_eq!(m.at(10.0, 500.0), Some(0));
         assert_eq!(m.at(-10.0, 1200.0), None);
     }
 
     #[test]
-    fn show_focuses_visible_workspace_or_replaces_focused() {
+    fn show_switches_only_the_focused_monitor() {
         let mut m = two();
-        // Стол 2 уже на HDMI: фокус туда, ничего не прячется.
+        // Стол 2 монитора в фокусе; второй монитор не трогается.
+        assert_eq!(m.show(1), Some((0, 1)));
+        assert_eq!(m.of_workspace(1), Some(0));
+        assert_eq!(m.of_workspace(9), Some(1));
+        // Тот же стол ещё раз — ничего.
         assert_eq!(m.show(1), None);
-        assert_eq!(m.focused().unwrap().name, "HDMI-A-1");
-        // Стол 5 нигде не виден: он заменяет стол 2 на HDMI.
-        assert_eq!(m.show(4), Some(1));
-        assert_eq!(m.of_workspace(4), Some(1));
-        assert_eq!(m.of_workspace(1), None);
+        m.focus(1);
+        assert_eq!(m.show(1), Some((9, 10)));
+        assert_eq!(m.get(0).unwrap().workspace(), 1);
+        assert_eq!(m.get(1).unwrap().number_of(10), Some(1));
+        assert_eq!(m.show(42), None);
     }
 
     #[test]
@@ -158,15 +189,9 @@ mod tests {
         assert_eq!(m.neighbor(Direction::Left), Some(1));
         assert_eq!(m.neighbor(Direction::Right), None);
         m.focus(1);
-        assert_eq!(m.remove("HDMI-A-1"), Some(1));
+        let gone = m.remove("HDMI-A-1").unwrap();
+        assert_eq!(gone.workspaces, (9..18).collect::<Vec<_>>());
         assert_eq!(m.focused().unwrap().name, "DP-1");
-        // Вернули — снова первый свободный стол.
-        assert_eq!(
-            m.add("HDMI-A-1", Rect::new(-1920, 0, 1920, 1080), 9),
-            Some(1)
-        );
-        let mut full = Monitors::default();
-        assert_eq!(full.add("A", Rect::new(0, 0, 10, 10), 1), Some(0));
-        assert_eq!(full.add("B", Rect::new(10, 0, 10, 10), 1), None);
+        assert_eq!(m.owner(9), None);
     }
 }
