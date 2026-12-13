@@ -9,6 +9,7 @@
   seatd,
   udev,
   wayland,
+  xwayland-satellite,
   # Плагины в сборке. Невыбранных нет ни в бинаре, ни в /nix/store.
   plugins ? [
     "floating"
@@ -44,6 +45,10 @@ rustPlatform.buildRustPackage {
   cargoTestFlags = [ "--workspace" ];
   checkNoDefaultFeatures = false;
   checkFeatures = [ ];
+
+  # X11-программы: satellite из той же сборки nixpkgs, а не из PATH —
+  # работает и без него в системе. [xwayland] command в конфиге главнее.
+  env.ALCHEMIST_SATELLITE = lib.getExe xwayland-satellite;
 
   nativeBuildInputs = [ pkg-config ];
   # libseat — сессия (права на видеокарту и ввод без root), libinput и udev —

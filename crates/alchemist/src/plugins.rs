@@ -34,6 +34,7 @@ const RESERVED: &[&str] = &[
     "outputs",
     "animations",
     "idle",
+    "xwayland",
     "binds",
 ];
 

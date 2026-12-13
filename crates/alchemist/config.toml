@@ -84,6 +84,13 @@ screen-off = 600               # погасить мониторы; любой �
 # WAYLAND_DISPLAY=wayland-1 swaylock
 lock-command = "swaylock -f"
 
+# X11-программы (Steam, старые игры) — через xwayland-satellite: он
+# запустится сам, когда первая из них откроется. Пакет Nix знает, где он;
+# собранный без Nix Alchemist ищет его в PATH. Нет satellite — нет X11.
+[xwayland]
+enable = true
+# command = "xwayland-satellite"   # своя сборка satellite
+
 # Сочетание = действие. Действия ядра: spawn КОМАНДА (через sh -c), close,
 # quit, lock, screen-off, workspace N, move-to-workspace N, layout ИМЯ,
 # layout-next, focus и move со стороной (left, right, up, down). Остальное — команды макетов:

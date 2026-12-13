@@ -10,8 +10,10 @@ mod idle;
 mod input;
 mod monitors;
 mod plugins;
+mod signals;
 mod state;
 mod workspace;
+mod xwayland;
 
 use std::{env, io::IsTerminal, path::PathBuf, process::Command};
 
@@ -89,6 +91,8 @@ fn main() -> Result<()> {
     let Some(args) = parse_args()? else {
         return Ok(());
     };
+    // До видеокарты и её потоков: маску сигналов они унаследуют.
+    let signals = signals::block()?;
 
     let (config, path) = config::load(args.config.as_deref())?;
     let registry = Registry::load(&config)?;
@@ -138,8 +142,12 @@ fn main() -> Result<()> {
         backend::udev::init(&mut event_loop, &mut state, config.outputs)?;
     }
 
+    signals::listen(signals, &state.loop_handle)?;
+
     // Отсчёт бездействия — с запуска, а не с первого движения мыши.
     state.arm_idle_timer();
+    // X-дисплей — до первой программы, чтобы она получила DISPLAY.
+    state.xwayland = xwayland::Xwayland::setup(&config.xwayland, &state.loop_handle);
 
     info!("WAYLAND_DISPLAY={}", state.socket_name.to_string_lossy());
     if let Some((program, rest)) = args.command.split_first() {

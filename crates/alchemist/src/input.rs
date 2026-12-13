@@ -41,10 +41,12 @@ impl Alchemist {
             }
             // Мышь и тачпад: смещение.
             InputEvent::PointerMotion { event } => {
-                let pointer = self.seat.get_pointer().unwrap();
-                let location = self.clamp_to_outputs(pointer.current_location() + event.delta());
-                self.pointer_to(location, event.time_msec());
-                self.hover(location);
+                self.on_relative_motion(
+                    event.delta(),
+                    event.delta_unaccel(),
+                    event.time(),
+                    event.time_msec(),
+                );
             }
             // Планшет, окно вложенного режима: точка на мониторе.
             InputEvent::PointerMotionAbsolute { event } => {

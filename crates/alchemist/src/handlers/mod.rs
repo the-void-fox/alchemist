@@ -2,12 +2,14 @@
 
 mod compositor;
 mod layer_shell;
+mod pointer;
 pub mod session_lock;
 mod xdg_shell;
 
 use smithay::{
     delegate_cursor_shape, delegate_data_device, delegate_idle_inhibit, delegate_idle_notify,
-    delegate_output, delegate_seat, delegate_xdg_decoration,
+    delegate_output, delegate_primary_selection, delegate_seat, delegate_viewporter,
+    delegate_xdg_activation, delegate_xdg_decoration,
     input::{Seat, SeatHandler, SeatState, pointer::CursorImageStatus},
     reexports::{
         wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode,
@@ -23,9 +25,15 @@ use smithay::{
                 ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
                 set_data_device_focus,
             },
+            primary_selection::{
+                PrimarySelectionHandler, PrimarySelectionState, set_primary_focus,
+            },
         },
         shell::xdg::{ToplevelSurface, decoration::XdgDecorationHandler},
         tablet_manager::TabletSeatHandler,
+        xdg_activation::{
+            XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
+        },
     },
 };
 
@@ -51,7 +59,8 @@ impl SeatHandler for Alchemist {
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
         let dh = &self.display_handle;
         let client = focused.and_then(|s| dh.get_client(s.id()).ok());
-        set_data_device_focus(dh, seat, client);
+        set_data_device_focus(dh, seat, client.clone());
+        set_primary_focus(dh, seat, client);
     }
 }
 
@@ -66,6 +75,58 @@ impl DataDeviceHandler for Alchemist {
         &self.data_device_state
     }
 }
+
+// Выделенное — вставка средней кнопкой.
+impl PrimarySelectionHandler for Alchemist {
+    fn primary_selection_state(&self) -> &PrimarySelectionState {
+        &self.primary_selection_state
+    }
+}
+
+delegate_primary_selection!(Alchemist);
+
+// Обрезка и масштаб буфера (wp_viewporter): нужен satellite и видеоплеерам.
+delegate_viewporter!(Alchemist);
+
+/// Сколько живёт разрешение на фокус: лаунчер выдал, программа запустилась.
+const ACTIVATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+// Программа просит фокус своему окну (xdg-activation): лаунчер запустил её,
+// щелчок по уведомлению, ссылка из другой программы. Разрешение годно, если
+// выдано по свежему нажатию — так окна не крадут фокус сами по себе.
+impl XdgActivationHandler for Alchemist {
+    fn activation_state(&mut self) -> &mut XdgActivationState {
+        &mut self.xdg_activation_state
+    }
+
+    fn token_created(&mut self, _token: XdgActivationToken, data: XdgActivationTokenData) -> bool {
+        let Some((serial, seat)) = data.serial else {
+            return false;
+        };
+        let keyboard = self.seat.get_keyboard().unwrap();
+        Seat::from_resource(&seat).is_some_and(|s| s == self.seat)
+            && keyboard
+                .last_enter()
+                .is_some_and(|enter| serial.is_no_older_than(&enter))
+    }
+
+    fn request_activation(
+        &mut self,
+        token: XdgActivationToken,
+        data: XdgActivationTokenData,
+        surface: WlSurface,
+    ) {
+        self.xdg_activation_state.remove_token(&token);
+        if data.timestamp.elapsed() > ACTIVATION_TIMEOUT {
+            return;
+        }
+        if let Some((id, _)) = self.window_by_surface(&surface) {
+            self.activate_window(id);
+        }
+    }
+}
+
+delegate_xdg_activation!(Alchemist);
 
 impl ClientDndGrabHandler for Alchemist {}
 impl ServerDndGrabHandler for Alchemist {}

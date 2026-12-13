@@ -11,7 +11,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
-use crate::{animation::AnimationConfig, idle::IdleConfig};
+use crate::{animation::AnimationConfig, idle::IdleConfig, xwayland::XwaylandConfig};
 
 pub const DEFAULT: &str = include_str!("../config.toml");
 
@@ -31,6 +31,8 @@ pub struct Config {
     pub animations: AnimationConfig,
     #[serde(default)]
     pub idle: IdleConfig,
+    #[serde(default)]
+    pub xwayland: XwaylandConfig,
     pub binds: BTreeMap<String, String>,
     /// Остальные таблицы — настройки плагинов, по имени плагина.
     #[serde(flatten)]

@@ -1,5 +1,6 @@
 # Alchemist — свой композитор (crates/alchemist): раскладку окон дают
-# плагины. Мониторы, клавиши и бездействие — в
+# плагины. X11 — через xwayland-satellite, путь к нему зашит в пакет.
+# Мониторы, клавиши и бездействие — в
 # ~/.config/alchemist/config.toml, образец — crates/alchemist/config.toml.
 {
   config,
@@ -28,7 +29,8 @@ in
   config = lib.mkIf (lib.elem "alchemist" config.custom.desktop.sessions) {
     environment.systemPackages = [
       pkgs.alchemist
-      # Блокировщик по умолчанию ([idle] lock-command, Mod+Escape).
+      # Блокировщик по умолчанию ([idle] lock-command, Mod+Escape), пока нет
+      # своего.
       pkgs.swaylock
     ];
     services.displayManager.sessionPackages = [ session ];

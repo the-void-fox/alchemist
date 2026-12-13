@@ -20,6 +20,8 @@ alchemist-floating = { workspace = true, optional = true }
 alchemist-scrolling = { workspace = true, optional = true }
 alchemist-tiling = { workspace = true, optional = true }
 anyhow = "1.0.105"
+# Сигналы завершения через signalfd.
+libc = "0.2.191"
 serde.workspace = true
 # Какой разъём к какому CRTC: подключение и отключение мониторов на ходу.
 smithay-drm-extras = { version = "0.1.0", default-features = false }

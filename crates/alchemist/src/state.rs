@@ -37,7 +37,10 @@ use smithay::{
         idle_inhibit::IdleInhibitManagerState,
         idle_notify::IdleNotifierState,
         output::OutputManagerState,
+        pointer_constraints::PointerConstraintsState,
+        relative_pointer::RelativePointerManagerState,
         selection::data_device::DataDeviceState,
+        selection::primary_selection::PrimarySelectionState,
         session_lock::SessionLockManagerState,
         shell::{
             wlr_layer::{Layer, WlrLayerShellState},
@@ -45,6 +48,8 @@ use smithay::{
         },
         shm::ShmState,
         socket::ListeningSocketSource,
+        viewporter::ViewporterState,
+        xdg_activation::XdgActivationState,
     },
 };
 use tracing::{debug, info, trace, warn};
@@ -59,6 +64,7 @@ use crate::{
     monitors::Monitors,
     plugins::{Layouts, Registry},
     workspace::{Env, Workspace},
+    xwayland::Xwayland,
 };
 
 /// Рабочих столов — по цифрам на клавиатуре.
@@ -111,6 +117,13 @@ pub struct Alchemist {
     /// Поверхности, которые просят не засыпать (видео, звонок).
     pub inhibitors: HashSet<WlSurface>,
     pub idle: Idle,
+    pub xdg_activation_state: XdgActivationState,
+    pub primary_selection_state: PrimarySelectionState,
+    pub _viewporter_state: ViewporterState,
+    pub _pointer_constraints_state: PointerConstraintsState,
+    pub _relative_pointer_state: RelativePointerManagerState,
+    /// X-дисплей для X11-программ, если есть satellite.
+    pub xwayland: Option<Xwayland>,
     /// Настройки мышей и тачпадов: применяются, когда устройство появляется.
     pub mouse: PointerConfig,
     pub touchpad: PointerConfig,
@@ -163,6 +176,11 @@ impl Alchemist {
         let session_lock_state = SessionLockManagerState::new::<Self, _>(&dh, |_| true);
         let idle_notifier_state = IdleNotifierState::new(&dh, event_loop.handle());
         let idle_inhibit_state = IdleInhibitManagerState::new::<Self>(&dh);
+        let xdg_activation_state = XdgActivationState::new::<Self>(&dh);
+        let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
+        let viewporter_state = ViewporterState::new::<Self>(&dh);
+        let pointer_constraints_state = PointerConstraintsState::new::<Self>(&dh);
+        let relative_pointer_state = RelativePointerManagerState::new::<Self>(&dh);
         let mut seat_state = SeatState::new();
 
         let mut seat: Seat<Self> = seat_state.new_wl_seat(&dh, "seat0");
@@ -217,6 +235,12 @@ impl Alchemist {
             _idle_inhibit_state: idle_inhibit_state,
             inhibitors: HashSet::new(),
             idle: Idle::new(setup.idle),
+            xdg_activation_state,
+            primary_selection_state,
+            _viewporter_state: viewporter_state,
+            _pointer_constraints_state: pointer_constraints_state,
+            _relative_pointer_state: relative_pointer_state,
+            xwayland: None,
             mouse: setup.input.mouse.clone(),
             touchpad: setup.input.touchpad.clone(),
             backend: None,
@@ -923,15 +947,56 @@ impl Alchemist {
             // С консоли сеанс записан как tty; Electron и Chromium по этой
             // переменной решают, Wayland у них или X11.
             .env("XDG_SESSION_TYPE", "wayland")
-            // XWayland пока нет: X11-программы не должны уйти во внешний сеанс.
-            .env_remove("DISPLAY")
             .stdin(Stdio::null());
+        // X11 — через свой satellite. Нет его — и DISPLAY нет: X11-программы
+        // не должны уйти во внешний сеанс.
+        match self.x_display() {
+            Some(display) => process.env("DISPLAY", display),
+            None => process.env_remove("DISPLAY"),
+        };
         match process.spawn() {
             // Ждём в отдельном потоке, иначе завершившийся процесс останется зомби.
             Ok(mut child) => {
                 std::thread::spawn(move || child.wait());
             }
             Err(e) => warn!("не запустить {process:?}: {e}"),
+        }
+    }
+
+    /// Показать окно и дать ему фокус: его монитор, его стол.
+    pub fn activate_window(&mut self, id: WindowId) {
+        let Some(ws) = self.workspace_of(id) else {
+            return;
+        };
+        let Some(index) = self.monitors.owner(ws) else {
+            return;
+        };
+        if self.monitors.focused_index() != Some(index) {
+            self.focus_monitor(index, false);
+        }
+        if let Some(number) = self.monitors.get(index).and_then(|m| m.number_of(ws)) {
+            self.switch_workspace(number);
+        }
+        self.focus_window(Some(id));
+        // Курсор — на окно: иначе фокус под курсором вернул бы фокус
+        // прежнему окну при первом же движении мыши.
+        let here = self.seat.get_pointer().unwrap().current_location();
+        let hovered = self.window_under(here).and_then(|w| Self::window_id(&w));
+        if self.focus_follows_mouse && hovered != Some(id) {
+            let center = self
+                .windows
+                .get(&id)
+                .and_then(|w| self.space.element_geometry(w));
+            if let Some(g) = center {
+                let to = (
+                    g.loc.x as f64 + g.size.w as f64 / 2.0,
+                    g.loc.y as f64 + g.size.h as f64 / 2.0,
+                );
+                let time = self.now().as_millis() as u32;
+                self.pointer_to(to.into(), time);
+            }
+        } else {
+            self.warp_to_focus();
         }
     }
 
