@@ -25,13 +25,13 @@ let
   rules =
     lib.optionalString (config.custom.today.monitor != null) ''
       window-rule {
-          match app-id=r#"^nixnoid\.today$"#
+          match app-id=r#"^alchemist\.today$"#
           open-on-output "${config.custom.today.monitor}"
       }
     ''
     + lib.optionalString (config.custom.news.monitor != null) ''
       window-rule {
-          match app-id=r#"^nixnoid\.news$"#
+          match app-id=r#"^alchemist\.news$"#
           open-on-output "${config.custom.news.monitor}"
           open-focused false
       }

@@ -10,6 +10,9 @@ let
   fromInput = name: inputs.${name}.packages.${system}.default;
 in
 {
+  # Свой композитор; невыбранные плагины не попадают на диск:
+  # alchemist.override { plugins = [ "scrolling" ]; }
+  alchemist = final.callPackage ./alchemist.nix { };
   hydra-launcher = final.callPackage ./hydra.nix { };
   redot = final.callPackage ./redot.nix { };
   # Со своего замороженного nixpkgs, иначе час сборки на каждый update

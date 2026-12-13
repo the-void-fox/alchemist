@@ -46,7 +46,7 @@ let
   # Окна при входе — каждое на свой монитор из пульта; остальное о today — в
   # extra.lua.
   todayRule = lib.optionalString (config.custom.today.monitor != null) ''
-    hl.window_rule({ name = "nixnoid-today-monitor", match = { class = "^nixnoid\\.today$" },
+    hl.window_rule({ name = "alchemist-today-monitor", match = { class = "^alchemist\\.today$" },
         monitor = "${config.custom.today.monitor}" })
   '';
 
@@ -56,7 +56,7 @@ let
   # раскладка hyprstack сбрасывает у любого окна в колонке, а во всю ширину —
   # SUPER+R.
   newsRule = lib.optionalString (config.custom.news.monitor != null) ''
-    hl.window_rule({ name = "nixnoid-news", match = { class = "^nixnoid\\.news$" },
+    hl.window_rule({ name = "alchemist-news", match = { class = "^alchemist\\.news$" },
         monitor = "${config.custom.news.monitor} silent", no_initial_focus = true })
   '';
 

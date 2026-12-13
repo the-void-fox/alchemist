@@ -1,5 +1,5 @@
 {
-  description = "A setup for mildly paranoid people";
+  description = "Alchemist — a setup for mildly paranoid people";
 
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
@@ -116,8 +116,8 @@
           missing = builtins.filter (n: !(builtins.elem n foundNames)) scriptNames;
         in
         assert nixpkgs.lib.assertMsg (missing == [ ]) "checks.scripts: не найдены ${toString missing}";
-        pkgs.linkFarmFromDrvs "nixnoid-scripts" found;
-      shellTests = pkgs.runCommand "nixnoid-shell-tests" {
+        pkgs.linkFarmFromDrvs "alchemist-scripts" found;
+      shellTests = pkgs.runCommand "alchemist-shell-tests" {
         nativeBuildInputs = [ pkgs.bash pkgs.coreutils pkgs.diffutils pkgs.findutils pkgs.gawk pkgs.git pkgs.gnugrep pkgs.gnused pkgs.gnutar pkgs.jq pkgs.python3 pkgs.shellcheck ];
       } ''
         cp -R ${self}/modules ${self}/tests .
@@ -137,7 +137,7 @@
         done
         touch $out
       '';
-      pythonTests = pkgs.runCommand "nixnoid-python-tests" {
+      pythonTests = pkgs.runCommand "alchemist-python-tests" {
         nativeBuildInputs = [ pkgs.python3 ];
       } ''
         cp -R ${self}/modules ${self}/tests .
@@ -154,8 +154,12 @@
         example = example;
       };
 
+      packages.${system}.alchemist = pkgs.callPackage ./pkgs/alchemist.nix { };
+
       checks.${system} = {
-        example = pkgs.runCommand "nixnoid-example-eval" { } ''
+        # Сборка композитора вместе с тестами ядра и плагинов.
+        alchemist = self.packages.${system}.alchemist;
+        example = pkgs.runCommand "alchemist-example-eval" { } ''
           echo ${builtins.unsafeDiscardStringContext example.config.system.build.toplevel.drvPath} > $out
         '';
         shell = shellTests;
@@ -168,7 +172,7 @@
           in
           assert builtins.any (nixpkgs.lib.hasPrefix "custom.desktop.autostart: монитора HDMI-A-1 нет") cfg.warnings;
           assert !(builtins.any (nixpkgs.lib.hasPrefix "custom.news.monitor") cfg.warnings);
-          pkgs.runCommand "nixnoid-desktop-lua" { nativeBuildInputs = [ pkgs.lua5_4 ]; } ''
+          pkgs.runCommand "alchemist-desktop-lua" { nativeBuildInputs = [ pkgs.lua5_4 ]; } ''
             luac -p ${lua}
             grep -q 'hl.on("hyprland.start"' ${lua}
             touch $out
@@ -182,11 +186,11 @@
           assert builtins.elem "amd_iommu=on" amd.config.boot.kernelParams;
           assert !(builtins.elem "intel_iommu=on" amd.config.boot.kernelParams);
           assert !(example.config.specialisation ? nvidia);
-          pkgs.runCommand "nixnoid-hardware-eval" { } "touch $out";
+          pkgs.runCommand "alchemist-hardware-eval" { } "touch $out";
         secureboot = assert secureBoot.config.boot.lanzaboote.enable;
           assert !secureBoot.config.boot.loader.systemd-boot.enable;
           assert secureBoot.config.boot.lanzaboote.pkiBundle == "/etc/secureboot";
-          pkgs.runCommand "nixnoid-secureboot-eval" { } "touch $out";
+          pkgs.runCommand "alchemist-secureboot-eval" { } "touch $out";
         apps = assert !example.config.services.flatpak.enable;
           assert !example.config.programs.appimage.enable;
           assert !example.config.services.ollama.enable;
@@ -195,16 +199,25 @@
           assert apps.config.custom.apps.ai.koboldcpp.enable;
           assert !(builtins.elem "br.com.wiselabs.simplexity" apps.config.services.flatpak.packages);
           assert !(nixpkgs.lib.hasInfix "eza" (apps.config.environment.shellAliases.ls or ""));
-          pkgs.runCommand "nixnoid-apps-eval" { } "touch $out";
+          pkgs.runCommand "alchemist-apps-eval" { } "touch $out";
         vm = import ./tests/vm.nix { inherit inputs pkgs; };
       };
 
       formatter.${system} = pkgs.nixfmt-tree;
 
-      devShells.${system}.rust = pkgs.mkShell rec {
-        packages = [ pkgs.pkg-config ];
-        buildInputs = with pkgs; [ wayland libxkbcommon freetype fontconfig vulkan-loader libGL ];
-        LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath buildInputs;
+      devShells.${system} = {
+        # Композитор: библиотеки для сборки и те, что он открывает на ходу.
+        alchemist = pkgs.mkShell {
+          nativeBuildInputs = [ pkgs.pkg-config ];
+          buildInputs = with pkgs; [ libgbm libinput libxkbcommon seatd udev ];
+          LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [ pkgs.libGL pkgs.libxkbcommon pkgs.wayland ];
+        };
+
+        rust = pkgs.mkShell rec {
+          packages = [ pkgs.pkg-config ];
+          buildInputs = with pkgs; [ wayland libxkbcommon freetype fontconfig vulkan-loader libGL ];
+          LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath buildInputs;
+        };
       };
     };
 }

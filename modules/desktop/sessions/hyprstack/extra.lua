@@ -51,7 +51,7 @@ hl.config({
 ----------------------------------------------------------------------
 -- Плавающим окном посередине, а не новой колонкой. app-id задаёт
 -- modules/system/today.
-hl.window_rule({ name = "nixnoid-today", match = { class = "^nixnoid\\.today$" },
+hl.window_rule({ name = "alchemist-today", match = { class = "^alchemist\\.today$" },
     float = true, size = "960 720", center = true })
 
 ----------------------------------------------------------------------

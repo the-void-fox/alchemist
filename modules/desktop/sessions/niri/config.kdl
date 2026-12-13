@@ -35,7 +35,7 @@ window-rule {
 
 // Сводка today при входе — плавающим окном. app-id задаёт modules/system/today.
 window-rule {
-    match app-id=r#"^nixnoid\.today$"#
+    match app-id=r#"^alchemist\.today$"#
     open-floating true
     default-column-width { fixed 960; }
     default-window-height { fixed 720; }

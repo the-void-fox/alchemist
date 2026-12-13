@@ -22,7 +22,7 @@ let
   # Свой app-id — чтобы композитор открыл окно плавающим, а не колонкой.
   # Правила — в hyprstack/extra.lua и niri/config.kdl, а монитор — рядом, в их
   # default.nix; там он назван по имени.
-  appId = "nixnoid.today";
+  appId = "alchemist.today";
 
   themeLook = ../../shell/themes/${config.custom.shell.theme}/today.sh;
 

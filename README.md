@@ -1,8 +1,13 @@
-# nixnoid — a setup for mildly paranoid people
+<p align="center"><img src="assets/logo.svg" width="96" alt="Символ алхимической серы"></p>
+
+# Alchemist — a setup for mildly paranoid people
 
 Переносная NixOS на съёмном SSD: LUKS, Secure Boot (lanzaboote), укреплённое
-ядро, USBGuard, DNS через dnscrypt-proxy и несколько Wayland-сессий. Комментарии
-и документация — по-русски.
+ядро, USBGuard, DNS через dnscrypt-proxy и несколько Wayland-сессий. Среди них —
+свой композитор Alchemist на Rust, в котором раскладку окон дают плагины
+(колонки как в niri, тайлинг как в Hyprland, плавающие окна): см.
+[crates/alchemist](crates/alchemist/README.md). Комментарии и документация —
+по-русски.
 
 Это конфигурация, а не дистрибутив. Удобнее брать модули по одному; полный
 флейк можно собрать на своей машине после создания локального пульта.
@@ -13,6 +18,12 @@
 configuration.example.nix  публичный пример; копируется в личный configuration.nix
 hardware-configuration.example.nix  пример для оценки, не для реального диска
 flake.nix                 входы, система, проверки, formatter и devShell rust
+Cargo.toml                Rust-воркспейс композитора
+crates/
+  alchemist/              композитор: ядро, вывод на мониторы, встроенный конфиг
+  alchemist-api/          API плагинов
+plugins/                  макеты-плагины: scrolling, tiling, floating
+assets/                   логотип
 modules/
   system/                 загрузка, nix, сеть, VPN, пользователь, rebuild, today
   hardware/               переносимость, CPU/IOMMU, диск, видео, периферия
@@ -79,7 +90,7 @@ tests/                    Python/Bash-тесты и NixOS VM smoke test
 пользователем. Для уже существующего dedicated checkout можно исправить права
 один раз: `sudo chown -R "$(id -un):$(id -gn)" /etc/nixos`. Не отключай
 `safe.directory` вместо исправления владельца. Если клон находится в другом
-каталоге, задай `custom.repo = "/path/to/nixnoid";` в личном пульте.
+каталоге, задай `custom.repo = "/path/to/alchemist";` в личном пульте.
 
 `configuration.nix`, `hardware-configuration.nix` и USB-правила игнорируются
 Git. Обычный `nixos-rebuild --flake .#nixos` в Git-рабочей копии их не увидит и
@@ -159,6 +170,7 @@ Flatpak-приложения тогда не устанавливаются. `cu
 ```bash
 nix flake check
 nix eval .#nixosConfigurations.example.config.system.build.toplevel.drvPath
+nix build .#alchemist           # композитор и его тесты
 rebuild build
 rebuild test
 ```

@@ -27,7 +27,7 @@ write_panel() {
   target=$(readlink -f -- "$PANEL") || return 1
   [[ -f $target ]] || return 1
   dir=$(dirname -- "$target")
-  temp=$(mktemp "$dir/.nixnoid-panel.XXXXXX") || return 1
+  temp=$(mktemp "$dir/.alchemist-panel.XXXXXX") || return 1
   if ! cat "$source" > "$temp" || ! chmod --reference="$target" "$temp" || ! mv -fT -- "$temp" "$target"; then
     rm -f "$temp"
     return 1

@@ -46,6 +46,6 @@ panel=$tmp/link.nix
 run_theme set hacker >/dev/null
 [[ -L $panel ]]
 [[ $(stat -c %a "$tmp/configuration.nix") == 600 ]]
-[[ -z $(find "$tmp" -name '.nixnoid-panel.*' -print) ]]
+[[ -z $(find "$tmp" -name '.alchemist-panel.*' -print) ]]
 grep -q 'custom.shell.theme = "hacker"' "$tmp/configuration.nix"
 echo 'desktop-env/bash-theme: все тесты пройдены'

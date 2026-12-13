@@ -1,7 +1,7 @@
 { inputs, pkgs }:
 
 pkgs.testers.runNixOSTest {
-  name = "nixnoid-boot";
+  name = "alchemist-boot";
   node.specialArgs = { inherit inputs; };
   requiredFeatures.kvm = false;
   qemu.forceAccel = false;

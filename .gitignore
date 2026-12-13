@@ -1,6 +1,7 @@
-# Ссылки `nix build` и локальные артефакты.
+# Ссылки `nix build` и локальные артефакты, сборка Rust.
 result
 result-*
+/target
 __pycache__/
 *.py[cod]
 .pytest_cache/
