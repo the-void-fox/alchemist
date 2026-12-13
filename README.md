@@ -6,7 +6,9 @@
 ядро, USBGuard, DNS через dnscrypt-proxy и несколько Wayland-сессий. Среди них —
 свой композитор Alchemist на Rust, в котором раскладку окон дают плагины
 (колонки как в niri, тайлинг как в Hyprland, плавающие окна): см.
-[crates/alchemist](crates/alchemist/README.md). Комментарии и документация —
+[crates/alchemist](crates/alchemist/README.md). Для панелей и настроек пишется
+своя библиотека виджетов Mercurius (пока прототип): см.
+[crates/mercurius](crates/mercurius/README.md). Комментарии и документация —
 по-русски.
 
 Это конфигурация, а не дистрибутив. Удобнее брать модули по одному; полный
@@ -18,10 +20,12 @@
 configuration.example.nix  публичный пример; копируется в личный configuration.nix
 hardware-configuration.example.nix  пример для оценки, не для реального диска
 flake.nix                 входы, система, проверки, formatter и devShell rust
-Cargo.toml                Rust-воркспейс композитора
+Cargo.toml                Rust-воркспейс композитора и виджетов
 crates/
   alchemist/              композитор: ядро, вывод на мониторы, встроенный конфиг
   alchemist-api/          API плагинов
+  mercurius/              виджеты для Wayland: панели, OSD, настройки (прототип)
+  transmutatio/           анимации и кривые, общие у Alchemist и Mercurius
 plugins/                  макеты-плагины: scrolling, tiling, floating
 assets/                   логотип
 modules/
@@ -171,6 +175,7 @@ Flatpak-приложения тогда не устанавливаются. `cu
 nix flake check
 nix eval .#nixosConfigurations.example.config.system.build.toplevel.drvPath
 nix build .#alchemist           # композитор и его тесты
+nix build .#mercurius           # виджеты и их тесты
 rebuild build
 rebuild test
 ```

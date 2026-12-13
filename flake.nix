@@ -154,11 +154,16 @@
         example = example;
       };
 
-      packages.${system}.alchemist = pkgs.callPackage ./pkgs/alchemist.nix { };
+      packages.${system} = {
+        alchemist = pkgs.callPackage ./pkgs/alchemist.nix { };
+        mercurius = pkgs.callPackage ./pkgs/mercurius.nix { };
+      };
 
       checks.${system} = {
         # Сборка композитора вместе с тестами ядра и плагинов.
         alchemist = self.packages.${system}.alchemist;
+        # Виджеты и их тесты: раскладка, мышь, анимации, доступность.
+        mercurius = self.packages.${system}.mercurius;
         example = pkgs.runCommand "alchemist-example-eval" { } ''
           echo ${builtins.unsafeDiscardStringContext example.config.system.build.toplevel.drvPath} > $out
         '';
@@ -206,10 +211,11 @@
       formatter.${system} = pkgs.nixfmt-tree;
 
       devShells.${system} = {
-        # Композитор: библиотеки для сборки и те, что он открывает на ходу.
+        # Alchemist и Mercurius: библиотеки для сборки и те, что открываются
+        # на ходу. fontconfig — поиск шрифтов для текста Mercurius.
         alchemist = pkgs.mkShell {
           nativeBuildInputs = [ pkgs.pkg-config ];
-          buildInputs = with pkgs; [ libgbm libinput libxkbcommon seatd udev ];
+          buildInputs = with pkgs; [ fontconfig libgbm libinput libxkbcommon seatd udev ];
           LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [ pkgs.libGL pkgs.libxkbcommon pkgs.wayland ];
         };
 

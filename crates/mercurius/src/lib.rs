@@ -1,0 +1,8 @@
+//! Mercurius — виджеты для Wayland: панели, OSD, настройки. Один вид и одни
+//! настройки у всех программ на нём, тема — в `theme.toml`.
+
+pub mod paint;
+pub mod shell;
+pub mod text;
+pub mod theme;
+pub mod widget;

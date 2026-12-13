@@ -13,6 +13,8 @@ alchemist-api = { path = "crates/alchemist-api" }
 alchemist-floating = { path = "plugins/floating" }
 alchemist-scrolling = { path = "plugins/scrolling" }
 alchemist-tiling = { path = "plugins/tiling" }
+mercurius = { path = "crates/mercurius" }
+transmutatio = { path = "crates/transmutatio" }
 serde = { version = "1.0.230", features = ["derive"] }
 toml = "1.2.3"
 

@@ -1,0 +1,805 @@
+//! Виджеты и то, что их держит вместе (`Ui`): раскладка в ряд (Taffy), мышь,
+//! анимации, дерево доступности.
+//!
+//! Прототип: модель пока простая — программа держит `Ui`, виджеты сообщают
+//! о нажатиях и изменениях по своему имени (`id`), программа меняет их через
+//! `Ui::get_mut`. Каждая анимация виджета называется `вид.что` и
+//! настраивается в теме вплоть до одного виджета (см. `theme.toml`).
+
+use std::{any::Any, time::Duration};
+
+use accesskit::{
+    Action, ActionData, ActionRequest, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate,
+};
+use parley::Layout;
+use taffy::{
+    AlignItems, AvailableSpace, Dimension, FlexDirection, LengthPercentage, Size, Style, TaffyTree,
+};
+use transmutatio::{Motion, Tween};
+use vello_cpu::kurbo::{Point, Rect};
+
+use crate::{
+    paint::Painter,
+    text::Fonts,
+    theme::{Rgba, Theme},
+};
+
+/// Что виджету нужно, чтобы считать и рисовать.
+pub struct Cx<'a> {
+    pub theme: &'a Theme,
+    pub fonts: &'a mut Fonts,
+    pub now: Duration,
+}
+
+impl Cx<'_> {
+    pub fn motion(&self, kind: &str, what: &str, id: &str) -> Motion {
+        self.theme.motion(kind, what, id)
+    }
+
+    pub fn text(&mut self, text: &str, color: Rgba) -> Layout<Rgba> {
+        let font = &self.theme.font;
+        self.fonts
+            .layout(text, &font.family, font.size, color, None)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Input {
+    Enter(Point),
+    Move(Point),
+    Leave,
+    Press(Point),
+    Release(Point),
+    /// Колесо: шаги, вниз — положительные.
+    Scroll(f64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Response {
+    Clicked,
+    Changed(f64),
+}
+
+pub trait Widget: Any {
+    /// Вид — первая часть имени анимаций: `button`, `slider`.
+    fn kind(&self) -> &'static str;
+    fn id(&self) -> &str;
+    /// Желаемый размер в логических точках.
+    fn measure(&mut self, cx: &mut Cx) -> (f64, f64);
+    /// Забирает свободное место в ряду.
+    fn grows(&self) -> bool {
+        false
+    }
+    fn paint(&mut self, cx: &mut Cx, painter: &mut Painter, rect: Rect);
+    fn input(&mut self, cx: &mut Cx, rect: Rect, input: Input) -> Option<Response>;
+    /// Ещё что-то едет — нужен следующий кадр.
+    fn animating(&mut self, now: Duration) -> bool;
+    fn access(&self, rect: Rect) -> Node;
+    fn action(&mut self, _cx: &mut Cx, _request: &ActionRequest) -> Option<Response> {
+        None
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any;
+}
+
+pub struct Ui {
+    pub theme: Theme,
+    fonts: Fonts,
+    widgets: Vec<Box<dyn Widget>>,
+    rects: Vec<Rect>,
+    size: (f64, f64),
+    hover: Option<usize>,
+    pressed: Option<usize>,
+    /// Раскладка устарела: виджет поменяли или размер другой.
+    stale: bool,
+    pub title: String,
+}
+
+impl Ui {
+    pub fn new(theme: Theme, title: &str) -> Self {
+        Self {
+            theme,
+            fonts: Fonts::new(),
+            widgets: Vec::new(),
+            rects: Vec::new(),
+            size: (0.0, 0.0),
+            hover: None,
+            pressed: None,
+            stale: true,
+            title: title.into(),
+        }
+    }
+
+    pub fn push(&mut self, widget: impl Widget) -> &mut Self {
+        self.widgets.push(Box::new(widget));
+        self.stale = true;
+        self
+    }
+
+    /// Виджет по имени, чтобы поменять: текст, значение.
+    pub fn get_mut<W: Widget>(&mut self, id: &str) -> Option<&mut W> {
+        self.stale = true;
+        self.widgets
+            .iter_mut()
+            .find(|w| w.id() == id)
+            .and_then(|w| w.as_any_mut().downcast_mut())
+    }
+
+    fn cx(&mut self, now: Duration) -> (Cx<'_>, &mut Vec<Box<dyn Widget>>) {
+        (
+            Cx {
+                theme: &self.theme,
+                fonts: &mut self.fonts,
+                now,
+            },
+            &mut self.widgets,
+        )
+    }
+
+    pub fn resize(&mut self, width: f64, height: f64) {
+        if self.size != (width, height) {
+            self.size = (width, height);
+            self.stale = true;
+        }
+    }
+
+    /// Ряд слева направо: отступы и промежутки из темы, по высоте —
+    /// посередине.
+    fn layout(&mut self, now: Duration) {
+        if !self.stale {
+            return;
+        }
+        self.stale = false;
+        let (width, height) = self.size;
+        let shape = self.theme.shape.clone();
+        let (mut cx, widgets) = self.cx(now);
+        let mut tree: TaffyTree<()> = TaffyTree::new();
+        let mut children = Vec::with_capacity(widgets.len());
+        // Выше ряда виджет не бывает: панель задаёт высоту, не он.
+        let inner = (height - 2.0 * shape.padding).max(0.0);
+        for widget in widgets.iter_mut() {
+            let (w, h) = widget.measure(&mut cx);
+            let h = h.min(inner);
+            let style = Style {
+                size: Size {
+                    width: Dimension::length(w as f32),
+                    height: Dimension::length(h as f32),
+                },
+                flex_grow: if widget.grows() { 1.0 } else { 0.0 },
+                flex_shrink: if widget.grows() { 1.0 } else { 0.0 },
+                ..Style::default()
+            };
+            children.push(tree.new_leaf(style).expect("лист раскладки"));
+        }
+        let pad = LengthPercentage::length(shape.padding as f32);
+        let root = tree
+            .new_with_children(
+                Style {
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::CENTER,
+                    gap: Size {
+                        width: LengthPercentage::length(shape.spacing as f32),
+                        height: LengthPercentage::length(0.0),
+                    },
+                    padding: taffy::Rect {
+                        left: pad,
+                        right: pad,
+                        top: pad,
+                        bottom: pad,
+                    },
+                    size: Size {
+                        width: Dimension::length(width as f32),
+                        height: Dimension::length(height as f32),
+                    },
+                    ..Style::default()
+                },
+                &children,
+            )
+            .expect("корень раскладки");
+        let space = Size {
+            width: AvailableSpace::Definite(width as f32),
+            height: AvailableSpace::Definite(height as f32),
+        };
+        if tree.compute_layout(root, space).is_err() {
+            return;
+        }
+        self.rects = children
+            .iter()
+            .map(|&node| {
+                let l = tree.layout(node).expect("посчитано выше");
+                Rect::new(
+                    f64::from(l.location.x),
+                    f64::from(l.location.y),
+                    f64::from(l.location.x + l.size.width),
+                    f64::from(l.location.y + l.size.height),
+                )
+            })
+            .collect();
+    }
+
+    pub fn paint(&mut self, painter: &mut Painter, now: Duration) {
+        self.layout(now);
+        let (w, h) = self.size;
+        let background = self.theme.colors.background;
+        painter.fill(Rect::new(0.0, 0.0, w, h), 0.0, background);
+        let rects = self.rects.clone();
+        let (mut cx, widgets) = self.cx(now);
+        for (widget, rect) in widgets.iter_mut().zip(rects) {
+            widget.paint(&mut cx, painter, rect);
+        }
+    }
+
+    pub fn animating(&mut self, now: Duration) -> bool {
+        let mut any = false;
+        for widget in &mut self.widgets {
+            any |= widget.animating(now);
+        }
+        any
+    }
+
+    fn at(&self, pos: Point) -> Option<usize> {
+        self.rects.iter().position(|r| r.contains(pos))
+    }
+
+    /// Мышь: кому что досталось. Нажатый виджет получает движение и отпускание,
+    /// даже когда курсор ушёл с него (тянуть ползунок).
+    pub fn pointer(&mut self, input: Input, now: Duration) -> Vec<(String, Response)> {
+        self.layout(now);
+        let mut out = Vec::new();
+        let target = match input {
+            Input::Enter(p) | Input::Move(p) | Input::Press(p) | Input::Release(p) => {
+                self.pressed.or_else(|| self.at(p))
+            }
+            Input::Leave => None,
+            Input::Scroll(_) => self.hover,
+        };
+        // Сменился виджет под курсором: старому — Leave, новому — Enter.
+        if !matches!(input, Input::Scroll(_)) && self.pressed.is_none() && target != self.hover {
+            if let Some(old) = self.hover.take() {
+                self.send(old, Input::Leave, now, &mut out);
+            }
+            if let (Some(new), Input::Enter(p) | Input::Move(p) | Input::Press(p)) = (target, input)
+            {
+                self.hover = Some(new);
+                self.send(new, Input::Enter(p), now, &mut out);
+            }
+        }
+        if let Some(i) = target {
+            if !matches!(input, Input::Enter(_) | Input::Leave) {
+                self.send(i, input, now, &mut out);
+            }
+            match input {
+                Input::Press(_) => self.pressed = Some(i),
+                Input::Release(p) => {
+                    self.pressed = None;
+                    if self.at(p) != Some(i) {
+                        self.hover = None;
+                        self.send(i, Input::Leave, now, &mut out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn send(&mut self, i: usize, input: Input, now: Duration, out: &mut Vec<(String, Response)>) {
+        let rect = self.rects.get(i).copied().unwrap_or_default();
+        let (mut cx, widgets) = self.cx(now);
+        let widget = &mut widgets[i];
+        if let Some(response) = widget.input(&mut cx, rect, input) {
+            out.push((widget.id().to_owned(), response));
+        }
+    }
+
+    /// Дерево для экранного диктора и управления без мыши.
+    pub fn access_tree(&mut self, now: Duration) -> TreeUpdate {
+        self.layout(now);
+        let mut root = Node::new(Role::Window);
+        root.set_label(self.title.clone());
+        let mut nodes = Vec::with_capacity(self.widgets.len() + 1);
+        let mut children = Vec::with_capacity(self.widgets.len());
+        for (i, (widget, rect)) in self.widgets.iter().zip(&self.rects).enumerate() {
+            let id = NodeId(i as u64 + 1);
+            children.push(id);
+            nodes.push((id, widget.access(*rect)));
+        }
+        root.set_children(children);
+        nodes.push((NodeId(0), root));
+        let mut tree = TreeInfo::new(NodeId(0));
+        tree.toolkit_name = Some("Mercurius".into());
+        tree.toolkit_version = Some(env!("CARGO_PKG_VERSION").into());
+        TreeUpdate {
+            nodes,
+            tree: Some(tree),
+            tree_id: TreeId::ROOT,
+            focus: NodeId(0),
+        }
+    }
+
+    /// Просьба от диктора или клавиатурной навигации: нажать, сдвинуть.
+    pub fn access_action(
+        &mut self,
+        request: &ActionRequest,
+        now: Duration,
+    ) -> Option<(String, Response)> {
+        let i = usize::try_from(request.target_node.0)
+            .ok()?
+            .checked_sub(1)?;
+        let (mut cx, widgets) = self.cx(now);
+        let widget = widgets.get_mut(i)?;
+        let response = widget.action(&mut cx, request)?;
+        Some((widget.id().to_owned(), response))
+    }
+}
+
+fn bounds(rect: Rect) -> accesskit::Rect {
+    accesskit::Rect {
+        x0: rect.x0,
+        y0: rect.y0,
+        x1: rect.x1,
+        y1: rect.y1,
+    }
+}
+
+// ── Надпись ─────────────────────────────────────────────────────────────
+
+pub struct Label {
+    id: String,
+    text: String,
+    muted: bool,
+    /// Ширина — не меньше, чем у этого текста: соседи не скачут, когда
+    /// текст меняется («5%» → «100%»).
+    reserve: Option<String>,
+    layout: Option<Layout<Rgba>>,
+}
+
+impl Label {
+    pub fn new(id: &str, text: &str) -> Self {
+        Self {
+            id: id.into(),
+            text: text.into(),
+            muted: false,
+            reserve: None,
+            layout: None,
+        }
+    }
+
+    /// Держать место под самый длинный текст, что здесь будет.
+    pub fn reserve(mut self, widest: &str) -> Self {
+        self.reserve = Some(widest.into());
+        self
+    }
+
+    /// Второстепенная: приглушённым цветом.
+    pub fn muted(mut self) -> Self {
+        self.muted = true;
+        self
+    }
+
+    pub fn set_text(&mut self, text: impl Into<String>) {
+        self.text = text.into();
+        self.layout = None;
+    }
+
+    fn ensure(&mut self, cx: &mut Cx) -> &Layout<Rgba> {
+        let color = if self.muted {
+            cx.theme.colors.text_muted
+        } else {
+            cx.theme.colors.text
+        };
+        self.layout
+            .get_or_insert_with(|| cx.text(&self.text, color))
+    }
+}
+
+impl Widget for Label {
+    fn kind(&self) -> &'static str {
+        "label"
+    }
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn measure(&mut self, cx: &mut Cx) -> (f64, f64) {
+        let reserved = match &self.reserve {
+            Some(widest) => cx.text(widest, Rgba::default()).width(),
+            None => 0.0,
+        };
+        let layout = self.ensure(cx);
+        let width = layout.width().max(reserved);
+        (f64::from(width.ceil()), f64::from(layout.height().ceil()))
+    }
+    fn paint(&mut self, cx: &mut Cx, painter: &mut Painter, rect: Rect) {
+        let layout = self.ensure(cx);
+        let y = rect.y0 + (rect.height() - f64::from(layout.height())) / 2.0;
+        painter.text(layout, rect.x0, y);
+    }
+    fn input(&mut self, _: &mut Cx, _: Rect, _: Input) -> Option<Response> {
+        None
+    }
+    fn animating(&mut self, _: Duration) -> bool {
+        false
+    }
+    fn access(&self, rect: Rect) -> Node {
+        let mut node = Node::new(Role::Label);
+        node.set_value(self.text.clone());
+        node.set_bounds(bounds(rect));
+        node
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+
+// ── Кнопка ──────────────────────────────────────────────────────────────
+
+pub struct Button {
+    id: String,
+    text: String,
+    layout: Option<Layout<Rgba>>,
+    hover: Tween,
+    press: Tween,
+}
+
+impl Button {
+    pub fn new(id: &str, text: &str) -> Self {
+        Self {
+            id: id.into(),
+            text: text.into(),
+            layout: None,
+            hover: Tween::new(0.0),
+            press: Tween::new(0.0),
+        }
+    }
+
+    fn ensure(&mut self, cx: &mut Cx) -> &Layout<Rgba> {
+        let color = cx.theme.colors.text;
+        self.layout
+            .get_or_insert_with(|| cx.text(&self.text, color))
+    }
+}
+
+impl Widget for Button {
+    fn kind(&self) -> &'static str {
+        "button"
+    }
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn measure(&mut self, cx: &mut Cx) -> (f64, f64) {
+        let pad = cx.theme.shape.padding;
+        let layout = self.ensure(cx);
+        (
+            f64::from(layout.width().ceil()) + pad * 4.0,
+            f64::from(layout.height().ceil()) + pad * 2.0,
+        )
+    }
+    fn paint(&mut self, cx: &mut Cx, painter: &mut Painter, rect: Rect) {
+        let c = &cx.theme.colors;
+        let fill = c
+            .surface
+            .mix(c.surface_hover, self.hover.value(cx.now))
+            .mix(c.surface_pressed, self.press.value(cx.now));
+        let radius = cx.theme.shape.radius;
+        painter.fill(rect, radius, fill);
+        let layout = self.ensure(cx);
+        let x = rect.x0 + (rect.width() - f64::from(layout.width())) / 2.0;
+        let y = rect.y0 + (rect.height() - f64::from(layout.height())) / 2.0;
+        painter.text(layout, x, y);
+    }
+    fn input(&mut self, cx: &mut Cx, rect: Rect, input: Input) -> Option<Response> {
+        let hover = cx.motion("button", "hover", &self.id);
+        let press = cx.motion("button", "press", &self.id);
+        match input {
+            Input::Enter(_) => self.hover.go(1.0, &hover, cx.now),
+            Input::Leave => {
+                self.hover.go(0.0, &hover, cx.now);
+                self.press.go(0.0, &press, cx.now);
+            }
+            Input::Press(_) => self.press.go(1.0, &press, cx.now),
+            Input::Release(p) => {
+                self.press.go(0.0, &press, cx.now);
+                if rect.contains(p) {
+                    return Some(Response::Clicked);
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+    fn animating(&mut self, now: Duration) -> bool {
+        self.hover.moving(now) | self.press.moving(now)
+    }
+    fn access(&self, rect: Rect) -> Node {
+        let mut node = Node::new(Role::Button);
+        node.set_label(self.text.clone());
+        node.add_action(Action::Click);
+        node.set_bounds(bounds(rect));
+        node
+    }
+    fn action(&mut self, _: &mut Cx, request: &ActionRequest) -> Option<Response> {
+        (request.action == Action::Click).then_some(Response::Clicked)
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+
+// ── Ползунок ────────────────────────────────────────────────────────────
+
+pub struct Slider {
+    id: String,
+    label: String,
+    /// От 0 до 1.
+    value: f64,
+    shown: Tween,
+    hover: Tween,
+    dragging: bool,
+    width: f64,
+}
+
+impl Slider {
+    pub fn new(id: &str, label: &str, value: f64) -> Self {
+        let value = value.clamp(0.0, 1.0);
+        Self {
+            id: id.into(),
+            label: label.into(),
+            value,
+            shown: Tween::new(value),
+            hover: Tween::new(0.0),
+            dragging: false,
+            width: 160.0,
+        }
+    }
+
+    pub fn value(&self) -> f64 {
+        self.value
+    }
+
+    /// Новое значение: `animate` — поехать к нему, иначе сразу (тянут мышью).
+    fn set(&mut self, cx: &Cx, value: f64, animate: bool) -> Option<Response> {
+        let value = value.clamp(0.0, 1.0);
+        let motion = if animate {
+            cx.motion("slider", "move", &self.id)
+        } else {
+            Motion {
+                enabled: false,
+                ..Motion::default()
+            }
+        };
+        self.shown.go(value, &motion, cx.now);
+        if value == self.value {
+            return None;
+        }
+        self.value = value;
+        Some(Response::Changed(value))
+    }
+
+    fn knob(rect: Rect) -> f64 {
+        rect.height() / 2.0
+    }
+
+    fn value_at(rect: Rect, x: f64) -> f64 {
+        let r = Self::knob(rect);
+        (x - rect.x0 - r) / (rect.width() - 2.0 * r).max(1.0)
+    }
+}
+
+impl Widget for Slider {
+    fn kind(&self) -> &'static str {
+        "slider"
+    }
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn measure(&mut self, cx: &mut Cx) -> (f64, f64) {
+        (
+            self.width,
+            f64::from(cx.theme.font.size) + cx.theme.shape.padding * 2.0,
+        )
+    }
+    fn grows(&self) -> bool {
+        true
+    }
+    fn paint(&mut self, cx: &mut Cx, painter: &mut Painter, rect: Rect) {
+        let c = &cx.theme.colors;
+        let r = Self::knob(rect);
+        let track = 4.0 + 2.0 * self.hover.value(cx.now);
+        let mid = rect.center().y;
+        let line = Rect::new(
+            rect.x0 + r,
+            mid - track / 2.0,
+            rect.x1 - r,
+            mid + track / 2.0,
+        );
+        painter.fill(line, track / 2.0, c.surface_hover);
+        let x = line.x0 + line.width() * self.shown.value(cx.now).clamp(0.0, 1.0);
+        painter.fill(
+            Rect::new(line.x0, line.y0, x, line.y1),
+            track / 2.0,
+            c.accent,
+        );
+        let knob = Rect::new(x - r * 0.7, mid - r * 0.7, x + r * 0.7, mid + r * 0.7);
+        painter.shadow(knob, r * 0.7, 3.0, Rgba([0, 0, 0, 120]));
+        painter.fill(knob, r * 0.7, c.text);
+    }
+    fn input(&mut self, cx: &mut Cx, rect: Rect, input: Input) -> Option<Response> {
+        let hover = cx.motion("slider", "hover", &self.id);
+        match input {
+            Input::Enter(_) => self.hover.go(1.0, &hover, cx.now),
+            Input::Leave if !self.dragging => self.hover.go(0.0, &hover, cx.now),
+            Input::Press(p) => {
+                self.dragging = true;
+                return self.set(cx, Self::value_at(rect, p.x), true);
+            }
+            Input::Move(p) if self.dragging => {
+                return self.set(cx, Self::value_at(rect, p.x), false);
+            }
+            Input::Release(p) => {
+                self.dragging = false;
+                if !rect.contains(p) {
+                    self.hover.go(0.0, &hover, cx.now);
+                }
+            }
+            Input::Scroll(steps) => {
+                let to = self.shown.target() - steps * 0.05;
+                return self.set(cx, to, true);
+            }
+            _ => {}
+        }
+        None
+    }
+    fn animating(&mut self, now: Duration) -> bool {
+        self.shown.moving(now) | self.hover.moving(now)
+    }
+    fn access(&self, rect: Rect) -> Node {
+        let mut node = Node::new(Role::Slider);
+        node.set_label(self.label.clone());
+        node.set_numeric_value(self.value * 100.0);
+        node.set_min_numeric_value(0.0);
+        node.set_max_numeric_value(100.0);
+        node.set_numeric_value_step(5.0);
+        node.add_action(Action::Increment);
+        node.add_action(Action::Decrement);
+        node.add_action(Action::SetValue);
+        node.set_bounds(bounds(rect));
+        node
+    }
+    fn action(&mut self, cx: &mut Cx, request: &ActionRequest) -> Option<Response> {
+        match (request.action, &request.data) {
+            (Action::Increment, _) => self.set(cx, self.value + 0.05, true),
+            (Action::Decrement, _) => self.set(cx, self.value - 0.05, true),
+            (Action::SetValue, Some(ActionData::NumericValue(v))) => self.set(cx, v / 100.0, true),
+            _ => None,
+        }
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MS: Duration = Duration::from_millis(1);
+
+    fn demo(theme: Theme) -> Ui {
+        let mut ui = Ui::new(theme, "test");
+        ui.push(Button::new("ok", "OK"))
+            .push(Slider::new("volume", "Громкость", 0.5));
+        ui.resize(400.0, 40.0);
+        ui
+    }
+
+    fn center(ui: &mut Ui, i: usize) -> Point {
+        ui.layout(Duration::ZERO);
+        ui.rects[i].center()
+    }
+
+    #[test]
+    fn row_layout_gives_slider_the_rest() {
+        let mut ui = demo(Theme::default());
+        ui.layout(Duration::ZERO);
+        let (button, slider) = (ui.rects[0], ui.rects[1]);
+        let shape = &ui.theme.shape;
+        assert_eq!(button.x0, shape.padding);
+        assert_eq!(slider.x0, button.x1 + shape.spacing);
+        assert_eq!(slider.x1, 400.0 - shape.padding);
+        assert!((button.center().y - 20.0).abs() < 0.5, "{button:?}");
+        assert!((slider.center().y - 20.0).abs() < 0.5, "{slider:?}");
+    }
+
+    #[test]
+    fn click_only_when_released_on_the_button() {
+        let mut ui = demo(Theme::default());
+        let p = center(&mut ui, 0);
+        assert!(ui.pointer(Input::Enter(p), Duration::ZERO).is_empty());
+        assert!(ui.pointer(Input::Press(p), MS).is_empty());
+        let out = ui.pointer(Input::Release(p), 2 * MS);
+        assert_eq!(out, vec![("ok".to_string(), Response::Clicked)]);
+
+        ui.pointer(Input::Press(p), 3 * MS);
+        ui.pointer(Input::Move(Point::new(p.x, 100.0)), 4 * MS);
+        let out = ui.pointer(Input::Release(Point::new(p.x, 100.0)), 5 * MS);
+        assert!(out.is_empty(), "ушли с кнопки — не нажатие");
+    }
+
+    #[test]
+    fn slider_drags_past_its_edges_and_scrolls() {
+        let mut ui = demo(Theme::default());
+        let p = center(&mut ui, 1);
+        ui.pointer(Input::Enter(p), Duration::ZERO);
+        let out = ui.pointer(Input::Press(p), MS);
+        assert!(out.is_empty() || matches!(out[0].1, Response::Changed(_)));
+        // Тянем далеко вправо, за край окна: ползунок держит мышь.
+        let out = ui.pointer(Input::Move(Point::new(1000.0, 300.0)), 2 * MS);
+        assert_eq!(out, vec![("volume".to_string(), Response::Changed(1.0))]);
+        ui.pointer(Input::Release(Point::new(1000.0, 300.0)), 3 * MS);
+        // Колесо вниз — тише.
+        let p = center(&mut ui, 1);
+        ui.pointer(Input::Enter(p), 4 * MS);
+        let out = ui.pointer(Input::Scroll(2.0), 5 * MS);
+        let Some((_, Response::Changed(v))) = out.first() else {
+            panic!("колесо ничего не поменяло: {out:?}");
+        };
+        assert!((v - 0.9).abs() < 1e-9);
+    }
+
+    #[test]
+    fn hover_animates_unless_turned_off_for_this_one() {
+        let mut ui = demo(Theme::default());
+        let p = center(&mut ui, 0);
+        ui.pointer(Input::Enter(p), Duration::ZERO);
+        assert!(ui.animating(MS), "по умолчанию наведение плавное");
+
+        let theme = Theme::parse(Some("[motion.\"#ok.hover\"]\nenabled = false\n")).unwrap();
+        let mut ui = demo(theme);
+        let p = center(&mut ui, 0);
+        ui.pointer(Input::Enter(p), Duration::ZERO);
+        assert!(!ui.animating(MS), "у этой кнопки — сразу");
+    }
+
+    #[test]
+    fn access_tree_names_every_widget() {
+        let mut ui = demo(Theme::default());
+        let update = ui.access_tree(Duration::ZERO);
+        let roles: Vec<_> = update.nodes.iter().map(|(_, n)| n.role()).collect();
+        assert_eq!(roles, vec![Role::Button, Role::Slider, Role::Window]);
+        let request = ActionRequest {
+            action: Action::Increment,
+            target_tree: TreeId::ROOT,
+            target_node: NodeId(2),
+            data: None,
+        };
+        let out = ui.access_action(&request, Duration::ZERO);
+        assert_eq!(out, Some(("volume".to_string(), Response::Changed(0.55))));
+    }
+
+    #[test]
+    fn reserved_label_keeps_its_width() {
+        let mut ui = demo(Theme::default());
+        ui.push(Label::new("value", "50%").reserve("100%"));
+        ui.layout(Duration::ZERO);
+        let (slider, label) = (ui.rects[1], ui.rects[2]);
+        ui.get_mut::<Label>("value").unwrap().set_text("5%");
+        ui.layout(Duration::ZERO);
+        assert_eq!((ui.rects[1], ui.rects[2]), (slider, label));
+    }
+
+    #[test]
+    fn paints_something() {
+        let mut ui = demo(Theme::default());
+        ui.push(Label::new("l", "Привет"));
+        let mut painter = Painter::new();
+        painter.begin(400, 40, 1.0);
+        ui.paint(&mut painter, Duration::ZERO);
+        let mut buffer = vec![0; 400 * 40 * 4];
+        painter.finish(&mut buffer);
+        let bg = ui.theme.colors.background.0;
+        let distinct = buffer
+            .chunks_exact(4)
+            .filter(|px| px[3] != 0 && px[..3] != bg[..3])
+            .count();
+        assert!(distinct > 1000, "нарисовано {distinct} пикселей не фона");
+    }
+}

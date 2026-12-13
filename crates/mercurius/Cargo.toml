@@ -1,0 +1,22 @@
+[package]
+name = "mercurius"
+description = "Виджеты для Wayland: панели, OSD, настройки — один вид и одни настройки"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+transmutatio.workspace = true
+serde.workspace = true
+toml.workspace = true
+# Без xkbcommon: клавиатуры у виджетов пока нет. Появится — вернём фичу.
+smithay-client-toolkit = { version = "0.21.1", default-features = false, features = ["calloop"] }
+vello_cpu = "0.5.0"
+parley = "0.14.0"
+accesskit = "0.25.2"
+accesskit_unix = "0.24.2"
+taffy = "0.16.1"
+anyhow = "1.0.105"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

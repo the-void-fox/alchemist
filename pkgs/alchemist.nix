@@ -41,8 +41,12 @@ rustPlatform.buildRustPackage {
   buildFeatures = plugins;
 
   # Тесты — у всего рабочего пространства и всех плагинов, сколько бы их ни
-  # вошло в бинарь.
-  cargoTestFlags = [ "--workspace" ];
+  # вошло в бинарь. Mercurius — отдельный пакет со своими тестами.
+  cargoTestFlags = [
+    "--workspace"
+    "--exclude"
+    "mercurius"
+  ];
   checkNoDefaultFeatures = false;
   checkFeatures = [ ];
 

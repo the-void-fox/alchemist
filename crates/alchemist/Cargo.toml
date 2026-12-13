@@ -16,6 +16,7 @@ tiling = ["dep:alchemist-tiling"]
 
 [dependencies]
 alchemist-api.workspace = true
+transmutatio.workspace = true
 alchemist-floating = { workspace = true, optional = true }
 alchemist-scrolling = { workspace = true, optional = true }
 alchemist-tiling = { workspace = true, optional = true }

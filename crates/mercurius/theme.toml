@@ -1,0 +1,51 @@
+# Тема Mercurius по умолчанию, она вшита в библиотеку. Своя —
+# ~/.config/mercurius/theme.toml: в ней достаточно того, что меняете, остальное
+# берётся отсюда. Её читают все программы на Mercurius — вид у них один.
+
+# Цвета: "#rrggbb" или с прозрачностью "#rrggbbaa".
+[colors]
+background = "#111115e6"
+surface = "#1d1d24"
+surface-hover = "#2a2a34"
+surface-pressed = "#363642"
+text = "#e8e6e3"
+text-muted = "#9b98a6"
+accent = "#c9a43a"
+accent-text = "#111115"
+
+[font]
+# Семейство или список, как в CSS: "Inter, sans-serif".
+family = "sans-serif"
+size = 14.0
+
+[shape]
+radius = 8.0
+padding = 6.0
+spacing = 8.0
+
+# Анимации — слоями, каждый следующий главнее предыдущего:
+#
+#   default  →  вид ("button")  →  вид.что ("button.hover")  →  "#id"  →  "#id.что"
+#
+# В каждом слое: enabled, duration (мс, 0 — без анимации), curve (linear,
+# ease-out-cubic, ease-out-quint, ease-out-expo, ease-in-out-cubic или Безье
+# [x1, y1, x2, y2]), slowdown (замедлить, чтобы разглядеть). Чего в слое нет —
+# берётся из слоя выше.
+#
+# Что анимируется сейчас: button.hover, button.press, slider.hover, slider.move.
+[motion.default]
+duration = 140
+curve = "ease-out-cubic"
+
+[motion."slider.move"]
+duration = 180
+
+# Примеры:
+# [motion.default]
+# enabled = false            # всё без анимаций
+#
+# [motion.button]
+# curve = "linear"           # у всех кнопок
+#
+# [motion."#volume.move"]
+# enabled = false            # у одного ползунка — сразу на место

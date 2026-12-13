@@ -14,6 +14,7 @@ use smithay::{
     desktop::Window,
     utils::{Logical, Point, Rectangle},
 };
+pub use transmutatio::{Animation, Curve, Named};
 
 /// Какой кажется окно в начале появления и в конце закрытия.
 pub const ZOOM_FROM: f64 = 0.92;
@@ -56,14 +57,7 @@ impl AnimationConfig {
                 self.slowdown
             ));
         }
-        if let Curve::Bezier([x1, _, x2, _]) = self.curve
-            && !((0.0..=1.0).contains(&x1) && (0.0..=1.0).contains(&x2))
-        {
-            return Err(format!(
-                "[animations] curve: x1 = {x1} и x2 = {x2} должны быть от 0 до 1"
-            ));
-        }
-        Ok(())
+        self.curve.check().map_err(|e| format!("[animations] {e}"))
     }
 }
 
@@ -73,73 +67,6 @@ pub enum Slide {
     #[default]
     Horizontal,
     Vertical,
-}
-
-/// Как идёт время анимации: имя или кубическая Безье `[x1, y1, x2, y2]`, как
-/// в CSS и Hyprland. y больше 1 — окно проскакивает цель и возвращается.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
-#[serde(untagged)]
-pub enum Curve {
-    Named(Named),
-    Bezier([f64; 4]),
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum Named {
-    Linear,
-    EaseOutCubic,
-    EaseOutQuint,
-    EaseOutExpo,
-}
-
-impl Curve {
-    /// Доля пути к моменту `t` (оба — от 0 до 1; доля может выйти за 1).
-    pub fn at(self, t: f64) -> f64 {
-        let t = t.clamp(0.0, 1.0);
-        match self {
-            Self::Named(Named::Linear) => t,
-            Self::Named(Named::EaseOutCubic) => 1.0 - (1.0 - t).powi(3),
-            Self::Named(Named::EaseOutQuint) => 1.0 - (1.0 - t).powi(5),
-            Self::Named(Named::EaseOutExpo) if t >= 1.0 => 1.0,
-            Self::Named(Named::EaseOutExpo) => 1.0 - 2f64.powf(-10.0 * t),
-            Self::Bezier([x1, y1, x2, y2]) => {
-                let bezier = |a: f64, b: f64, s: f64| {
-                    3.0 * (1.0 - s).powi(2) * s * a + 3.0 * (1.0 - s) * s * s * b + s.powi(3)
-                };
-                // x(s) растёт при x1, x2 в [0, 1]: ищем s делением пополам.
-                let (mut lo, mut hi) = (0.0, 1.0);
-                for _ in 0..40 {
-                    let mid = (lo + hi) / 2.0;
-                    if bezier(x1, x2, mid) < t {
-                        lo = mid;
-                    } else {
-                        hi = mid;
-                    }
-                }
-                bezier(y1, y2, (lo + hi) / 2.0)
-            }
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct Animation {
-    start: Duration,
-    duration: Duration,
-    curve: Curve,
-}
-
-impl Animation {
-    /// Доля пути по кривой к моменту `now`.
-    pub fn progress(&self, now: Duration) -> f64 {
-        let t = now.saturating_sub(self.start).as_secs_f64() / self.duration.as_secs_f64();
-        self.curve.at(t)
-    }
-
-    pub fn done(&self, now: Duration) -> bool {
-        now >= self.start + self.duration
-    }
 }
 
 /// Окно едет на новое место: рисуется со сдвигом `from`, сдвиг тает до нуля.
@@ -206,11 +133,11 @@ impl Animator {
         if !self.config.enabled || ms == 0 {
             return None;
         }
-        Some(Animation {
-            start: now,
-            duration: Duration::from_secs_f64(ms as f64 / 1000.0 * self.config.slowdown),
-            curve: self.config.curve,
-        })
+        Some(Animation::new(
+            now,
+            Duration::from_secs_f64(ms as f64 / 1000.0 * self.config.slowdown),
+            self.config.curve,
+        ))
     }
 
     /// Макет поставил окно в `to`. Окно было на экране и стояло в другом

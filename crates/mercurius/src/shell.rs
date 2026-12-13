@@ -1,0 +1,454 @@
+//! Панель на краю экрана (wlr-layer-shell): Wayland без winit, рисование на
+//! процессоре в общий с композитором буфер, кадры — только когда что-то
+//! изменилось или едет анимация, и не чаще, чем монитор их показывает.
+
+use std::time::Instant;
+
+use accesskit::{ActionHandler, ActionRequest, ActivationHandler, DeactivationHandler, TreeUpdate};
+use anyhow::{Context, Result};
+use smithay_client_toolkit::{
+    compositor::{CompositorHandler, CompositorState, FrameCallbackData},
+    delegate_dispatch2, delegate_registry,
+    output::{OutputHandler, OutputState},
+    reexports::{
+        calloop::{EventLoop, channel},
+        calloop_wayland_source::WaylandSource,
+        client::{
+            Connection, QueueHandle,
+            globals::registry_queue_init,
+            protocol::{wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
+        },
+    },
+    registry::{ProvidesRegistryState, RegistryState},
+    registry_handlers,
+    seat::{
+        Capability, SeatHandler, SeatState,
+        pointer::{PointerEvent, PointerEventKind, PointerHandler},
+    },
+    shell::{
+        WaylandSurface,
+        wlr_layer::{
+            Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
+            LayerSurfaceConfigure,
+        },
+    },
+    shm::{Shm, ShmHandler, slot::SlotPool},
+};
+use tracing::warn;
+use vello_cpu::kurbo::Point;
+
+use crate::{
+    paint::Painter,
+    widget::{Input, Response, Ui},
+};
+
+const BTN_LEFT: u32 = 0x110;
+
+/// Где и какая панель.
+pub struct PanelSpec {
+    /// Имя слоя: по нему композитор узнаёт панель (правила, анимации).
+    pub namespace: String,
+    /// Высота в логических точках.
+    pub height: u32,
+    /// Внизу экрана, иначе вверху.
+    pub bottom: bool,
+}
+
+/// Обработчик того, что сообщили виджеты: `(ui, id, что)`.
+pub type OnResponse = Box<dyn FnMut(&mut Ui, &str, Response)>;
+
+enum Access {
+    Activate,
+    Action(ActionRequest),
+}
+
+struct Panel {
+    registry: RegistryState,
+    seats: SeatState,
+    outputs: OutputState,
+    shm: Shm,
+    pool: SlotPool,
+    layer: LayerSurface,
+    pointer: Option<wl_pointer::WlPointer>,
+    format: wl_shm::Format,
+    configured: bool,
+    width: u32,
+    height: u32,
+    scale: i32,
+    painter: Painter,
+    ui: Ui,
+    on: OnResponse,
+    start: Instant,
+    /// Картинка устарела.
+    dirty: bool,
+    /// Ждём от композитора знака, что прошлый кадр показан.
+    frame_pending: bool,
+    access: accesskit_unix::Adapter,
+    exit: bool,
+}
+
+/// Открыть панель и жить до её закрытия.
+pub fn run_panel(spec: PanelSpec, ui: Ui, on: OnResponse) -> Result<()> {
+    let conn = Connection::connect_to_env().context("нет Wayland-дисплея")?;
+    let (globals, queue) = registry_queue_init(&conn).context("реестр Wayland")?;
+    let qh = queue.handle();
+    let mut event_loop: EventLoop<Panel> = EventLoop::try_new()?;
+    WaylandSource::new(conn.clone(), queue)
+        .insert(event_loop.handle())
+        .map_err(|e| anyhow::anyhow!("цикл событий: {e}"))?;
+
+    let compositor = CompositorState::bind(&globals, &qh).context("нет wl_compositor")?;
+    let layer_shell =
+        LayerShell::bind(&globals, &qh).context("композитор не умеет панели (layer-shell)")?;
+    let shm = Shm::bind(&globals, &qh).context("нет wl_shm")?;
+    // В этом порядке байты RGBA лежат так же, как их рисует vello_cpu; нет —
+    // переставим каналы сами.
+    let format = if shm.formats().contains(&wl_shm::Format::Abgr8888) {
+        wl_shm::Format::Abgr8888
+    } else {
+        wl_shm::Format::Argb8888
+    };
+
+    let surface = compositor.create_surface(&qh);
+    let layer = layer_shell.create_layer_surface(
+        &qh,
+        surface,
+        Layer::Top,
+        Some(spec.namespace.clone()),
+        None,
+    );
+    let edge = if spec.bottom {
+        Anchor::BOTTOM
+    } else {
+        Anchor::TOP
+    };
+    layer.set_anchor(edge | Anchor::LEFT | Anchor::RIGHT);
+    layer.set_size(0, spec.height);
+    layer.set_exclusive_zone(spec.height as i32);
+    layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+    layer.commit();
+
+    let (access_tx, access_rx) = channel::channel::<Access>();
+    event_loop
+        .handle()
+        .insert_source(access_rx, |event, _, panel| {
+            if let channel::Event::Msg(message) = event {
+                panel.on_access(message);
+            }
+        })
+        .map_err(|e| anyhow::anyhow!("цикл событий: {e}"))?;
+    let access = accesskit_unix::Adapter::new(
+        Activation(access_tx.clone()),
+        Actions(access_tx),
+        Deactivation,
+    );
+
+    let mut panel = Panel {
+        registry: RegistryState::new(&globals),
+        seats: SeatState::new(&globals, &qh),
+        outputs: OutputState::new(&globals, &qh),
+        pool: SlotPool::new(256 * spec.height as usize * 4, &shm).context("общая память")?,
+        shm,
+        layer,
+        pointer: None,
+        format,
+        configured: false,
+        width: 0,
+        height: spec.height,
+        scale: 1,
+        painter: Painter::new(),
+        ui,
+        on,
+        start: Instant::now(),
+        dirty: true,
+        frame_pending: false,
+        access,
+        exit: false,
+    };
+
+    while !panel.exit {
+        event_loop.dispatch(None, &mut panel)?;
+        if panel.dirty && !panel.frame_pending {
+            panel.draw(&qh);
+        }
+    }
+    Ok(())
+}
+
+impl Panel {
+    fn now(&self) -> std::time::Duration {
+        self.start.elapsed()
+    }
+
+    fn draw(&mut self, qh: &QueueHandle<Self>) {
+        if !self.configured || self.width == 0 {
+            return;
+        }
+        let now = self.now();
+        let (w, h) = (
+            self.width as i32 * self.scale,
+            self.height as i32 * self.scale,
+        );
+        let (buffer, canvas) = match self.pool.create_buffer(w, h, w * 4, self.format) {
+            Ok(b) => b,
+            Err(e) => {
+                warn!("буфер {w}×{h}: {e}");
+                return;
+            }
+        };
+        self.ui
+            .resize(f64::from(self.width), f64::from(self.height));
+        self.painter
+            .begin(w as u16, h as u16, f64::from(self.scale));
+        self.ui.paint(&mut self.painter, now);
+        self.painter.finish(canvas);
+        if self.format == wl_shm::Format::Argb8888 {
+            for px in canvas.chunks_exact_mut(4) {
+                px.swap(0, 2);
+            }
+        }
+        let surface = self.layer.wl_surface();
+        surface.damage_buffer(0, 0, w, h);
+        surface.frame(qh, FrameCallbackData(surface.clone()));
+        if let Err(e) = buffer.attach_to(surface) {
+            warn!("буфер не прикрепить: {e}");
+        }
+        self.layer.commit();
+        self.frame_pending = true;
+        self.dirty = self.ui.animating(now);
+    }
+
+    /// Виджеты что-то сообщили: программе — разобраться, диктору — новое
+    /// дерево, на экран — новый кадр.
+    fn handle(&mut self, responses: Vec<(String, Response)>) {
+        for (id, response) in &responses {
+            (self.on)(&mut self.ui, id, *response);
+        }
+        if !responses.is_empty() {
+            self.update_access();
+        }
+        if self.ui.animating(self.now()) || !responses.is_empty() {
+            self.dirty = true;
+        }
+    }
+
+    fn update_access(&mut self) {
+        let now = self.now();
+        let ui = &mut self.ui;
+        self.access.update_if_active(|| ui.access_tree(now));
+    }
+
+    fn on_access(&mut self, message: Access) {
+        match message {
+            Access::Activate => self.update_access(),
+            Access::Action(request) => {
+                let now = self.now();
+                let responses: Vec<_> = self.ui.access_action(&request, now).into_iter().collect();
+                self.handle(responses);
+                self.dirty = true;
+            }
+        }
+    }
+}
+
+// Дерево доступности строится в потоке программы: AccessKit зовёт эти
+// обработчики из своего, они только передают просьбу.
+struct Activation(channel::Sender<Access>);
+struct Actions(channel::Sender<Access>);
+struct Deactivation;
+
+impl ActivationHandler for Activation {
+    fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
+        let _ = self.0.send(Access::Activate);
+        None
+    }
+}
+
+impl ActionHandler for Actions {
+    fn do_action(&mut self, request: ActionRequest) {
+        let _ = self.0.send(Access::Action(request));
+    }
+}
+
+impl DeactivationHandler for Deactivation {
+    fn deactivate_accessibility(&mut self) {}
+}
+
+impl CompositorHandler for Panel {
+    fn scale_factor_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        factor: i32,
+    ) {
+        if factor != self.scale {
+            self.scale = factor.max(1);
+            self.layer.wl_surface().set_buffer_scale(self.scale);
+            self.dirty = true;
+        }
+    }
+
+    fn transform_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: wl_output::Transform,
+    ) {
+    }
+
+    fn frame(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {
+        self.frame_pending = false;
+        if self.dirty {
+            self.draw(qh);
+        }
+    }
+
+    fn surface_enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+
+    fn surface_leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+}
+
+impl OutputHandler for Panel {
+    fn output_state(&mut self) -> &mut OutputState {
+        &mut self.outputs
+    }
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+}
+
+impl LayerShellHandler for Panel {
+    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
+        self.exit = true;
+    }
+
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &LayerSurface,
+        configure: LayerSurfaceConfigure,
+        _: u32,
+    ) {
+        let (w, h) = configure.new_size;
+        if w > 0 {
+            self.width = w;
+        }
+        if h > 0 {
+            self.height = h;
+        }
+        self.configured = true;
+        self.dirty = true;
+        self.frame_pending = false;
+    }
+}
+
+impl SeatHandler for Panel {
+    fn seat_state(&mut self) -> &mut SeatState {
+        &mut self.seats
+    }
+    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+    fn new_capability(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        seat: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
+        if capability == Capability::Pointer && self.pointer.is_none() {
+            match self.seats.get_pointer(qh, &seat) {
+                Ok(pointer) => self.pointer = Some(pointer),
+                Err(e) => warn!("мышь: {e}"),
+            }
+        }
+    }
+    fn remove_capability(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
+        if capability == Capability::Pointer
+            && let Some(pointer) = self.pointer.take()
+        {
+            pointer.release();
+        }
+    }
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+}
+
+impl PointerHandler for Panel {
+    fn pointer_frame(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_pointer::WlPointer,
+        events: &[PointerEvent],
+    ) {
+        let now = self.now();
+        let mut responses = Vec::new();
+        for event in events {
+            if &event.surface != self.layer.wl_surface() {
+                continue;
+            }
+            let at = Point::new(event.position.0, event.position.1);
+            let input = match event.kind {
+                PointerEventKind::Enter { .. } => Input::Enter(at),
+                PointerEventKind::Leave { .. } => Input::Leave,
+                PointerEventKind::Motion { .. } => Input::Move(at),
+                PointerEventKind::Press { button, .. } if button == BTN_LEFT => Input::Press(at),
+                PointerEventKind::Release { button, .. } if button == BTN_LEFT => {
+                    Input::Release(at)
+                }
+                PointerEventKind::Axis { vertical, .. } => {
+                    let steps = if vertical.discrete != 0 {
+                        f64::from(vertical.discrete)
+                    } else {
+                        vertical.absolute / 15.0
+                    };
+                    if steps == 0.0 {
+                        continue;
+                    }
+                    Input::Scroll(steps)
+                }
+                _ => continue,
+            };
+            responses.extend(self.ui.pointer(input, now));
+        }
+        self.handle(responses);
+        self.dirty = true;
+    }
+}
+
+impl ShmHandler for Panel {
+    fn shm_state(&mut self) -> &mut Shm {
+        &mut self.shm
+    }
+}
+
+impl ProvidesRegistryState for Panel {
+    fn registry(&mut self) -> &mut RegistryState {
+        &mut self.registry
+    }
+    registry_handlers![OutputState, SeatState];
+}
+
+delegate_registry!(Panel);
+delegate_dispatch2!(Panel);
