@@ -1,0 +1,210 @@
+{
+  description = "A setup for mildly paranoid people";
+
+  inputs = {
+    nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
+
+    # Замороженный nixpkgs только для redot-mcp (pkgs/redot-mcp.nix).
+    nixpkgs-redot-mcp.url = "github:nixos/nixpkgs/f9a75f41be3a74eab55d3a7679d34ad6cc0da977";
+
+    home-manager = {
+      url = "github:nix-community/home-manager";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
+    lanzaboote.url = "github:nix-community/lanzaboote/v1.2.0";
+    nix-flatpak.url = "github:gmodena/nix-flatpak";
+
+    # Рабочие столы.
+    hyprstack.url = "github:hase9awa/hyprstack-shell";
+    noctalia = {
+      url = "github:noctalia-dev/noctalia-shell/3aab45a2f34fd47666b05892b95054952e788de1";
+      inputs.nixpkgs.url = "github:nixos/nixpkgs/7525d999cd850b9a488817abc89c75dc733acf17";
+    };
+    driftwm = {
+      url = "github:malbiruk/driftwm";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
+    # Программы вне nixpkgs.
+    claude-code.url = "github:sadjow/claude-code-nix";
+    helium = {
+      url = "github:AlvaroParker/helium-nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    artcraft = {
+      url = "github:Devitek/artcraft-nixos";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    radmin-vpn = {
+      url = "github:baptisterajaut/radmin-vpn-linux";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
+    # Внешние проекты; локальную копию на одну сборку подставляет rebuild --local.
+    void-connect = {
+      url = "github:the-void-fox/VoidConnect";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    rust-rim = {
+      url = "github:the-void-fox/rust-rim";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    voidpanel = {
+      url = "github:the-void-fox/VoidPanel";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    voiddash = {
+      url = "github:the-void-fox/VoidDash";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+  };
+
+  outputs =
+    { self, nixpkgs, ... }@inputs:
+    let
+      system = "x86_64-linux";
+      pkgs = nixpkgs.legacyPackages.${system};
+      mkSystem = module: nixpkgs.lib.nixosSystem {
+        specialArgs = { inherit inputs; };
+        modules = [ module ];
+      };
+      example = mkSystem ./configuration.example.nix;
+      local = if builtins.pathExists ./configuration.nix then ./configuration.nix else ./configuration.example.nix;
+      intel = mkSystem { imports = [ ./configuration.example.nix ]; custom.hardware.cpuVendor = "intel"; };
+      amd = mkSystem { imports = [ ./configuration.example.nix ]; custom.hardware.cpuVendor = "amd"; };
+      secureBoot = mkSystem {
+        imports = [ ./configuration.example.nix ];
+        custom.secureBoot.enable = nixpkgs.lib.mkForce true;
+      };
+      apps = mkSystem {
+        imports = [ ./configuration.example.nix ];
+        custom.apps.ai.enable = true;
+        custom.apps.ai.ollama.enable = false;
+        custom.apps.ai.koboldcpp.enable = true;
+        custom.apps.ai.simplexity.enable = false;
+        custom.apps.flatpak.enable = nixpkgs.lib.mkForce true;
+        custom.apps.tools.eza.enable = false;
+      };
+      # Lua для hyprstack Nix собирает из пульта, и опечатку в нём Hyprland
+      # покажет только при входе. HDMI-A-1 нет среди мониторов — на нём
+      # проверяется предупреждение.
+      desktop = mkSystem {
+        imports = [ ./configuration.example.nix ];
+        custom.desktop.sessions = nixpkgs.lib.mkForce [ "hyprstack" ];
+        custom.desktop.monitors.DP-1.mode = "1920x1080@60";
+        custom.desktop.autostart = {
+          DP-1."1" = "foot";
+          HDMI-A-1."2" = { command = "foot"; class = "foot"; };
+        };
+        custom.news.monitor = "DP-1";
+      };
+      # Скрипты собираются так же, как в системе: writeShellApplication гоняет
+      # полный shellcheck, а не только ошибки, как shellTests ниже.
+      scriptsSystem = mkSystem {
+        imports = [ ./configuration.example.nix ];
+        custom.apps.games.enable = true;
+        custom.apps.votv.enable = true;
+      };
+      scriptNames = [ "bash-theme" "desktop-env" "diag" "luks-header-backup" "rebuild" "secureboot-backup" "space-report" "today" "votv" "vpn" ];
+      scripts =
+        let
+          inherit (scriptsSystem.config) environment home-manager custom;
+          candidates = environment.systemPackages ++ home-manager.users.${custom.user}.home.packages;
+          found = builtins.filter (p: builtins.elem (p.name or "") scriptNames) candidates;
+          foundNames = map (p: p.name) found;
+          missing = builtins.filter (n: !(builtins.elem n foundNames)) scriptNames;
+        in
+        assert nixpkgs.lib.assertMsg (missing == [ ]) "checks.scripts: не найдены ${toString missing}";
+        pkgs.linkFarmFromDrvs "nixnoid-scripts" found;
+      shellTests = pkgs.runCommand "nixnoid-shell-tests" {
+        nativeBuildInputs = [ pkgs.bash pkgs.coreutils pkgs.diffutils pkgs.findutils pkgs.gawk pkgs.git pkgs.gnugrep pkgs.gnused pkgs.gnutar pkgs.jq pkgs.python3 pkgs.shellcheck ];
+      } ''
+        cp -R ${self}/modules ${self}/tests .
+        chmod -R u+w modules tests
+        for script in modules/security/tools/luks-header-backup.sh modules/security/tools/secureboot-backup.sh modules/apps/votv/votv.sh modules/desktop/desktop-env.sh modules/shell/bash-theme.sh modules/system/rebuild/rebuild.sh modules/system/rebuild/ui.sh; do
+          bash -n "$script"
+        done
+        shellcheck -s bash --severity=error modules/security/tools/luks-header-backup.sh modules/security/tools/secureboot-backup.sh modules/apps/votv/votv.sh modules/desktop/desktop-env.sh modules/shell/bash-theme.sh modules/system/rebuild/rebuild.sh modules/system/rebuild/ui.sh
+        echo "Shell test effective UID: $EUID"
+        for test in rebuild desktop-env luks-header-backup votv today; do
+          echo "Running $test tests"
+          if ! bash "tests/$test-check.sh"; then
+            echo "Failed $test tests; rerunning with Bash tracing"
+            bash -x "tests/$test-check.sh" || true
+            exit 1
+          fi
+        done
+        touch $out
+      '';
+      pythonTests = pkgs.runCommand "nixnoid-python-tests" {
+        nativeBuildInputs = [ pkgs.python3 ];
+      } ''
+        cp -R ${self}/modules ${self}/tests .
+        chmod -R u+w modules tests
+        python3 -m unittest discover -s tests -v
+        touch $out
+      '';
+    in
+    {
+      nixosConfigurations = {
+        # Git-флейк не видит игнорируемые файлы. rebuild делает снимок с
+        # личным пультом; обычный публичный flake использует пример.
+        nixos = mkSystem local;
+        example = example;
+      };
+
+      checks.${system} = {
+        example = pkgs.runCommand "nixnoid-example-eval" { } ''
+          echo ${builtins.unsafeDiscardStringContext example.config.system.build.toplevel.drvPath} > $out
+        '';
+        shell = shellTests;
+        inherit scripts;
+        python = pythonTests;
+        desktop =
+          let
+            cfg = desktop.config;
+            lua = pkgs.writeText "hyprstack-extra.lua" cfg.home-manager.users.${cfg.custom.user}.programs.hyprstack.extraConfig;
+          in
+          assert builtins.any (nixpkgs.lib.hasPrefix "custom.desktop.autostart: монитора HDMI-A-1 нет") cfg.warnings;
+          assert !(builtins.any (nixpkgs.lib.hasPrefix "custom.news.monitor") cfg.warnings);
+          pkgs.runCommand "nixnoid-desktop-lua" { nativeBuildInputs = [ pkgs.lua5_4 ]; } ''
+            luac -p ${lua}
+            grep -q 'hl.on("hyprland.start"' ${lua}
+            touch $out
+          '';
+        hardware = assert builtins.elem "kvm-intel" intel.config.boot.kernelModules;
+          assert !(builtins.elem "kvm-amd" intel.config.boot.kernelModules);
+          assert builtins.elem "intel_iommu=on" intel.config.boot.kernelParams;
+          assert !(builtins.elem "amd_iommu=on" intel.config.boot.kernelParams);
+          assert builtins.elem "kvm-amd" amd.config.boot.kernelModules;
+          assert !(builtins.elem "kvm-intel" amd.config.boot.kernelModules);
+          assert builtins.elem "amd_iommu=on" amd.config.boot.kernelParams;
+          assert !(builtins.elem "intel_iommu=on" amd.config.boot.kernelParams);
+          assert !(example.config.specialisation ? nvidia);
+          pkgs.runCommand "nixnoid-hardware-eval" { } "touch $out";
+        secureboot = assert secureBoot.config.boot.lanzaboote.enable;
+          assert !secureBoot.config.boot.loader.systemd-boot.enable;
+          assert secureBoot.config.boot.lanzaboote.pkiBundle == "/etc/secureboot";
+          pkgs.runCommand "nixnoid-secureboot-eval" { } "touch $out";
+        apps = assert !example.config.services.flatpak.enable;
+          assert !example.config.programs.appimage.enable;
+          assert !example.config.services.ollama.enable;
+          assert !apps.config.services.ollama.enable;
+          assert apps.config.services.flatpak.enable;
+          assert apps.config.custom.apps.ai.koboldcpp.enable;
+          assert !(builtins.elem "br.com.wiselabs.simplexity" apps.config.services.flatpak.packages);
+          assert !(nixpkgs.lib.hasInfix "eza" (apps.config.environment.shellAliases.ls or ""));
+          pkgs.runCommand "nixnoid-apps-eval" { } "touch $out";
+        vm = import ./tests/vm.nix { inherit inputs pkgs; };
+      };
+
+      formatter.${system} = pkgs.nixfmt-tree;
+
+      devShells.${system}.rust = pkgs.mkShell rec {
+        packages = [ pkgs.pkg-config ];
+        buildInputs = with pkgs; [ wayland libxkbcommon freetype fontconfig vulkan-loader libGL ];
+        LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath buildInputs;
+      };
+    };
+}

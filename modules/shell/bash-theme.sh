@@ -1,0 +1,60 @@
+# bash-theme — тема оболочки. PANEL, AVAILABLE и CURRENT приходят из ./default.nix.
+
+usage() {
+  cat <<EOF
+
+${c_info}  bash-theme — тема оболочки${c_off}
+
+    bash-theme list        все темы
+    bash-theme current     включённая в пульте
+    bash-theme set ТЕМА    сменить
+
+EOF
+}
+
+load_current() {
+  [[ -f $PANEL ]] || return 1
+  local value
+  value=$(sed -nE 's/^[[:space:]]*custom\.shell\.theme[[:space:]]*=[[:space:]]*"([^"]*)";.*/\1/p' "$PANEL")
+  [[ -n $value && $value != *$'\n'* ]] || return 1
+  CURRENT=$value
+}
+
+list() {
+  echo
+  info "🎨 Темы:"
+  local theme
+  for theme in "${AVAILABLE[@]}"; do
+    if [[ $theme == "$CURRENT" ]]; then ok "  ● $theme  (включена)"; else dim "  ○ $theme"; fi
+  done
+  echo
+}
+
+set_theme() {
+  local theme=$1 backup line tmp status=0
+  if ! contains "$theme" "${AVAILABLE[@]}"; then list; fail "Темы «$theme» нет."; fi
+  load_current || fail "В $PANEL нет строки custom.shell.theme = \"…\";"
+  if [[ $theme == "$CURRENT" ]]; then warn "ℹ Тема «$theme» уже включена."; return; fi
+  line='^([[:space:]]*custom\.shell\.theme[[:space:]]*=[[:space:]]*)"[^"]*";'
+  backup=$(mktemp)
+  tmp=$(mktemp)
+  cp "$PANEL" "$backup" || { rm -f "$backup" "$tmp"; fail "Не удалось прочитать $PANEL"; }
+  sed -E "s/$line/\1\"$theme\";/" "$PANEL" >"$tmp" || { rm -f "$backup" "$tmp"; fail "Не удалось записать $PANEL"; }
+  write_panel "$tmp" || { rm -f "$backup" "$tmp"; fail "Не удалось записать $PANEL"; }
+  rm -f "$tmp"
+  ok "✓ Тема: $CURRENT → $theme"
+  offer_rebuild "$backup" "тема: $theme" || status=$?
+  if ((status == 0)); then ok "Новая тема — в новом окне терминала."; fi
+  if ((status != 2)); then rm -f "$backup"; fi
+}
+
+if [[ -f $PANEL ]]; then load_current || true; fi
+case ${1:-help} in
+  list | ls | l) list ;;
+  current | c) info "🎨 Тема: $CURRENT" ;;
+  set | s)
+    (($# == 2)) || fail "Укажи ровно одну тему: ${AVAILABLE[*]}"
+    set_theme "$2" ;;
+  help | -h | --help) usage ;;
+  *) usage; exit 1 ;;
+esac

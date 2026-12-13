@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# Запуск: bash tests/rebuild-check.sh (Nix не нужен, команды подменены).
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d)
+cleanup() {
+  local status=$?
+  if ((status != 0)) && [[ -f $tmp/out ]]; then
+    echo 'Last rebuild output:' >&2
+    cat "$tmp/out" >&2
+  fi
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+mkdir -p "$tmp/flake/modules/security/usbguard" "$tmp/flake/private" "$tmp/bin"
+cat > "$tmp/flake/flake.nix" <<'EOF'
+{ outputs = _: {}; }
+EOF
+cat > "$tmp/flake/flake.lock" <<'JSON'
+{"nodes":{"root":{"inputs":{"example":"example"}},"example":{"locked":{"rev":"old"}}},"root":"root","version":7}
+JSON
+cp "$tmp/flake/flake.lock" "$tmp/original.lock"
+printf 'tracked\n' > "$tmp/flake/tracked.txt"
+printf 'foreign\n' > "$tmp/flake/foreign.txt"
+printf 'public\n' > "$tmp/flake/public.txt"
+cat > "$tmp/flake/.gitignore" <<'EOF'
+/configuration.nix
+/hardware-configuration.nix
+/modules/security/usbguard/allowed.rules
+/private/
+EOF
+printf 'private config\n' > "$tmp/flake/configuration.nix"
+printf 'private hardware\n' > "$tmp/flake/hardware-configuration.nix"
+printf 'private usb\n' > "$tmp/flake/modules/security/usbguard/allowed.rules"
+printf 'private secret\n' > "$tmp/flake/private/secret"
+git -C "$tmp/flake" init -q
+git -C "$tmp/flake" config user.email test@example.invalid
+git -C "$tmp/flake" config user.name Test
+git -C "$tmp/flake" add .gitignore flake.nix flake.lock tracked.txt foreign.txt public.txt
+git -C "$tmp/flake" commit -qm initial
+cat > "$tmp/bin/nix" <<'EOF_NIX'
+#!/usr/bin/env bash
+set -eu
+printf 'nix %s\n' "$*" >> "$CALLS"
+if [[ ${SCENARIO:-} == error ]]; then exit 42; fi
+if [[ $* == *--output-lock-file* ]]; then
+  [[ $1 == flake && $2 == update && $3 == --flake && $4 == . && $5 == --output-lock-file ]]
+  case ${SCENARIO:-same} in
+    same) jq . flake.lock > "$6" ;;
+    changed) jq '.nodes.example.locked.rev = "new"' flake.lock > "$6" ;;
+    invalid) echo invalid > "$6" ;;
+    empty) : ;;
+  esac
+fi
+EOF_NIX
+cat > "$tmp/bin/nixos-rebuild" <<'EOF_REBUILD'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'nixos-rebuild %s\n' "$*" >> "$CALLS"
+for arg in "$@"; do
+  case $arg in path:*) snapshot=${arg#path:}; snapshot=${snapshot%%#*};; esac
+done
+[[ -f $snapshot/flake.nix && -f $snapshot/configuration.nix && -f $snapshot/hardware-configuration.nix && -f $snapshot/modules/security/usbguard/allowed.rules ]]
+[[ ! -e $snapshot/.git && ! -e $snapshot/private/secret ]]
+[[ -f $snapshot/public.txt ]]
+printf '%s\n' "$snapshot" > "$SNAPSHOT_REPORT"
+[[ ${REBUILD_FAIL:-0} != 1 ]]
+EOF_REBUILD
+cat > "$tmp/bin/sudo" <<'EOF_SUDO'
+#!/usr/bin/env bash
+printf 'sudo %s\n' "$*" >> "$CALLS"
+EOF_SUDO
+# В Nix sandbox нет /usr/bin/env; подставляем путь к текущему Bash.
+sed -i "1c#!$BASH" "$tmp/bin/"*
+chmod +x "$tmp/bin/"*
+export PATH="$tmp/bin:$PATH" FLAKE="$tmp/flake" HOST=test CALLS="$tmp/calls" SNAPSHOT_REPORT="$tmp/snapshot"
+run() {
+  : > "$CALLS"
+  bash -euo pipefail -c 'declare -A LOCAL_INPUTS=(); COMMIT_PATHS=(); ui=$1; script=$2; shift 2; source "$ui"; source "$script"' \
+    _ "$root/modules/system/rebuild/ui.sh" "$root/modules/system/rebuild/rebuild.sh" "$@" > "$tmp/out" 2>&1
+}
+assert_unchanged() {
+  cmp "$tmp/original.lock" "$tmp/flake/flake.lock"
+  [[ $(wc -l < "$CALLS") == 1 ]]
+  grep -q '^nix flake update --flake . --output-lock-file ' "$CALLS"
+  local output_lock
+  output_lock=$(awk '{print $NF}' "$CALLS")
+  [[ ! -e $output_lock ]]
+}
+export SCENARIO=same
+run --update --check
+assert_unchanged
+grep -q 'Обновлений входов нет' "$tmp/out"
+SCENARIO=changed run --check
+assert_unchanged
+grep -q 'Доступны изменения входов' "$tmp/out"
+grep -q '• example' "$tmp/out"
+grep -q '"rev": "new"' "$tmp/out"
+for scenario in error invalid empty; do
+  if SCENARIO=$scenario run -u -c; then echo "Ожидалась ошибка: $scenario" >&2; exit 1; fi
+  assert_unchanged
+done
+for args in 'build --check' '--check -H' '--check -m text' '--check -l example' '--check --commit-path tracked.txt'; do
+  # shellcheck disable=SC2086
+  if run $args; then echo "Ожидалась ошибка аргументов: $args" >&2; exit 1; fi
+  [[ ! -s $CALLS ]]
+done
+# build не меняет индекс и видит явно разрешённые приватные файлы в снимке.
+printf 'foreign change\n' > "$tmp/flake/foreign.txt"
+git -C "$tmp/flake" add foreign.txt
+before=$(git -C "$tmp/flake" diff --cached --binary)
+run build --update
+cmp "$tmp/original.lock" "$tmp/flake/flake.lock"
+[[ $(git -C "$tmp/flake" diff --cached --binary) == "$before" ]]
+! grep -q 'git add' "$CALLS"
+grep -q '^nixos-rebuild build ' "$CALLS"
+[[ ! -e $(cat "$SNAPSHOT_REPORT") ]]
+# По умолчанию switch не коммитит, даже если в индексе чужой файл.
+run switch
+[[ $(git -C "$tmp/flake" diff --cached --binary) == "$before" ]]
+# Явный коммит без путей запрещён.
+if run switch --commit >/dev/null 2>&1; then echo 'коммит без путей принят' >&2; exit 1; fi
+# Личный файл нельзя коммитить даже явно.
+if run switch --commit --commit-path configuration.nix >/dev/null 2>&1; then echo 'личный файл принят в коммит' >&2; exit 1; fi
+# Неподготовленные изменения и новые файлы без git add запрещены.
+printf 'new\n' > "$tmp/flake/new.txt"
+if run switch --commit --commit-path new.txt >/dev/null 2>&1; then echo 'неподготовленный новый файл принят' >&2; exit 1; fi
+printf 'tracked change\n' > "$tmp/flake/tracked.txt"
+if run switch --commit --commit-path tracked.txt >/dev/null 2>&1; then echo 'неподготовленный путь принят' >&2; exit 1; fi
+# После явного add коммитит только указанный файл; чужой staged остаётся.
+git -C "$tmp/flake" add tracked.txt
+TZ=CET-1 run switch --commit --commit-path tracked.txt # UTC+1 без базы поясов
+[[ $(git -C "$tmp/flake" show --pretty=format: --name-only HEAD) == tracked.txt ]]
+# Конфиг публичный: коммит в UTC и без даты в заголовке.
+[[ $(git -C "$tmp/flake" log -1 --format='%ad %cd' --date=format:%z) == '+0000 +0000' ]]
+if git -C "$tmp/flake" log -1 --format=%s | grep -Eq '[0-9]{4}-[0-9]{2}-[0-9]{2}'; then echo 'дата в заголовке коммита' >&2; exit 1; fi
+[[ $(git -C "$tmp/flake" diff --cached --name-only) == foreign.txt ]]
+# --no-commit подавляет даже -m (так делают desktop-env/bash-theme).
+run switch -m note --no-commit
+[[ $(git -C "$tmp/flake" diff --cached --name-only) == foreign.txt ]]
+# build/test не коммитят даже по явному запросу.
+if run build --commit --commit-path tracked.txt >/dev/null 2>&1; then echo 'build разрешил коммит' >&2; exit 1; fi
+# Ошибка сборки не меняет индекс.
+if REBUILD_FAIL=1 run switch >/dev/null 2>&1; then echo 'ошибка сборки не остановила rebuild' >&2; exit 1; fi
+[[ $(git -C "$tmp/flake" diff --cached --name-only) == foreign.txt ]]
+echo 'rebuild: все тесты пройдены'

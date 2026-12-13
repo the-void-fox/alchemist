@@ -1,0 +1,4 @@
+# Публичный пример: личные правила не хранятся в Git.
+# Статические правила можно задать в configuration.nix:
+# custom.security.usbguard.rules = [ "allow id 1234:5678 serial \"...\"" ];
+# Кнопка «Разрешить навсегда» пишет в игнорируемый allowed.rules.

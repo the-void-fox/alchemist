@@ -1,0 +1,24 @@
+# Ссылки `nix build` и локальные артефакты.
+result
+result-*
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Личная конфигурация и данные устройств. Файлы уже могут существовать в
+# рабочей копии; чтобы убрать их из будущих коммитов, они снимаются с учёта.
+/configuration.nix
+/hardware-configuration.nix
+/modules/security/usbguard/allowed.rules
+/private/
+*.local.nix
+
+# Локальные настройки Claude Code и секреты.
+.claude/settings.local.json
+.env
+.env.*
+*.key
+*.pem
+*.age
+*.gpg
+secrets/

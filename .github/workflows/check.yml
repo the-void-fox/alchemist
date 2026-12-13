@@ -1,0 +1,42 @@
+name: checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  nix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Run shell checks separately
+        shell: bash
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/nix-shell-check.log"
+          if ! nix build --no-link --print-build-logs .#checks.x86_64-linux.shell 2>&1 | tee "$log"; then
+            message=$(grep -v "^copying path " "$log" | tail -n 15 | cut -c 1-180 | sed -e 's/%/%25/g' -e 's/\r/%0D/g' -e ':a;N;$!ba;s/\n/%0A/g')
+            echo "::error::Shell checks failed:%0A$message"
+            exit 1
+          fi
+      - name: Evaluate and run flake checks
+        shell: bash
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/nix-flake-check.log"
+          if ! nix flake check --show-trace --print-build-logs 2>&1 | tee "$log"; then
+            message=$(grep -v "^copying path " "$log" | tail -n 15 | cut -c 1-180 | sed -e 's/%/%25/g' -e 's/\r/%0D/g' -e ':a;N;$!ba;s/\n/%0A/g')
+            echo "::error::Nix flake check failed:%0A$message"
+            exit 1
+          fi
+      - name: Evaluate public NixOS configuration explicitly
+        run: nix eval .#nixosConfigurations.example.config.system.build.toplevel.drvPath
