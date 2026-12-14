@@ -22,8 +22,8 @@ use std::{
 };
 
 use alchemist_api::{
-    Button, Color, Core, Element, Extension, Input, Plugin, Point, Rect, Settings, Size, View,
-    WindowId, WorkspaceId, map_rect,
+    Button, Color, Core, Element, Extension, Input, Plugin, Point, Rect, Settings, Size, Tween,
+    View, WindowId, WorkspaceId, map_rect,
 };
 use serde::Deserialize;
 
@@ -96,56 +96,6 @@ fn new(settings: &Settings) -> Result<Box<dyn Extension>, String> {
         config: parse(settings)?,
         open: None,
     }))
-}
-
-/// Плавный переход от одного числа к другому.
-#[derive(Clone, Copy, Debug)]
-struct Tween {
-    from: f64,
-    to: f64,
-    start: Instant,
-    duration: Duration,
-}
-
-impl Tween {
-    fn still(value: f64, now: Instant) -> Self {
-        Self {
-            from: value,
-            to: value,
-            start: now,
-            duration: Duration::ZERO,
-        }
-    }
-
-    fn progress(&self, now: Instant) -> f64 {
-        if self.duration.is_zero() {
-            return 1.0;
-        }
-        (now.saturating_duration_since(self.start).as_secs_f64() / self.duration.as_secs_f64())
-            .clamp(0.0, 1.0)
-    }
-
-    fn value(&self, now: Instant) -> f64 {
-        // Быстро в начале, мягко в конце.
-        let p = 1.0 - (1.0 - self.progress(now)).powi(3);
-        self.from + (self.to - self.from) * p
-    }
-
-    fn done(&self, now: Instant) -> bool {
-        self.progress(now) >= 1.0
-    }
-
-    /// Ехать к `to` от того, где сейчас.
-    fn retarget(&mut self, to: f64, now: Instant, duration: Duration) {
-        if to != self.to {
-            *self = Self {
-                from: self.value(now),
-                to,
-                start: now,
-                duration,
-            };
-        }
-    }
 }
 
 /// Что посередине на мониторе и куда едет прокрутка.
@@ -652,18 +602,6 @@ mod tests {
             Some(Rect::new(50, 50, 50, 50))
         );
         assert_eq!(intersect(a, Rect::new(100, 0, 10, 10)), None);
-    }
-
-    #[test]
-    fn tween_ends_where_it_was_sent() {
-        let now = Instant::now();
-        let mut t = Tween::still(0.0, now);
-        t.retarget(1.0, now, Duration::from_millis(100));
-        assert_eq!(t.value(now), 0.0);
-        assert!(!t.done(now));
-        let later = now + Duration::from_millis(100);
-        assert_eq!(t.value(later), 1.0);
-        assert!(t.done(later));
     }
 
     #[test]

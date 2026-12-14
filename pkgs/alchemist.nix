@@ -20,6 +20,7 @@
     "memory"
     "idle"
     "overview"
+    "switcher"
   ],
   # Необязательное в ядре. X11-программы — через xwayland-satellite. Ввод из
   # скриптов (alchemist msg pointer/key/type) — для автоматических проверок,

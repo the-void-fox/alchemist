@@ -16,6 +16,7 @@ mod geometry;
 mod layout;
 mod place;
 mod settings;
+mod tween;
 mod view;
 
 pub use color::Color;
@@ -26,6 +27,7 @@ pub use layout::{
 };
 pub use place::{Anchor, Fields, MIN_SIZE, Place};
 pub use settings::Settings;
+pub use tween::Tween;
 pub use view::{Button, Element, Input, Modifiers, View, map_rect};
 
 /// Создаёт макет для одного рабочего стола из настроек плагина.

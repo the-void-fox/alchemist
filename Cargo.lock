@@ -94,6 +94,7 @@ dependencies = [
  "alchemist-pin",
  "alchemist-scrolling",
  "alchemist-special",
+ "alchemist-switcher",
  "alchemist-tiling",
  "anyhow",
  "libc",
@@ -176,6 +177,15 @@ dependencies = [
 
 [[package]]
 name = "alchemist-special"
+version = "0.1.0"
+dependencies = [
+ "alchemist-api",
+ "serde",
+ "toml",
+]
+
+[[package]]
+name = "alchemist-switcher"
 version = "0.1.0"
 dependencies = [
  "alchemist-api",

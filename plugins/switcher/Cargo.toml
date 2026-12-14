@@ -1,0 +1,14 @@
+[package]
+name = "alchemist-switcher"
+description = "Плагин Alchemist: переключатель окон Alt+Tab"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+alchemist-api.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+toml.workspace = true

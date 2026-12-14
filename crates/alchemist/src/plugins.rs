@@ -32,6 +32,8 @@ pub fn built() -> Vec<&'static Plugin> {
     list.push(&alchemist_idle::PLUGIN);
     #[cfg(feature = "overview")]
     list.push(&alchemist_overview::PLUGIN);
+    #[cfg(feature = "switcher")]
+    list.push(&alchemist_switcher::PLUGIN);
     list
 }
 

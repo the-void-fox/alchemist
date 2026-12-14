@@ -64,6 +64,13 @@ impl Modifiers {
             && (self.shift || !other.shift)
             && (self.logo || !other.logo)
     }
+    /// Хоть один из `other` зажат и здесь.
+    pub fn intersects(self, other: Modifiers) -> bool {
+        (self.ctrl && other.ctrl)
+            || (self.alt && other.alt)
+            || (self.shift && other.shift)
+            || (self.logo && other.logo)
+    }
 }
 
 /// Кнопка мыши.

@@ -14,6 +14,7 @@ alchemist-floating = { path = "plugins/floating" }
 alchemist-idle = { path = "plugins/idle" }
 alchemist-memory = { path = "plugins/memory" }
 alchemist-overview = { path = "plugins/overview" }
+alchemist-switcher = { path = "plugins/switcher" }
 alchemist-pin = { path = "plugins/pin" }
 alchemist-scrolling = { path = "plugins/scrolling" }
 alchemist-special = { path = "plugins/special" }

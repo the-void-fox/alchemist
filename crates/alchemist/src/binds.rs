@@ -244,9 +244,16 @@ fn parse_table(
     for (keys, value) in binds {
         let (mods, trigger) =
             parse_keys(keys, modkey).with_context(|| format!("{section} «{keys}»"))?;
-        if let Some(other) = seen.insert((mods, trigger), keys) {
+        if let Some(&other) = seen.get(&(mods, trigger)) {
+            // Совпали только потому, что Mod сейчас — тот же Alt (вложенный
+            // режим): первое остаётся, второе пропускается.
+            if uses_mod(other) != uses_mod(keys) {
+                warn!("{section} «{keys}» пропущено: с этим Mod — то же, что «{other}»");
+                continue;
+            }
             bail!("{section}: «{other}» и «{keys}» — одно и то же сочетание");
         }
+        seen.insert((mods, trigger), keys);
         let bind = parse_bind(mods, trigger, value, registry)
             .with_context(|| format!("{section} «{keys}»"))?;
         if let Some(why) = bind
@@ -368,6 +375,12 @@ fn available(action: &Action, registry: &Registry) -> Result<(), String> {
         ),
         _ => Ok(()),
     }
+}
+
+/// Есть ли в сочетании «Mod».
+fn uses_mod(keys: &str) -> bool {
+    keys.split('+')
+        .any(|part| part.trim().eq_ignore_ascii_case("mod"))
 }
 
 /// Модификатор по имени из конфига.
@@ -661,11 +674,21 @@ mod tests {
     fn duplicate_combos_are_rejected() {
         let binds = table(
             r#"
-            "Mod+Q" = "close"
-            "Alt+q" = "quit"
+            "Alt+Q" = "close"
+            "alt+q" = "quit"
             "#,
         );
         assert!(parse(&binds, &BTreeMap::new(), ALT, &registry()).is_err());
+        // Совпали только из-за того, что Mod — Alt: второе пропущено.
+        let binds = table(
+            r#"
+            "Alt+Q" = "close"
+            "Mod+Q" = "quit"
+            "#,
+        );
+        let parsed = parse(&binds, &BTreeMap::new(), ALT, &registry()).unwrap();
+        assert_eq!(parsed.main.len(), 1);
+        assert_eq!(parsed.main[0].actions, [Action::Close]);
     }
 
     #[test]
@@ -741,10 +764,15 @@ mod tests {
     #[test]
     fn default_binds_all_work_with_all_plugins() {
         let config = crate::config::merge(None).unwrap();
-        let binds = parse(&config.binds, &config.modes, ALT, &registry()).unwrap();
+        let modkey = modifier(config.input.modifier, false);
+        let binds = parse(&config.binds, &config.modes, modkey, &registry()).unwrap();
         assert_eq!(
             binds.len(),
             config.binds.len() + config.modes.values().map(|m| m.len()).sum::<usize>()
         );
+        // Во вложенном режиме Mod — Alt: Mod+Tab совпало с Alt+Tab и
+        // пропущено, остальное работает.
+        let nested = parse(&config.binds, &config.modes, ALT, &registry()).unwrap();
+        assert_eq!(nested.len(), binds.len() - 1);
     }
 }
