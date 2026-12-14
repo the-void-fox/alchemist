@@ -61,8 +61,6 @@ pub struct Config {
     pub permissions: PermissionsConfig,
     #[serde(default)]
     pub workspaces: WorkspacesConfig,
-    #[serde(default)]
-    pub special: SpecialConfig,
     pub binds: BTreeMap<String, String>,
     /// Остальные таблицы — настройки плагинов, по имени плагина.
     #[serde(flatten)]
@@ -92,37 +90,6 @@ pub struct WorkspacesConfig {
     /// Окно, перенесённое на другой стол, уводит за собой: стол
     /// открывается, фокус — окну.
     pub follow: bool,
-}
-
-/// Спецстолы: столы с именем поверх обычного стола монитора.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-pub struct SpecialConfig {
-    /// Макет нового спецстола; нет — как `[layout] default`. По умолчанию
-    /// tiling: одно окно занимает весь спецстол.
-    pub layout: Option<String>,
-    /// Отступ от краёв свободной части монитора: вокруг спецстола виден
-    /// затемнённый обычный стол.
-    pub margin: i32,
-    /// Насколько затемнить обычный стол под спецстолом: 0 — никак, 1 —
-    /// чёрный.
-    pub dim: f32,
-    /// Сменили обычный стол — спецстол прячется.
-    pub hide_on_switch: bool,
-    /// Последнее окно спецстола закрылось или ушло — спецстол прячется.
-    pub hide_when_empty: bool,
-}
-
-impl Default for SpecialConfig {
-    fn default() -> Self {
-        Self {
-            layout: Some("tiling".into()),
-            margin: 48,
-            dim: 0.4,
-            hide_on_switch: true,
-            hide_when_empty: true,
-        }
-    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -430,15 +397,6 @@ fn parse(table: toml::Table) -> Result<Config> {
         {
             bail!("[input.{name}] accel-speed = {speed}: нужно от -1 до 1");
         }
-    }
-    if !(0.0..=1.0).contains(&config.special.dim) {
-        bail!("[special] dim = {}: нужно от 0 до 1", config.special.dim);
-    }
-    if config.special.margin < 0 {
-        bail!(
-            "[special] margin = {}: нужно 0 или больше",
-            config.special.margin
-        );
     }
     for (name, output) in &config.outputs {
         if !(0.5..=4.0).contains(&output.scale) {

@@ -147,9 +147,9 @@ pub struct MonitorState {
     pub focused: bool,
     /// Стол на экране, с 1.
     pub workspace: usize,
-    /// Спецстол поверх него.
+    /// Стол поверх него (спецстол): имя.
     #[serde(default)]
-    pub special: Option<String>,
+    pub overlay: Option<String>,
     pub x: i32,
     pub y: i32,
     pub width: i32,
@@ -177,12 +177,12 @@ pub struct WindowState {
     pub monitor: Option<String>,
     pub workspace: Option<usize>,
     pub floating: bool,
-    /// На всех столах своего монитора.
+    /// Метки от дополнений: `pin` — на всех столах своего монитора.
     #[serde(default)]
-    pub pinned: bool,
-    /// Спецстол, на котором окно (тогда `workspace` нет).
+    pub marks: Vec<String>,
+    /// Имя стола, если он с именем (спецстол); номера `workspace` тогда нет.
     #[serde(default)]
-    pub special: Option<String>,
+    pub workspace_name: Option<String>,
     pub fullscreen: bool,
     pub maximized: bool,
     /// Где окно и какого размера на самом деле: x, y, ширина, высота в
@@ -577,10 +577,7 @@ impl Alchemist {
                 name: m.name.clone(),
                 focused: focused == Some(i),
                 workspace: m.current + 1,
-                special: m
-                    .special
-                    .and_then(|s| self.special_name(s))
-                    .map(str::to_owned),
+                overlay: m.over().map(|ws| self.workspace_label(ws)),
                 x: m.area.x,
                 y: m.area.y,
                 width: m.area.w,
@@ -647,8 +644,12 @@ impl Alchemist {
                     monitor,
                     workspace,
                     floating,
-                    pinned: self.pinned.contains(&WindowId(id)),
-                    special: ws.and_then(|ws| self.special_name(ws)).map(str::to_owned),
+                    marks: self
+                        .marks
+                        .get(&WindowId(id))
+                        .map(|m| m.iter().cloned().collect())
+                        .unwrap_or_default(),
+                    workspace_name: ws.and_then(|ws| self.workspaces[ws].name.clone()),
                     fullscreen: cover == Some(Cover::Fullscreen),
                     maximized: cover == Some(Cover::Maximized),
                     geometry: None,
@@ -816,13 +817,13 @@ fn ask(args: &[String]) -> Result<()> {
         Request::Monitors => {
             for m in serde_json::from_value::<Vec<MonitorState>>(value)? {
                 let mark = if m.focused { "  в фокусе" } else { "" };
-                let special = m
-                    .special
-                    .map(|s| format!(" + спецстол {s}"))
+                let overlay = m
+                    .overlay
+                    .map(|s| format!(" + поверх {s}"))
                     .unwrap_or_default();
                 writeln!(
                     stdout,
-                    "{}  {}×{} в {},{}  стол {}{special}{mark}",
+                    "{}  {}×{} в {},{}  стол {}{overlay}{mark}",
                     m.name, m.width, m.height, m.x, m.y, m.workspace
                 )?;
             }
@@ -833,18 +834,16 @@ fn ask(args: &[String]) -> Result<()> {
 }
 
 fn window_line(w: &WindowState) -> String {
-    let place = match (&w.monitor, w.workspace, &w.special) {
+    let place = match (&w.monitor, w.workspace, &w.workspace_name) {
         (Some(monitor), Some(ws), _) => format!("{monitor}:{ws}"),
-        (Some(monitor), None, Some(special)) => format!("{monitor}:{special}"),
-        (None, _, Some(special)) => format!("спрятан:{special}"),
+        (Some(monitor), None, Some(name)) => format!("{monitor}:{name}"),
+        (None, _, Some(name)) => format!("спрятан:{name}"),
         _ => "—".into(),
     };
     let kind = if w.fullscreen {
         "  во весь экран"
     } else if w.maximized {
         "  развёрнуто"
-    } else if w.pinned {
-        "  на всех столах"
     } else if w.floating {
         "  плавает"
     } else {
@@ -854,8 +853,13 @@ fn window_line(w: &WindowState) -> String {
         .geometry
         .map(|[x, y, width, height]| format!("  {width}×{height} в {x},{y}"))
         .unwrap_or_default();
+    let marks = if w.marks.is_empty() {
+        String::new()
+    } else {
+        format!("  [{}]", w.marks.join(", "))
+    };
     format!(
-        "{:>4}  {place}  {} — {}{kind}{geometry}",
+        "{:>4}  {place}  {} — {}{kind}{marks}{geometry}",
         w.id,
         w.app_id.as_deref().unwrap_or("?"),
         w.title.as_deref().unwrap_or("")

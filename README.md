@@ -28,7 +28,7 @@ crates/
   mercurius/              виджеты для Wayland: панели, OSD, настройки (прототип)
   transmutatio/           анимации и кривые, общие у Alchemist и Mercurius
   sal/                    Соль: выбор из интерфейса и память программ на Nix
-plugins/                  макеты-плагины: scrolling, tiling, floating
+plugins/                  плагины: макеты scrolling, tiling, floating; дополнения special, pin
 assets/                   логотип и значки крейтов
 modules/
   system/                 загрузка, nix, сеть, VPN, пользователь, rebuild, today

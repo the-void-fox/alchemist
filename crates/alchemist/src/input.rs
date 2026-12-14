@@ -295,17 +295,27 @@ impl Alchemist {
             // Латинское значение клавиши: сочетания работают и в русской раскладке.
             let sym = keysym.raw_latin_sym_or_raw_current_sym();
             let mods = Mods::from(mods);
-            match data
+            if let Some(bind) = data
                 .binds
                 .iter()
                 .find(|b| Some(b.key) == sym && b.mods == mods)
             {
-                Some(bind) => {
-                    data.suppressed.insert(keycode);
-                    FilterResult::Intercept(Some(bind.action.clone()))
-                }
-                None => FilterResult::Forward,
+                data.suppressed.insert(keycode);
+                return FilterResult::Intercept(Some(bind.action.clone()));
             }
+            // Не сочетание: может, клавиша нужна дополнению (Esc прячет
+            // спецстол). Пока клавиатуру держит лаунчер — ему.
+            if data.exclusive_layer.is_none()
+                && let Some(sym) = sym
+            {
+                let name = xkb::keysym_get_name(sym);
+                let modifiers = mods != Mods::default();
+                if let Some(action) = data.ext_key(&name, modifiers) {
+                    data.suppressed.insert(keycode);
+                    return FilterResult::Intercept(Some(action));
+                }
+            }
+            FilterResult::Forward
         });
         if let Some(Some(action)) = action {
             self.run(action);
@@ -344,16 +354,17 @@ impl Alchemist {
             return;
         }
         let Some(window) = self.window_under(location) else {
-            // Щелчок мимо спецстола, по затемнённому столу, прячет спецстол.
-            if let Some(index) = self.monitors.at(location.x, location.y)
-                && let Some(special) = self.monitors.get(index).and_then(|m| m.special)
-                && self.workspace_area(special).is_some_and(|r| {
-                    let (x, y) = (location.x as i32, location.y as i32);
-                    x < r.x || y < r.y || x >= r.x + r.w || y >= r.y + r.h
-                })
+            // Мимо окон: щелчок сначала дополнениям (спецстол прячется).
+            if let Some(monitor) = self
+                .monitors
+                .at(location.x, location.y)
+                .and_then(|i| self.monitors.get(i))
+                .map(|m| m.name.clone())
             {
-                self.hide_special(index);
-                return;
+                let at = alchemist_api::Point::new(location.x as i32, location.y as i32);
+                if self.ext_click(&monitor, at) {
+                    return;
+                }
             }
             if let Some((_, _, layer)) =
                 self.layer_surface_under(location, self.layers_below_at(location))

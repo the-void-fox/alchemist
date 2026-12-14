@@ -1,7 +1,7 @@
 //! Состояние композитора и всё, что он делает с окнами.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     ffi::OsString,
     process::{Command as Process, Stdio},
     sync::{Arc, RwLock},
@@ -65,7 +65,7 @@ use crate::{
     backend::Backend,
     binds,
     binds::{Action, Bind, Mods, Target},
-    config::{self, Decorations, InputConfig, PointerConfig, SpecialConfig, WorkspacesConfig},
+    config::{self, Decorations, InputConfig, PointerConfig, WorkspacesConfig},
     handlers::session_lock::{Lock, LockSurfaces},
     idle::{Idle, IdleConfig},
     ipc::{self, Ipc},
@@ -73,7 +73,7 @@ use crate::{
     monitors::{Monitor, Monitors},
     permissions::{self, Identity, PermissionsConfig},
     place::{Edges, Place},
-    plugins::{Layouts, Registry},
+    plugins::{self, Layouts, Registry},
     rules::Rules,
     screencopy::Screencopy,
     session,
@@ -83,13 +83,12 @@ use crate::{
 
 /// Таблицы конфига, которые применяются на ходу (`[input]` — кроме мыши и
 /// тачпада).
-const LIVE: [&str; 7] = [
+const LIVE: [&str; 6] = [
     "animations",
     "binds",
     "input",
     "permissions",
     "rules",
-    "special",
     "workspaces",
 ];
 
@@ -118,7 +117,8 @@ pub struct Setup {
     pub rules: Rules,
     pub permissions: PermissionsConfig,
     pub workspaces: WorkspacesConfig,
-    pub special: SpecialConfig,
+    /// Дополнения включённых плагинов.
+    pub extensions: Vec<plugins::Loaded>,
     /// Откуда конфиг и таблица, из которой он разобран.
     pub source: config::Source,
     pub table: toml::Table,
@@ -228,17 +228,16 @@ pub struct Alchemist {
     /// Фокус окну под курсором.
     focus_follows_mouse: bool,
     workspace_config: WorkspacesConfig,
-    special_config: SpecialConfig,
-    /// Спецстолы по имени: индекс в `workspaces`. Создаются, когда их
-    /// впервые позвали.
-    pub specials: BTreeMap<String, usize>,
-    /// Затемнение обычного стола под спецстолом, по имени монитора.
+    /// Дополнения: спецстолы, закреплённые окна (extensions.rs).
+    pub extensions: Vec<plugins::Loaded>,
+    /// Метки окон от дополнений, для `alchemist msg`.
+    pub marks: HashMap<WindowId, BTreeSet<String>>,
+    /// Пока сменяется стол: окна, которые перенесли дополнения.
+    pub still: Option<HashSet<WindowId>>,
+    /// Затемнение открытого стола под столом поверх, по имени монитора.
     pub dims: HashMap<String, SolidColorBuffer>,
-    /// `[layout] default`: макет спецстола, если в `[special]` своего нет.
-    default_layout: String,
-    /// Окна на всех столах своего монитора: стол сменился — окно переехало
-    /// на новый и стоит, где стояло.
-    pub pinned: HashSet<WindowId>,
+    /// `[layout] default`: макет новых столов дополнений.
+    pub default_layout: String,
     /// Стол в фокусе: тот, что на мониторе в фокусе.
     pub active: usize,
     pub animator: Animator,
@@ -361,11 +360,11 @@ impl Alchemist {
             departures: 0,
             focus_follows_mouse,
             workspace_config: setup.workspaces,
-            special_config: setup.special,
-            specials: BTreeMap::new(),
+            extensions: setup.extensions,
+            marks: HashMap::new(),
+            still: None,
             dims: HashMap::new(),
             default_layout: setup.layouts.default,
-            pinned: HashSet::new(),
             cycle: setup.layouts.cycle,
             binds: setup.binds,
             modkey: setup.modkey,
@@ -507,16 +506,12 @@ impl Alchemist {
     fn place_new_window(&mut self, id: WindowId, window: &Window) {
         let info = self.info(id);
         let decision = self.rules.decide(&info);
-        let special = decision
-            .special
-            .as_deref()
-            .and_then(|name| self.special_index(name));
-        // Закреплённое — всегда плавающее.
-        let pin = decision.pin == Some(true);
-        let floating = pin || decision.floating.unwrap_or_else(|| wants_to_float(window));
-        if pin {
-            self.pinned.insert(id);
-        }
+        // Дополнения: на какой стол (спецстол) и плавать ли (закреплённое).
+        let opened = self.ext_window_opened(&info, &decision.extra);
+        let floating = opened
+            .floating
+            .or(decision.floating)
+            .unwrap_or_else(|| wants_to_float(window));
         let remember = decision.remember.unwrap_or(true);
         if !remember {
             self.forgetful.insert(id);
@@ -552,16 +547,8 @@ impl Alchemist {
                 None => m.top(),
             })
             .unwrap_or(self.active);
-        let ws = special.unwrap_or(ws);
-        debug!(
-            ?info,
-            ws = ws + 1,
-            floating,
-            pin,
-            ?cover,
-            ?place,
-            "новое окно"
-        );
+        let ws = opened.workspace.map_or(ws, |w| w.0);
+        debug!(?info, ws = ws + 1, floating, ?cover, ?place, "новое окно");
         // Анимации окна — свои, если так велят правила.
         self.animator.set_window(id, decision.animations);
         let kind = Kind {
@@ -647,48 +634,10 @@ impl Alchemist {
             return;
         };
         let info = self.info(id);
-        // Закреплённое бывает только плавающим: ушло в макет — открепилось.
-        if self.workspaces[ws].is_floating(id) {
-            self.pinned.remove(&id);
-        }
         self.with_workspace(ws, |w, env| w.toggle_floating(&info, env));
+        let floating = self.workspaces[ws].is_floating(id);
+        self.ext_window_floating(id, floating);
         self.focus_window(Some(id));
-    }
-
-    /// Окно в фокусе — на всех столах своего монитора или обратно. Окно из
-    /// макета сначала всплывает: закреплённое бывает только плавающим. Ушло
-    /// обратно в макет (Mod+V) — открепилось само.
-    fn toggle_pin(&mut self) {
-        let ws = self.active;
-        let Some(id) = self.workspaces[ws].focused else {
-            return;
-        };
-        if self.pinned.remove(&id) {
-            debug!(id = id.0, "окно откреплено");
-        } else {
-            if !self.workspaces[ws].is_floating(id) {
-                self.toggle_floating();
-            }
-            self.pinned.insert(id);
-            debug!(id = id.0, "окно закреплено на всех столах");
-        }
-        self.relayout();
-    }
-
-    /// Монитор сменил стол `from` на `to`: закреплённые окна переезжают на
-    /// новый и стоят, где стояли.
-    fn carry_pinned(&mut self, from: usize, to: usize) {
-        let carried: Vec<WindowId> = self.workspaces[from]
-            .windows
-            .iter()
-            .copied()
-            .filter(|id| self.pinned.contains(id))
-            .collect();
-        for id in carried {
-            let info = self.info(id);
-            let kind = self.with_workspace(from, |ws, env| ws.remove(id, env));
-            self.with_workspace(to, |ws, env| ws.adopt(&info, env, kind));
-        }
     }
 
     /// Слои над окнами монитора. Полноэкранное окно закрывает панели (Top);
@@ -757,7 +706,7 @@ impl Alchemist {
         }
         self.animator.forget(id);
         self.forgetful.remove(&id);
-        self.pinned.remove(&id);
+        self.marks.remove(&id);
         let window = self.windows.remove(&id);
         self.geometries.remove(&id);
         if let Some(window) = &window {
@@ -774,7 +723,7 @@ impl Alchemist {
         } else {
             self.relayout();
         }
-        self.hide_if_empty(ws);
+        self.ext_window_left(id, ws, true);
     }
 
     // ── Конфиг на ходу ──────────────────────────────────────────────────
@@ -840,6 +789,7 @@ impl Alchemist {
         .any(input_changed);
 
         self.animator.config = config.animations;
+        Rules::check_keys(&config.rules, &plugins::rule_keys());
         match Rules::compile(&config.rules) {
             Ok(rules) => self.rules = rules,
             Err(e) => warn!("правила не применены: {e:#}"),
@@ -851,7 +801,20 @@ impl Alchemist {
         }
         self.focus_follows_mouse = config.input.focus_follows_mouse;
         self.workspace_config = config.workspaces;
-        self.special_config = config.special;
+        // Таблицы дополнений — на ходу: их принимает само дополнение.
+        let extended: Vec<&'static str> = self.extensions.iter().map(|l| l.plugin).collect();
+        for plugin in extended {
+            if !later.iter().any(|key| key == plugin) {
+                continue;
+            }
+            let table = match self.config_table.get(plugin) {
+                Some(toml::Value::Table(table)) => table.clone(),
+                _ => toml::Table::new(),
+            };
+            if self.ext_configure(plugin, table) {
+                later.retain(|key| key != plugin);
+            }
+        }
         if let Ok(mut permissions) = self.permissions.write() {
             *permissions = config.permissions;
         }
@@ -949,8 +912,8 @@ impl Alchemist {
             return;
         };
         self.hide_workspace(gone.workspace());
-        if let Some(special) = gone.special {
-            self.hide_workspace(special);
+        if let Some(overlay) = gone.overlay {
+            self.hide_workspace(overlay.workspace.0);
         }
         self.dims.remove(&name);
         self.departures += 1;
@@ -1016,18 +979,17 @@ impl Alchemist {
 
     /// Где раскладывается стол: на мониторе, чей он, без краёв под панели.
     /// Где раскладывается стол `ws`, в общих координатах: свободная часть
-    /// его монитора, у спецстола — с отступом `[special] margin`. Стол
-    /// ничей (спецстол спрятан) — как на мониторе в фокусе.
+    /// его монитора, у стола поверх — с его отступом. Стол ничей (спецстол
+    /// спрятан) — как на мониторе в фокусе.
     pub fn workspace_area(&self, ws: usize) -> Option<Rect> {
         let monitor = self
             .monitors
             .owner(ws)
             .and_then(|i| self.monitors.get(i))
             .or(self.monitors.focused())?;
-        Some(if self.is_special(ws) {
-            inset(monitor.work, self.special_config.margin)
-        } else {
-            monitor.work
+        Some(match monitor.overlay {
+            Some(o) if o.workspace.0 == ws => inset(monitor.work, o.margin),
+            _ => monitor.work,
         })
     }
 
@@ -1096,9 +1058,9 @@ impl Alchemist {
         let Some(monitor) = self.monitors.get(index) else {
             return Vec::new();
         };
-        // Под спецстолом стол затемнён и мышь не ловит.
-        if let Some(special) = monitor.special {
-            return self.shown_windows(special).rev().collect();
+        // Под столом поверх стол затемнён и мышь не ловит.
+        if let Some(over) = monitor.over() {
+            return self.shown_windows(over).rev().collect();
         }
         let ws = monitor.workspace();
         let mut out: Vec<&Window> = self.spilled(index).into_iter().rev().collect();
@@ -1106,7 +1068,7 @@ impl Alchemist {
         out
     }
 
-    fn hide_workspace(&mut self, ws: usize) {
+    pub fn hide_workspace(&mut self, ws: usize) {
         for id in &self.workspaces[ws].windows {
             if let Some(window) = self.windows.get(id) {
                 self.space.unmap_elem(window);
@@ -1219,7 +1181,11 @@ impl Alchemist {
 
     /// Стол `index` вместе с тем, что его макету нужно знать. Поля берутся по
     /// отдельности, поэтому стол можно менять, пока макет смотрит на окна.
-    fn with_workspace<R>(&mut self, index: usize, f: impl FnOnce(&mut Workspace, &Env) -> R) -> R {
+    pub fn with_workspace<R>(
+        &mut self,
+        index: usize,
+        f: impl FnOnce(&mut Workspace, &Env) -> R,
+    ) -> R {
         let monitor = self
             .monitors
             .owner(index)
@@ -1252,21 +1218,19 @@ impl Alchemist {
         let shown: Vec<(usize, Rect)> = self
             .monitors
             .iter()
-            .flat_map(|m| std::iter::once(m.workspace()).chain(m.special))
+            .flat_map(|m| std::iter::once(m.workspace()).chain(m.over()))
             .filter_map(|ws| Some((ws, self.workspace_area(ws)?)))
             .collect();
         for (ws, area) in shown {
             self.arrange(ws, area);
         }
-        // Затемнение — во весь монитор, где показан спецстол.
-        let dim = self.special_config.dim;
-        let dimmed: Vec<(String, Rect)> = self
+        // Затемнение — во весь монитор, где показан стол поверх.
+        let dimmed: Vec<(String, Rect, f32)> = self
             .monitors
             .iter()
-            .filter(|m| m.special.is_some())
-            .map(|m| (m.name.clone(), m.area))
+            .filter_map(|m| Some((m.name.clone(), m.area, m.overlay?.dim)))
             .collect();
-        for (name, area) in dimmed {
+        for (name, area, dim) in dimmed {
             self.dims
                 .entry(name)
                 .or_default()
@@ -1655,14 +1619,12 @@ impl Alchemist {
             Action::SwitchVt(vt) => self.change_vt(vt),
             Action::Workspace(target) => self.go_to_workspace(target),
             Action::MoveToWorkspace(target, follow) => self.move_to_workspace(target, follow),
-            Action::Pin => self.toggle_pin(),
-            Action::Special { name, command } => self.toggle_special(&name, command),
-            Action::MoveToSpecial(name) => self.move_to_special(&name),
-            Action::MoveFromSpecial => {
-                if let Some(name) = self.special_name(self.active).map(str::to_owned) {
-                    self.move_to_special(&name);
-                }
-            }
+            Action::Plugin { plugin, name, args } => self.plugin_action(plugin, &name, &args),
+            Action::KeyTaken {
+                plugin,
+                key,
+                modifiers,
+            } => self.ext_key_taken(plugin, &key, modifiers),
             Action::SetLayout(name) => self.set_layout(&name),
             Action::NextLayout => {
                 let current = &self.workspaces[self.active].layout;
@@ -1789,11 +1751,10 @@ impl Alchemist {
         let Some(ws) = self.workspace_of(id) else {
             return;
         };
-        // Окно на спрятанном спецстоле: спецстол — на монитор в фокусе.
-        if self.monitors.of_workspace(ws).is_none()
-            && let Some(name) = self.special_name(ws).map(str::to_owned)
-        {
-            self.toggle_special(&name, None);
+        // Окно на ничьём спрятанном столе (спецстоле): показать его просят
+        // у дополнений.
+        if self.monitors.owner(ws).is_none() {
+            self.ext_reveal(ws);
         }
         let Some(index) = self.monitors.owner(ws) else {
             return;
@@ -1863,22 +1824,19 @@ impl Alchemist {
     }
 
     fn switch_workspace(&mut self, number: usize) {
-        let special = self.monitors.focused().and_then(|m| m.special);
         let Some((from, to)) = self.monitors.show(number) else {
             return;
         };
-        // Спецстол прячется со сменой стола или остаётся поверх нового.
-        let keep = special.filter(|_| !self.special_config.hide_on_switch);
-        if special.is_some()
-            && keep.is_none()
-            && let Some(index) = self.monitors.focused_index()
-        {
-            self.hide_special(index);
-        }
-        self.carry_pinned(from, to);
-        self.slide(from, to);
+        // Дополнения: спрятать стол поверх, перенести закреплённые окна.
+        let name = self.monitors.focused().map(|m| m.name.clone());
+        let still = match &name {
+            Some(name) => self.ext_workspace_switching(name, from, to),
+            None => HashSet::new(),
+        };
+        self.slide(from, to, still);
         self.hide_workspace(from);
-        self.active = keep.unwrap_or(to);
+        // Стол поверх, если его не спрятали, остаётся над новым.
+        self.active = self.monitors.focused().map_or(to, |m| m.top());
         if let Some(monitor) = self.monitors.focused() {
             info!(
                 "{}: стол {} ({})",
@@ -1892,7 +1850,7 @@ impl Alchemist {
 
     /// Монитор показывал стол `from`, теперь `to`: старый уезжает, новый
     /// въезжает. Окна старого запоминаются до того, как их уберут.
-    fn slide(&mut self, from: usize, to: usize) {
+    fn slide(&mut self, from: usize, to: usize, still: HashSet<WindowId>) {
         let Some(monitor) = self
             .monitors
             .of_workspace(to)
@@ -1911,12 +1869,13 @@ impl Alchemist {
             .filter_map(|w| Some((w.clone(), self.space.element_location(w)?)))
             .collect();
         let now = self.now();
-        self.animator.switched(&name, leaving, direction, now);
+        self.animator
+            .switched(&name, leaving, still, direction, now);
     }
 
     /// Окно в фокусе — на стол `target` того же монитора. `follow` — стол
-    /// открывается следом (`None` — как в `[workspaces]`). Закреплённое
-    /// окно, которое так перенесли, открепляется: его место теперь там.
+    /// открывается следом (`None` — как в `[workspaces]`). Дополнения
+    /// узнают, что окно ушло: закреплённое открепляется.
     fn move_to_workspace(&mut self, target: Target, follow: Option<bool>) {
         let active = self.active;
         let Some(id) = self.workspaces[active].focused else {
@@ -1935,10 +1894,10 @@ impl Alchemist {
         if index == active {
             return;
         }
-        self.pinned.remove(&id);
         let info = self.info(id);
         let kind = self.with_workspace(active, |ws, env| ws.remove(id, env));
         self.with_workspace(index, |ws, env| ws.add(&info, env, kind));
+        self.ext_window_left(id, active, false);
         // Стол виден на другом мониторе — окно появится там при раскладке.
         if self.monitors.of_workspace(index).is_none()
             && let Some(window) = self.windows.get(&id)
@@ -1950,151 +1909,6 @@ impl Alchemist {
             self.focus_window(Some(id));
         } else {
             self.focus_window(self.workspaces[active].focused);
-        }
-    }
-
-    // ── Спецстолы ───────────────────────────────────────────────────────
-
-    pub fn is_special(&self, ws: usize) -> bool {
-        self.specials.values().any(|&s| s == ws)
-    }
-
-    pub fn special_name(&self, ws: usize) -> Option<&str> {
-        self.specials
-            .iter()
-            .find(|&(_, &s)| s == ws)
-            .map(|(name, _)| name.as_str())
-    }
-
-    /// Спецстол по имени; нет — создаётся с макетом из `[special]`.
-    fn special_index(&mut self, name: &str) -> Option<usize> {
-        if let Some(&ws) = self.specials.get(name) {
-            return Some(ws);
-        }
-        let wanted = self.special_config.layout.clone();
-        let made = wanted.and_then(|layout| match self.registry.new_layout(&layout) {
-            Ok(made) => Some((layout, made)),
-            Err(e) => {
-                warn!("[special] layout = «{layout}»: {e:#}; беру макет по умолчанию");
-                None
-            }
-        });
-        let (layout, made) = match made {
-            Some(found) => found,
-            None => match self.registry.new_layout(&self.default_layout) {
-                Ok(made) => (self.default_layout.clone(), made),
-                Err(e) => {
-                    warn!("спецстол «{name}»: {e:#}");
-                    return None;
-                }
-            },
-        };
-        self.workspaces.push(Workspace::new(&layout, made));
-        let ws = self.workspaces.len() - 1;
-        self.specials.insert(name.to_owned(), ws);
-        Some(ws)
-    }
-
-    /// Показать спецстол `name` на мониторе в фокусе или спрятать. Показан
-    /// на другом мониторе — переезжает сюда. Пустой и есть `command` —
-    /// запустить её: окно откроется на спецстоле.
-    fn toggle_special(&mut self, name: &str, command: Option<String>) {
-        let Some(index) = self.monitors.focused_index() else {
-            return;
-        };
-        let Some(ws) = self.special_index(name) else {
-            return;
-        };
-        if self.monitors.get(index).and_then(|m| m.special) == Some(ws) {
-            self.hide_special(index);
-            return;
-        }
-        if let Some(other) = self.monitors.of_workspace(ws) {
-            self.hide_special(other);
-        }
-        if let Some(previous) = self.monitors.set_special(index, Some(ws)) {
-            self.hide_workspace(previous);
-        }
-        self.active = ws;
-        let now = self.now();
-        if let Some(monitor) = self.monitors.get(index) {
-            let monitor = monitor.name.clone();
-            self.animator.veiled(&monitor, ws, true, Vec::new(), now);
-            info!("{monitor}: спецстол {name}");
-        }
-        if self.workspaces[ws].windows.is_empty()
-            && let Some(command) = command
-        {
-            self.spawn_shell(&command);
-        }
-        self.relayout();
-        self.focus_window(self.workspaces[ws].focused);
-    }
-
-    /// Спрятать спецстол монитора `index`; фокус — открытому столу.
-    pub fn hide_special(&mut self, index: usize) {
-        let Some(ws) = self.monitors.set_special(index, None) else {
-            return;
-        };
-        let leaving = self
-            .shown_windows(ws)
-            .filter_map(|w| Some((w.clone(), self.space.element_location(w)?)))
-            .collect();
-        if let Some(monitor) = self.monitors.get(index) {
-            let (monitor, now) = (monitor.name.clone(), self.now());
-            self.animator.veiled(&monitor, ws, false, leaving, now);
-        }
-        self.hide_workspace(ws);
-        if self.active == ws {
-            if let Some(monitor) = self.monitors.get(index) {
-                self.active = monitor.workspace();
-            }
-            self.focus_window(self.workspaces[self.active].focused);
-        }
-        self.relayout();
-    }
-
-    /// Окно в фокусе — на спецстол `name`, не показывая его. Окно со
-    /// спецстола `name` — обратно на открытый стол монитора.
-    fn move_to_special(&mut self, name: &str) {
-        let active = self.active;
-        let Some(id) = self.workspaces[active].focused else {
-            return;
-        };
-        let Some(special) = self.special_index(name) else {
-            return;
-        };
-        let target = if active == special {
-            match self.monitors.focused() {
-                Some(monitor) => monitor.workspace(),
-                None => return,
-            }
-        } else {
-            special
-        };
-        self.pinned.remove(&id);
-        let info = self.info(id);
-        let kind = self.with_workspace(active, |ws, env| ws.remove(id, env));
-        self.with_workspace(target, |ws, env| ws.add(&info, env, kind));
-        if self.monitors.of_workspace(target).is_none()
-            && let Some(window) = self.windows.get(&id)
-        {
-            self.space.unmap_elem(window);
-        }
-        self.relayout();
-        self.focus_window(self.workspaces[active].focused);
-        self.hide_if_empty(active);
-    }
-
-    /// Спецстол `ws` опустел, а он на экране: спрятать, если так в
-    /// `[special]`.
-    fn hide_if_empty(&mut self, ws: usize) {
-        if self.special_config.hide_when_empty
-            && self.is_special(ws)
-            && self.workspaces[ws].windows.is_empty()
-            && let Some(index) = self.monitors.of_workspace(ws)
-        {
-            self.hide_special(index);
         }
     }
 

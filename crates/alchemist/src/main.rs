@@ -4,6 +4,7 @@ mod animation;
 mod backend;
 mod binds;
 mod config;
+mod extensions;
 mod grabs;
 mod handlers;
 mod idle;
@@ -124,6 +125,7 @@ fn main() -> Result<()> {
     let nested = env::var_os("WAYLAND_DISPLAY").is_some() || env::var_os("DISPLAY").is_some();
     let modkey = binds::modifier(config.input.modifier, nested);
     let binds = binds::parse(&config.binds, modkey, &registry)?;
+    rules::Rules::check_keys(&config.rules, &plugins::rule_keys());
 
     if args.check {
         println!("конфиг: встроенный");
@@ -149,6 +151,7 @@ fn main() -> Result<()> {
 
     let mut event_loop: EventLoop<Alchemist> = EventLoop::try_new()?;
     let display: Display<Alchemist> = Display::new()?;
+    let extensions = registry.new_extensions()?;
     let setup = Setup {
         registry,
         layouts,
@@ -161,7 +164,7 @@ fn main() -> Result<()> {
         rules: rules::Rules::compile(&config.rules)?,
         permissions: config.permissions,
         workspaces: config.workspaces,
-        special: config.special,
+        extensions,
         source,
         table,
         nested,

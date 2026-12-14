@@ -15,6 +15,8 @@
     "floating"
     "scrolling"
     "tiling"
+    "special"
+    "pin"
   ],
 }:
 

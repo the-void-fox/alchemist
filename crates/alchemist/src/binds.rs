@@ -60,9 +60,6 @@ pub fn modifier(choice: Modifier, nested: bool) -> Mods {
     }
 }
 
-/// Имя спецстола, если в действии его не назвали.
-pub const SPECIAL: &str = "scratch";
-
 /// Какой стол: по номеру или от открытого.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
@@ -84,20 +81,19 @@ pub enum Action {
     /// Окно в фокусе — на стол; `follow` — открыть стол следом (нет — как
     /// в `[workspaces]`).
     MoveToWorkspace(Target, Option<bool>),
-    /// Окно в фокусе — на всех столах своего монитора; ещё раз — обратно.
-    Pin,
-    /// Показать спецстол на мониторе в фокусе или спрятать. Спецстол
-    /// пуст — запустить `command`: окно откроется на нём.
-    Special {
+    /// Действие дополнения: плагин, имя, остаток строки.
+    Plugin {
+        plugin: &'static str,
         name: String,
-        command: Option<String>,
+        args: String,
     },
-    /// Окно в фокусе — на спецстол, не показывая его; окно со спецстола —
-    /// обратно на открытый стол монитора.
-    MoveToSpecial(String),
-    /// Окно со спецстола — на открытый стол монитора; не со спецстола —
-    /// ничего.
-    MoveFromSpecial,
+    /// Клавишу забрало дополнение (`Extension::key`): позвать его
+    /// `key_taken`. В конфиге так не написать.
+    KeyTaken {
+        plugin: &'static str,
+        key: String,
+        modifiers: bool,
+    },
     SetLayout(String),
     NextLayout,
     /// Команда текущему макету.
@@ -143,8 +139,9 @@ pub fn parse(
         if let Some(other) = seen.insert((mods, key), keys) {
             bail!("[binds]: «{other}» и «{keys}» — одно и то же сочетание");
         }
-        let action =
-            parse_action(action).with_context(|| format!("[binds] «{keys}» = «{action}»"))?;
+        let action = parse_action(action)
+            .map(|parsed| resolve(action, parsed, registry))
+            .with_context(|| format!("[binds] «{keys}» = «{action}»"))?;
         if let Err(why) = available(&action, registry) {
             warn!("[binds] «{keys}» пропущено: {why}");
             continue;
@@ -157,9 +154,25 @@ pub fn parse(
 /// Действие строкой, как в [binds], — для IPC. Действие незагруженного
 /// плагина — ошибка, а не пропуск.
 pub fn action(s: &str, registry: &Registry) -> Result<Action> {
-    let action = parse_action(s)?;
+    let action = resolve(s, parse_action(s)?, registry);
     available(&action, registry).map_err(anyhow::Error::msg)?;
     Ok(action)
+}
+
+/// Команда, которой нет у ядра, — действие дополнения, если оно так
+/// называется (`special music amberol`). Остаток строки — ему целиком.
+fn resolve(s: &str, action: Action, registry: &Registry) -> Action {
+    match action {
+        Action::Layout(Command::Custom { name, args }) => match registry.action_owner(&name) {
+            Some(plugin) => Action::Plugin {
+                plugin,
+                args: s.trim_start()[name.len()..].trim().to_string(),
+                name,
+            },
+            None => Action::Layout(Command::Custom { name, args }),
+        },
+        other => other,
+    }
 }
 
 /// Есть ли загруженный плагин, который выполнит это действие.
@@ -210,6 +223,14 @@ fn parse_keys(s: &str, modkey: Mods) -> Result<(Mods, Keysym)> {
         bail!("клавиши «{key}» нет в xkb");
     }
     Ok((mods, sym))
+}
+
+/// Действие ли это ядра (а не команда макета или дополнения).
+pub fn is_core_action(name: &str) -> bool {
+    !matches!(
+        parse_action(name),
+        Ok(Action::Layout(Command::Custom { .. }))
+    )
 }
 
 fn parse_action(s: &str) -> Result<Action> {
@@ -266,26 +287,6 @@ fn parse_action(s: &str) -> Result<Action> {
         "maximize" => none().map(|_| Action::Maximize)?,
         "float" => none().map(|_| Action::Float)?,
         "focus-panel" => none().map(|_| Action::FocusPanel)?,
-        "pin" => none().map(|_| Action::Pin)?,
-        "special" => {
-            // Имя, а после него — команда целиком, как у spawn.
-            let rest = s.trim_start()["special".len()..].trim();
-            let (name, command) = match rest.split_once(char::is_whitespace) {
-                Some((name, command)) => (name, Some(command.trim().to_string())),
-                None if rest.is_empty() => (SPECIAL, None),
-                None => (rest, None),
-            };
-            Action::Special {
-                name: name.into(),
-                command,
-            }
-        }
-        "move-from-special" => none().map(|_| Action::MoveFromSpecial)?,
-        "move-to-special" => match args.as_slice() {
-            [] => Action::MoveToSpecial(SPECIAL.into()),
-            [name] => Action::MoveToSpecial(name.clone()),
-            _ => bail!("«move-to-special» ждёт имя спецстола или ничего"),
-        },
         "workspace" => Action::Workspace(target(one()?)?),
         "move-to-workspace" => match args.as_slice() {
             [to] => Action::MoveToWorkspace(target(to)?, None),
@@ -385,25 +386,6 @@ mod tests {
             Action::MoveToWorkspace(Target::Back, None)
         );
         assert!(parse_action("move-to-workspace 2 now").is_err());
-        assert_eq!(
-            parse_action("special").unwrap(),
-            Action::Special {
-                name: SPECIAL.into(),
-                command: None
-            }
-        );
-        assert_eq!(
-            parse_action("special music  amberol --new-window").unwrap(),
-            Action::Special {
-                name: "music".into(),
-                command: Some("amberol --new-window".into())
-            }
-        );
-        assert_eq!(
-            parse_action("move-to-special notes").unwrap(),
-            Action::MoveToSpecial("notes".into())
-        );
-        assert!(parse_action("move-to-special a b").is_err());
         assert_eq!(
             parse_action("focus left").unwrap(),
             Action::Layout(Command::Focus(Direction::Left))

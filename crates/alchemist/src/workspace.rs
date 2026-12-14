@@ -84,6 +84,8 @@ struct Lifted {
 const NUDGE: i32 = 20;
 
 pub struct Workspace {
+    /// Имя стола, если его завело дополнение (спецстол «music»).
+    pub name: Option<String>,
     /// Имя текущего макета.
     pub layout: String,
     /// Макеты, в которых стол уже побывал: вернёшься в макет — окна в нём
@@ -105,6 +107,7 @@ pub struct Workspace {
 impl Workspace {
     pub fn new(name: &str, layout: Box<dyn Layout>) -> Self {
         Self {
+            name: None,
             layout: name.to_string(),
             layouts: HashMap::from([(name.to_string(), layout)]),
             windows: Vec::new(),

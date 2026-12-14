@@ -9,10 +9,12 @@ license.workspace = true
 # Плагины в сборке: фича с именем плагина. Nix выбирает их списком `plugins`
 # (nix/package.nix), и невыбранных нет ни в бинаре, ни на диске.
 [features]
-default = ["floating", "scrolling", "tiling"]
+default = ["floating", "scrolling", "tiling", "special", "pin"]
 floating = ["dep:alchemist-floating"]
 scrolling = ["dep:alchemist-scrolling"]
 tiling = ["dep:alchemist-tiling"]
+special = ["dep:alchemist-special"]
+pin = ["dep:alchemist-pin"]
 
 [dependencies]
 alchemist-api.workspace = true
@@ -20,6 +22,8 @@ transmutatio.workspace = true
 alchemist-floating = { workspace = true, optional = true }
 alchemist-scrolling = { workspace = true, optional = true }
 alchemist-tiling = { workspace = true, optional = true }
+alchemist-special = { workspace = true, optional = true }
+alchemist-pin = { workspace = true, optional = true }
 anyhow = "1.0.105"
 # Сигналы завершения через signalfd.
 libc = "0.2.191"

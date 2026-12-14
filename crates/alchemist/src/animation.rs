@@ -6,7 +6,7 @@
 //! анимации — кончились и лишние кадры.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     time::Duration,
 };
 
@@ -23,8 +23,8 @@ pub use transmutatio::{Animation, Curve, Motion, MotionConfig, Named};
 pub const ZOOM_FROM: f64 = 0.92;
 
 /// Виды анимаций: окно едет на новое место, появляется, закрывается;
-/// монитор сменяет стол, показывает спецстол или прячет.
-pub const KINDS: [&str; 5] = ["move", "open", "close", "workspace", "special"];
+/// монитор сменяет стол, показывает стол поверх (спецстол) или прячет.
+pub const KINDS: [&str; 5] = ["move", "open", "close", "workspace", "overlay"];
 /// Что можно поменять одному окну в `[[rules]]`.
 pub const WINDOW_KINDS: [&str; 3] = ["move", "open", "close"];
 
@@ -125,26 +125,29 @@ pub struct Closing {
 pub struct Switch {
     /// Окна старого стола и где они стояли.
     pub leaving: Vec<(Window, Point<i32, Logical>)>,
+    /// Окна, которые дополнение перенесло на новый стол, пока он сменялся
+    /// (закреплённые): они не едут, а стоят на экране, где были.
+    pub still: HashSet<WindowId>,
     /// Новый стол — дальше по номеру (1) или раньше (-1).
     pub direction: f64,
     pub vertical: bool,
     pub anim: Animation,
 }
 
-/// Спецстол на мониторе появляется или прячется: окна и затемнение под
-/// ними тают вместе.
+/// Стол поверх стола (спецстол) появляется или прячется: окна и
+/// затемнение под ними тают вместе.
 pub struct Veil {
-    /// Спецстол: его закрывающиеся окна тают и после того, как он спрятан.
+    /// Стол поверх: его закрывающиеся окна тают и после того, как он спрятан.
     pub workspace: usize,
-    /// Спрятанного спецстола окна и где они стояли; у появляющегося пусто:
-    /// его окна на местах.
+    /// Спрятанного стола окна и где они стояли; у появляющегося пусто: его
+    /// окна на местах.
     pub leaving: Vec<(Window, Point<i32, Logical>)>,
     pub showing: bool,
     pub anim: Animation,
 }
 
 impl Veil {
-    /// Насколько спецстол виден: 0 — совсем, 1 — целиком.
+    /// Насколько стол поверх виден: 0 — совсем, 1 — целиком.
     pub fn shown(&self, now: Duration) -> f64 {
         let p = self.anim.progress(now).clamp(0.0, 1.0);
         if self.showing { p } else { 1.0 - p }
@@ -171,7 +174,7 @@ pub struct Animator {
     pub closing: Vec<Closing>,
     /// По имени монитора.
     pub switches: HashMap<String, Switch>,
-    /// Спецстолы, которые появляются или прячутся, по имени монитора.
+    /// Столы поверх, которые появляются или прячутся, по имени монитора.
     pub veils: HashMap<String, Veil>,
     /// Снимки окон, которые убрали картинку, но ещё не закрылись.
     pub snapshots: HashMap<WindowId, Snapshot>,
@@ -269,6 +272,7 @@ impl Animator {
         &mut self,
         monitor: &str,
         leaving: Vec<(Window, Point<i32, Logical>)>,
+        still: HashSet<WindowId>,
         direction: f64,
         now: Duration,
     ) {
@@ -279,6 +283,7 @@ impl Animator {
                     monitor.to_owned(),
                     Switch {
                         leaving,
+                        still,
                         direction,
                         vertical,
                         anim,
@@ -291,7 +296,7 @@ impl Animator {
         }
     }
 
-    /// Монитор показал спецстол (`leaving` пусто) или спрятал.
+    /// Монитор показал стол поверх (`leaving` пусто) или спрятал.
     pub fn veiled(
         &mut self,
         monitor: &str,
@@ -300,7 +305,7 @@ impl Animator {
         leaving: Vec<(Window, Point<i32, Logical>)>,
         now: Duration,
     ) {
-        match self.motion("special", None).start(now) {
+        match self.motion("overlay", None).start(now) {
             Some(anim) => {
                 self.veils.insert(
                     monitor.to_owned(),

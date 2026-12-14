@@ -2,7 +2,7 @@
 //! Mod+N открывает стол N того монитора, что в фокусе (под курсором). Сами
 //! окна между мониторами не переезжают — только когда их переносят.
 
-use alchemist_api::{Direction, Rect, WindowId, neighbor};
+use alchemist_api::{Direction, Overlay, Rect, WindowId, neighbor};
 
 use crate::binds::Target;
 
@@ -20,8 +20,8 @@ pub struct Monitor {
     pub current: usize,
     /// Номер стола, открытого до него.
     pub previous: Option<usize>,
-    /// Спецстол поверх открытого: индекс в общем списке столов ядра.
-    pub special: Option<usize>,
+    /// Стол поверх открытого (спецстол): его просит дополнение.
+    pub overlay: Option<Overlay>,
 }
 
 impl Monitor {
@@ -30,10 +30,15 @@ impl Monitor {
         self.workspaces[self.current]
     }
 
-    /// Верхний стол: спецстол, если показан, иначе открытый. С ним
+    /// Стол поверх открытого, индекс в общем списке столов ядра.
+    pub fn over(&self) -> Option<usize> {
+        self.overlay.map(|o| o.workspace.0)
+    }
+
+    /// Верхний стол: стол поверх, если показан, иначе открытый. С ним
     /// работают фокус и мышь.
     pub fn top(&self) -> usize {
-        self.special.unwrap_or_else(|| self.workspace())
+        self.over().unwrap_or_else(|| self.workspace())
     }
 
     /// Номер его стола `ws`, с нуля.
@@ -97,7 +102,7 @@ impl Monitors {
             workspaces,
             current: 0,
             previous: None,
-            special: None,
+            overlay: None,
         });
     }
 
@@ -163,26 +168,26 @@ impl Monitors {
         }
     }
 
-    /// Монитор, который показывает стол `ws` — открытым или спецстолом.
+    /// Монитор, который показывает стол `ws` — открытым или поверх.
     pub fn of_workspace(&self, ws: usize) -> Option<usize> {
         self.list
             .iter()
-            .position(|m| m.workspace() == ws || m.special == Some(ws))
+            .position(|m| m.workspace() == ws || m.over() == Some(ws))
     }
 
-    /// Монитор, чей это стол, — виден стол сейчас или нет. Спецстол ничей,
-    /// пока его не показали.
+    /// Монитор, чей это стол, — виден стол сейчас или нет. Стол поверх
+    /// ничей, пока его не показали.
     pub fn owner(&self, ws: usize) -> Option<usize> {
         self.list
             .iter()
-            .position(|m| m.workspaces.contains(&ws) || m.special == Some(ws))
+            .position(|m| m.workspaces.contains(&ws) || m.over() == Some(ws))
     }
 
-    /// Показать на мониторе `index` спецстол (или убрать: `None`).
-    /// Возвращает спецстол, который был там до этого.
-    pub fn set_special(&mut self, index: usize, special: Option<usize>) -> Option<usize> {
+    /// Показать на мониторе `index` стол поверх открытого (или убрать:
+    /// `None`). Возвращает тот, что был там до этого.
+    pub fn set_overlay(&mut self, index: usize, overlay: Option<Overlay>) -> Option<Overlay> {
         let monitor = self.list.get_mut(index)?;
-        std::mem::replace(&mut monitor.special, special)
+        std::mem::replace(&mut monitor.overlay, overlay)
     }
 
     /// Монитор под точкой.
@@ -221,6 +226,8 @@ impl Monitors {
 
 #[cfg(test)]
 mod tests {
+    use alchemist_api::WorkspaceId;
+
     use super::*;
 
     /// Широкий монитор в начале координат со столами 0–8, второй слева со
@@ -266,16 +273,21 @@ mod tests {
     }
 
     #[test]
-    fn special_workspace_lies_on_top() {
+    fn overlay_lies_on_top() {
         let mut m = two();
-        assert_eq!(m.set_special(1, Some(20)), None);
+        let over = |ws| Overlay {
+            workspace: WorkspaceId(ws),
+            margin: 0,
+            dim: 0.0,
+        };
+        assert_eq!(m.set_overlay(1, Some(over(20))), None);
         let monitor = m.get(1).unwrap();
         assert_eq!(monitor.top(), 20);
         assert_eq!(monitor.workspace(), 9);
         assert_eq!(m.of_workspace(20), Some(1));
         assert_eq!(m.owner(20), Some(1));
         assert_eq!(m.owner(21), None);
-        assert_eq!(m.set_special(1, None), Some(20));
+        assert_eq!(m.set_overlay(1, None), Some(over(20)));
         assert_eq!(m.of_workspace(20), None);
         assert_eq!(m.get(1).unwrap().top(), 9);
     }

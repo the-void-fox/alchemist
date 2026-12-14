@@ -1,23 +1,30 @@
 //! API плагинов Alchemist.
 //!
 //! Ядро композитора не знает, как раскладывать окна: это решают макеты из
-//! плагинов. Плагин — крейт, который отдаёт `pub static PLUGIN: Plugin`.
+//! плагинов. Возможности поверх столов (спецстолы, закреплённые окна) — тоже
+//! плагины, дополнения (`Extension`): ядро даёт им механизм, они решают,
+//! когда им пользоваться. Плагин — крейт, который отдаёт `pub static PLUGIN: Plugin`.
 //! В сборку его включает cargo-фича ядра с тем же именем, а невключённого
 //! плагина нет ни в бинаре, ни на диске.
 //!
 //! Крейт не зависит от smithay: макет — чистая логика над прямоугольниками,
 //! и его можно проверить тестами без композитора.
 
+mod extension;
 mod geometry;
 mod layout;
 mod settings;
 
+pub use extension::{Core, Extension, Key, Opened, Overlay, WorkspaceId};
 pub use geometry::{Direction, Edges, Point, Rect, Size};
 pub use layout::{Command, Ctx, Layout, Placement, Response, WindowId, WindowInfo, neighbor};
 pub use settings::Settings;
 
 /// Создаёт макет для одного рабочего стола из настроек плагина.
 pub type LayoutFactory = fn(&Settings) -> Result<Box<dyn Layout>, String>;
+
+/// Создаёт дополнение, одно на весь сеанс, из настроек плагина.
+pub type ExtensionFactory = fn(&Settings) -> Result<Box<dyn Extension>, String>;
 
 /// Описание плагина.
 ///
@@ -29,6 +36,9 @@ pub struct Plugin {
     about: &'static str,
     layout: Option<LayoutFactory>,
     commands: &'static [&'static str],
+    extension: Option<ExtensionFactory>,
+    actions: &'static [&'static str],
+    rule_keys: &'static [&'static str],
 }
 
 impl Plugin {
@@ -40,6 +50,9 @@ impl Plugin {
             about,
             layout: None,
             commands: &[],
+            extension: None,
+            actions: &[],
+            rule_keys: &[],
         }
     }
 
@@ -53,6 +66,24 @@ impl Plugin {
     /// сочетания клавиш при запуске, чтобы опечатка не прошла молча.
     pub const fn with_commands(mut self, commands: &'static [&'static str]) -> Self {
         self.commands = commands;
+        self
+    }
+
+    /// Плагин даёт дополнение.
+    pub const fn with_extension(mut self, factory: ExtensionFactory) -> Self {
+        self.extension = Some(factory);
+        self
+    }
+
+    /// Действия дополнения для `[binds]`: ядро отдаёт их `Extension::action`.
+    pub const fn with_actions(mut self, actions: &'static [&'static str]) -> Self {
+        self.actions = actions;
+        self
+    }
+
+    /// Ключи `[[rules]]`, которые читает дополнение (`pin`, `special`).
+    pub const fn with_rule_keys(mut self, keys: &'static [&'static str]) -> Self {
+        self.rule_keys = keys;
         self
     }
 
@@ -70,5 +101,17 @@ impl Plugin {
 
     pub fn commands(&self) -> &'static [&'static str] {
         self.commands
+    }
+
+    pub fn extension(&self) -> Option<ExtensionFactory> {
+        self.extension
+    }
+
+    pub fn actions(&self) -> &'static [&'static str] {
+        self.actions
+    }
+
+    pub fn rule_keys(&self) -> &'static [&'static str] {
+        self.rule_keys
     }
 }

@@ -199,7 +199,7 @@ impl Alchemist {
 
         // Спецстол — поверх всего, под ним затемнение. Появляется и
         // прячется вместе с ним.
-        let special = self.monitors.by_name(&name).and_then(|m| m.special);
+        let special = self.monitors.by_name(&name).and_then(|m| m.over());
         let veil = self.animator.veils.get(&name);
         let shown = veil.map_or(1.0, |v| v.shown(now));
         let veil_zoom = ZOOM_FROM + (1.0 - ZOOM_FROM) * shown;
@@ -297,8 +297,9 @@ impl Alchemist {
                 continue;
             };
             let (dx, dy) = self.animator.offset(id, now);
-            // Закреплённое окно со столом не ездит: оно на всех.
-            let (sx, sy) = if self.pinned.contains(&id) {
+            // Окно, которое дополнение перенесло на новый стол
+            // (закреплённое), со столом не ездит.
+            let (sx, sy) = if switch.is_some_and(|s| s.still.contains(&id)) {
                 (0.0, 0.0)
             } else {
                 along(shift_new)
@@ -431,10 +432,7 @@ impl Alchemist {
         ) else {
             return;
         };
-        let special = self
-            .monitors
-            .by_name(&output.name())
-            .and_then(|m| m.special);
+        let special = self.monitors.by_name(&output.name()).and_then(|m| m.over());
         let shown = self
             .shown_windows(ws)
             .chain(special.into_iter().flat_map(|s| self.shown_windows(s)));

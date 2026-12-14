@@ -1,0 +1,14 @@
+[package]
+name = "alchemist-pin"
+description = "Плагин Alchemist: окно на всех столах своего монитора"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+alchemist-api.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+toml.workspace = true

@@ -6,6 +6,7 @@ use alchemist_api::WindowInfo;
 use anyhow::{Context, Result, bail};
 use regex_automata::meta::Regex;
 use serde::Deserialize;
+use tracing::warn;
 
 use crate::{
     animation::{self, Layers, WINDOW_KINDS},
@@ -13,8 +14,10 @@ use crate::{
     workspace::Cover,
 };
 
+// Без deny_unknown_fields: чужие ключи — дополнениям (`extra`), а
+// неизвестные никому видны предупреждением в `Rules::compile`.
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case")]
 pub struct RuleConfig {
     /// Регулярное выражение для app_id (у X11 — класс окна). Ищется в любом
     /// месте строки: точное совпадение — `^steam$`.
@@ -28,11 +31,6 @@ pub struct RuleConfig {
     pub floating: Option<bool>,
     pub fullscreen: Option<bool>,
     pub maximized: Option<bool>,
-    /// На всех столах своего монитора (картинка в картинке). Окно при этом
-    /// плавает.
-    pub pin: Option<bool>,
-    /// Открыть на спецстоле с этим именем (спецстол не показывается).
-    pub special: Option<String>,
     /// Место плавающего окна: отступ от края свободной части монитора
     /// (left или right, top или bottom; нет — посередине) и размер.
     pub left: Option<i32>,
@@ -47,6 +45,9 @@ pub struct RuleConfig {
     /// Свои анимации окна: слои `default`, `move`, `open`, `close` поверх
     /// `[animations]`.
     pub animations: Option<Layers>,
+    /// Ключи дополнений: `pin = true`, `special = "notes"`.
+    #[serde(flatten)]
+    pub extra: toml::Table,
 }
 
 impl RuleConfig {
@@ -70,13 +71,13 @@ pub struct Decision {
     pub monitor: Option<String>,
     pub floating: Option<bool>,
     pub cover: Option<Option<Cover>>,
-    pub pin: Option<bool>,
-    pub special: Option<String>,
     /// Место, если окно плавает.
     pub fields: Fields,
     pub remember: Option<bool>,
     /// Слои анимаций окна, сложенные из всех подошедших правил.
     pub animations: Layers,
+    /// Ключи дополнений из всех подошедших правил; последнее главнее.
+    pub extra: toml::Table,
 }
 
 struct Rule {
@@ -89,6 +90,23 @@ struct Rule {
 pub struct Rules(Vec<Rule>);
 
 impl Rules {
+    /// Чужие ключи, которых не знает ни одно дополнение из `known`: опечатка
+    /// или плагин не собран. Правило работает и без них — только
+    /// предупреждение.
+    pub fn check_keys(configs: &[RuleConfig], known: &[&str]) {
+        for (i, config) in configs.iter().enumerate() {
+            for key in config.extra.keys() {
+                if !known.contains(&key.as_str()) {
+                    warn!(
+                        "правило {} в [[rules]]: ключ «{key}» не знают ни ядро, ни \
+                         собранные плагины",
+                        i + 1
+                    );
+                }
+            }
+        }
+    }
+
     pub fn compile(configs: &[RuleConfig]) -> Result<Self> {
         let mut rules = Vec::new();
         for (i, config) in configs.iter().enumerate() {
@@ -146,11 +164,8 @@ impl Rules {
             if let Some(floating) = c.floating {
                 decision.floating = Some(floating);
             }
-            if let Some(pin) = c.pin {
-                decision.pin = Some(pin);
-            }
-            if let Some(special) = &c.special {
-                decision.special = Some(special.clone());
+            for (key, value) in &c.extra {
+                decision.extra.insert(key.clone(), value.clone());
             }
             decision.fields.merge(&c.fields());
             if let Some(remember) = c.remember {
@@ -270,11 +285,27 @@ mod tests {
         assert!(rules("[[rules]]\napp-id = \"(\"").is_err());
         assert!(rules("[[rules]]\napp-id = \"a\"\nworkspace = 0").is_err());
         assert!(rules("[[rules]]\napp-id = \"a\"\nfullscreen = true\nmaximized = true").is_err());
-        assert!(rules("[[rules]]\napp-id = \"a\"\nsize = 3").is_err());
         assert!(rules("[[rules]]\napp-id = \"a\"\nleft = 1\nright = 1").is_err());
         assert!(rules("[[rules]]\napp-id = \"a\"\nheight = -5").is_err());
         // Смена стола — не у окна.
         assert!(rules("[[rules]]\napp-id = \"a\"\nanimations.workspace.enabled = false").is_err());
         assert!(rules("[[rules]]\napp-id = \"a\"\nanimations.open.slowdown = 0").is_err());
+    }
+
+    #[test]
+    fn foreign_keys_go_to_plugins_and_later_win() {
+        let r = rules(
+            "[[rules]]\napp-id = \"a\"\npin = true\nspecial = \"x\"\n\
+             [[rules]]\napp-id = \"a\"\nspecial = \"notes\"",
+        )
+        .unwrap();
+        let mut info = WindowInfo::new(WindowId(1));
+        info.app_id = Some("a".into());
+        let extra = r.decide(&info).extra;
+        assert_eq!(extra.get("pin"), Some(&toml::Value::Boolean(true)));
+        assert_eq!(
+            extra.get("special"),
+            Some(&toml::Value::String("notes".into()))
+        );
     }
 }

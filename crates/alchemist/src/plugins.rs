@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use alchemist_api::{Layout, Plugin, Settings};
+use alchemist_api::{Extension, Layout, Plugin, Settings};
 use anyhow::{Context, Result, anyhow, bail};
 use tracing::warn;
 
@@ -22,7 +22,27 @@ pub fn built() -> Vec<&'static Plugin> {
     list.push(&alchemist_scrolling::PLUGIN);
     #[cfg(feature = "tiling")]
     list.push(&alchemist_tiling::PLUGIN);
+    #[cfg(feature = "special")]
+    list.push(&alchemist_special::PLUGIN);
+    #[cfg(feature = "pin")]
+    list.push(&alchemist_pin::PLUGIN);
     list
+}
+
+/// Ключи `[[rules]]` всех собранных дополнений: включены они или нет, ключ
+/// не опечатка.
+pub fn rule_keys() -> Vec<&'static str> {
+    built()
+        .iter()
+        .flat_map(|p| p.rule_keys())
+        .copied()
+        .collect()
+}
+
+/// Дополнение, созданное из плагина.
+pub struct Loaded {
+    pub plugin: &'static str,
+    pub extension: Box<dyn Extension>,
 }
 
 /// Таблицы ядра в конфиге: плагину так называться нельзя.
@@ -39,6 +59,8 @@ const RESERVED: &[&str] = &[
     "autostart",
     "ipc",
     "binds",
+    "permissions",
+    "workspaces",
 ];
 
 /// Макеты из таблицы [layout], сверенные с загруженными плагинами.
@@ -100,9 +122,27 @@ impl Registry {
             settings.insert(p.name(), Settings::new(table));
         }
 
+        // Действие дополнения не может зваться как действие ядра или другого
+        // дополнения: до него не дойдёт.
+        let mut owners: HashMap<&str, &str> = HashMap::new();
+        for p in &plugins {
+            for &action in p.actions() {
+                if crate::binds::is_core_action(action) {
+                    bail!("плагин «{}»: действие «{action}» уже есть у ядра", p.name());
+                }
+                if let Some(other) = owners.insert(action, p.name()) {
+                    bail!(
+                        "действие «{action}» есть у плагинов «{other}» и «{}»",
+                        p.name()
+                    );
+                }
+            }
+        }
+
         let registry = Self { plugins, settings };
         // Настройки проверяем сразу: ошибка видна при запуске, а не при
         // первом переключении на этот макет.
+        registry.new_extensions()?;
         let layouts = registry.layouts();
         if layouts.is_empty() {
             bail!("ни один включённый плагин не даёт макет: окна некуда ставить");
@@ -132,6 +172,31 @@ impl Registry {
         } else {
             bail!("макета «{name}» нет; есть: {}", self.layouts().join(", "))
         }
+    }
+
+    /// Дополнения включённых плагинов, по одному на сеанс.
+    pub fn new_extensions(&self) -> Result<Vec<Loaded>> {
+        self.plugins
+            .iter()
+            .filter_map(|p| Some((p, p.extension()?)))
+            .map(|(p, factory)| {
+                let extension = factory(&self.settings[p.name()])
+                    .map_err(|e| anyhow!(e))
+                    .with_context(|| format!("настройки [{}]", p.name()))?;
+                Ok(Loaded {
+                    plugin: p.name(),
+                    extension,
+                })
+            })
+            .collect()
+    }
+
+    /// Плагин, чьё дополнение выполняет действие `name`.
+    pub fn action_owner(&self, name: &str) -> Option<&'static str> {
+        self.plugins
+            .iter()
+            .find(|p| p.extension().is_some() && p.actions().contains(&name))
+            .map(|p| p.name())
     }
 
     /// Знает ли какой-нибудь включённый плагин эту команду.
