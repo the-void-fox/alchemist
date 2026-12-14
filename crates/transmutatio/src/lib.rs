@@ -105,6 +105,23 @@ pub struct MotionConfig {
 }
 
 impl MotionConfig {
+    /// Заданное в `over` — поверх своего: так складываются слои из
+    /// нескольких мест (правила окон, слои конфига).
+    pub fn merge(&mut self, over: &MotionConfig) {
+        if over.enabled.is_some() {
+            self.enabled = over.enabled;
+        }
+        if over.duration.is_some() {
+            self.duration = over.duration;
+        }
+        if over.curve.is_some() {
+            self.curve = over.curve;
+        }
+        if over.slowdown.is_some() {
+            self.slowdown = over.slowdown;
+        }
+    }
+
     pub fn check(&self) -> Result<(), String> {
         if let Some(curve) = &self.curve {
             curve.check()?;
@@ -307,6 +324,13 @@ mod tests {
             ..Default::default()
         };
         assert!(Motion::default().with([&zero]).start(MS).is_none());
+
+        let mut merged = all.clone();
+        merged.merge(&one);
+        merged.merge(&off);
+        assert_eq!(merged.duration, Some(300));
+        assert_eq!(merged.curve, one.curve);
+        assert_eq!(merged.enabled, Some(false));
     }
 
     #[test]

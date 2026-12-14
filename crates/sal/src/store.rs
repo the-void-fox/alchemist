@@ -104,6 +104,31 @@ impl Values {
     /// Где закреплён ключ, если закреплён он сам, что-то над ним или под ним.
     pub fn locked(&self, key: &str) -> Result<Option<String>> {
         let key = key::parse(key)?;
+        Ok(self.locks()?.and_then(|locks| lock_of(&locks, &key)))
+    }
+
+    /// Все значения без закреплённых в Nix: их программа берёт из конфига,
+    /// даже если в файле Соли они остались с тех пор, как их не закрепили,
+    /// или вписаны руками.
+    pub fn unlocked(&self) -> Result<Value> {
+        let mut values = self.all()?;
+        if let Some(locks) = self.locks()? {
+            strip(&mut values, &locks);
+        }
+        Ok(values)
+    }
+
+    /// [`Values::unlocked`] таблицей TOML — для программ с конфигом в TOML.
+    /// `None` — значений нет.
+    pub fn toml(&self) -> Result<Option<toml::Table>> {
+        Ok(match crate::to_toml(&self.unlocked()?) {
+            Some(toml::Value::Table(table)) if !table.is_empty() => Some(table),
+            _ => None,
+        })
+    }
+
+    /// Закреплённые ключи: дерево JSON, в листьях — «файл:строка».
+    fn locks(&self) -> Result<Option<Value>> {
         let Some(path) = &self.locks else {
             return Ok(None);
         };
@@ -117,7 +142,7 @@ impl Values {
                 });
             }
         };
-        let locks: Value = serde_json::from_str(&text).map_err(|e| Error::Syntax {
+        let locks = serde_json::from_str(&text).map_err(|e| Error::Syntax {
             path: path.clone(),
             error: SyntaxError {
                 line: e.line(),
@@ -125,7 +150,7 @@ impl Values {
                 message: format!("не JSON: {e}"),
             },
         })?;
-        Ok(lock_of(&locks, &key))
+        Ok(Some(locks))
     }
 
     /// Строки для `configuration.nix`:
@@ -350,6 +375,28 @@ fn write(dir: &Path, name: &str, text: &str) -> io::Result<()> {
 }
 
 /// Где закреплён ключ: строка-место на нём, над ним или под ним.
+/// Убрать из значений всё, что закреплено.
+fn strip(values: &mut Value, locks: &Value) {
+    let (Value::Object(values), Value::Object(locks)) = (values, locks) else {
+        return;
+    };
+    for (key, lock) in locks {
+        match lock {
+            Value::Object(_) => {
+                if let Some(value) = values.get_mut(key) {
+                    strip(value, lock);
+                    if value.as_object().is_some_and(Map::is_empty) {
+                        values.remove(key);
+                    }
+                }
+            }
+            _ => {
+                values.remove(key);
+            }
+        }
+    }
+}
+
 fn lock_of(locks: &Value, key: &[String]) -> Option<String> {
     fn first(value: &Value) -> Option<String> {
         match value {
@@ -523,6 +570,19 @@ mod tests {
             values.get::<String>("font.family").unwrap().as_deref(),
             Some("Inter")
         );
+
+        // Записано до того, как закрепили: программа это значение не видит.
+        let text =
+            "{\n  font.size = 20;\n  font.family = \"Inter\";\n  colors.accent = \"#fff\";\n}\n";
+        fs::write(values.path(), text).unwrap();
+        let unlocked = values.unlocked().unwrap();
+        assert_eq!(
+            unlocked,
+            serde_json::json!({"font": {"family": "Inter"}, "colors": {"accent": "#fff"}})
+        );
+        let table = values.toml().unwrap().unwrap();
+        assert_eq!(table["font"]["family"].as_str(), Some("Inter"));
+        assert!(table["font"].get("size").is_none());
     }
 
     #[test]

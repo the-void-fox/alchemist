@@ -20,6 +20,25 @@ pub fn to_nix(value: &Value) -> Result<String> {
     nix::render(value, "").map_err(Error::Value)
 }
 
+/// Значение в TOML. `null` в TOML нет: такой ключ просто не задан.
+pub fn to_toml(value: &Value) -> Option<toml::Value> {
+    Some(match value {
+        Value::Null => return None,
+        Value::Bool(b) => toml::Value::Boolean(*b),
+        Value::Number(n) => match n.as_i64() {
+            Some(i) => toml::Value::Integer(i),
+            None => toml::Value::Float(n.as_f64()?),
+        },
+        Value::String(s) => toml::Value::String(s.clone()),
+        Value::Array(items) => toml::Value::Array(items.iter().filter_map(to_toml).collect()),
+        Value::Object(map) => toml::Value::Table(
+            map.iter()
+                .filter_map(|(k, v)| Some((k.clone(), to_toml(v)?)))
+                .collect(),
+        ),
+    })
+}
+
 /// Значение из текста Nix; только данные.
 pub fn from_nix(text: &str) -> Result<Value, SyntaxError> {
     nix::parse_value(text)

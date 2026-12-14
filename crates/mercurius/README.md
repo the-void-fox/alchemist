@@ -139,7 +139,7 @@ result/bin/mercurius gallery     # окно со всеми виджетами
 | встроенная | [theme.toml](theme.toml) в исходниках |
 | системная | `/etc/xdg/mercurius/theme.toml` (`$XDG_CONFIG_DIRS`); в NixOS её собирает `custom.mercurius.settings` |
 | своя | `~/.config/mercurius/theme.toml` или `--theme ПУТЬ` |
-| выбор в интерфейсе | Соль: `sal/mercurius.nix` (см. [crates/sal](../sal)) |
+| выбор в интерфейсе | Соль: `sal/mercurius.nix` (см. [crates/sal](../sal)), кроме закреплённого в `custom.mercurius.settings` |
 
 Поменяли любой слой — файл, выбор в галерее, `sal set` в терминале или
 систему через `rebuild switch` — и все запущенные программы перерисуются

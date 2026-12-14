@@ -167,13 +167,8 @@ impl ThemeSource {
             }
         }
         if let Some(values) = &self.sal {
-            let over = values
-                .all()
-                .map_err(anyhow::Error::from)
-                .map(|v| match to_toml(&v) {
-                    Some(toml::Value::Table(over)) => Some(over),
-                    _ => None,
-                });
+            // Закреплённое в Nix — из конфига, даже если в Соли осталось.
+            let over = values.toml().map_err(anyhow::Error::from);
             layer(&mut table, &values.path().display().to_string(), over);
         }
         Theme::from_table(table)
@@ -233,26 +228,6 @@ fn layer(table: &mut toml::Table, name: &str, over: Result<Option<toml::Table>>)
         Ok(_) => *table = next,
         Err(e) => warn!("тема: {name} пропущен: {e:#}"),
     }
-}
-
-/// Значения Соли — в TOML. `null` в TOML нет: такой ключ просто не задан.
-fn to_toml(value: &sal::Value) -> Option<toml::Value> {
-    use sal::Value as J;
-    Some(match value {
-        J::Null => return None,
-        J::Bool(b) => toml::Value::Boolean(*b),
-        J::Number(n) => match n.as_i64() {
-            Some(i) => toml::Value::Integer(i),
-            None => toml::Value::Float(n.as_f64()?),
-        },
-        J::String(s) => toml::Value::String(s.clone()),
-        J::Array(items) => toml::Value::Array(items.iter().filter_map(to_toml).collect()),
-        J::Object(map) => toml::Value::Table(
-            map.iter()
-                .filter_map(|(k, v)| Some((k.clone(), to_toml(v)?)))
-                .collect(),
-        ),
-    })
 }
 
 fn merge(base: &mut toml::Table, over: toml::Table) {
