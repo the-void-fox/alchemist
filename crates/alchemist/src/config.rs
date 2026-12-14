@@ -1,18 +1,31 @@
-//! Конфиг в TOML. Встроенный (crates/alchemist/config.toml) читается первым, таблицы из
-//! пользовательского целиком заменяют одноимённые встроенные.
+//! Конфиг в TOML, слоями; каждый следующий главнее:
+//!
+//! 1. встроенный (crates/alchemist/config.toml);
+//! 2. системный: `$XDG_CONFIG_DIRS/alchemist/config.toml`, обычно
+//!    `/etc/xdg/…`; в NixOS его собирает `custom.alchemist.settings`;
+//! 3. свой: `~/.config/alchemist/config.toml` или `--config`;
+//! 4. выбор из интерфейса — Соль, `sal/alchemist.nix` (см. crates/sal).
+//!
+//! Файлы кладутся таблицами: таблица следующего заменяет одноимённую
+//! целиком — так можно убрать встроенное сочетание. Соль кладётся по ключам:
+//! она меняет отдельные значения и не трогает закреплённое в Nix.
 
 use std::{
     collections::BTreeMap,
-    env, fmt, fs,
+    env, fmt, fs, io,
     path::{Path, PathBuf},
     str::FromStr,
 };
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
+use tracing::{debug, warn};
 
 use crate::{
-    animation::AnimationConfig, idle::IdleConfig, ipc::IpcConfig, rules::RuleConfig,
+    animation::AnimationConfig,
+    idle::IdleConfig,
+    ipc::IpcConfig,
+    rules::{RuleConfig, Rules},
     xwayland::XwaylandConfig,
 };
 
@@ -219,22 +232,125 @@ pub enum Modifier {
     Ctrl,
 }
 
-/// Читает конфиг. Возвращает и путь к пользовательскому, если он был.
-pub fn load(explicit: Option<&Path>) -> Result<(Config, Option<PathBuf>)> {
-    let path = match explicit {
-        Some(path) => Some(path.to_path_buf()),
-        None => user_path().filter(|p| p.exists()),
-    };
-    let Some(path) = path else {
-        return Ok((merge(None).context("ошибка во встроенном конфиге")?, None));
-    };
-    let text =
-        fs::read_to_string(&path).with_context(|| format!("не прочитать {}", path.display()))?;
-    let config = merge(Some(&text)).with_context(|| format!("ошибка в {}", path.display()))?;
-    Ok((config, Some(path)))
+/// Откуда берётся конфиг: слои из описания модуля.
+pub struct Source {
+    /// Системные файлы, от менее важного к более важному.
+    system: Vec<PathBuf>,
+    user: Option<PathBuf>,
+    /// `--config`: файл обязан быть.
+    explicit: bool,
+    sal: Option<sal::Values>,
 }
 
-/// Встроенный конфиг, поверх него — таблицы пользовательского.
+impl Source {
+    pub fn new(explicit: Option<&Path>) -> Self {
+        let dirs = env::var("XDG_CONFIG_DIRS")
+            .ok()
+            .filter(|d| !d.is_empty())
+            .unwrap_or_else(|| "/etc/xdg".into());
+        // Первая папка в списке главнее: идём с конца.
+        let system = dirs
+            .split(':')
+            .filter(|d| Path::new(d).is_absolute())
+            .rev()
+            .map(|d| Path::new(d).join("alchemist/config.toml"))
+            .collect();
+        let sal = sal::Values::open("alchemist")
+            .inspect_err(|e| warn!("Соль: {e}"))
+            .ok();
+        Self {
+            system,
+            user: explicit.map(Path::to_path_buf).or_else(user_path),
+            explicit: explicit.is_some(),
+            sal,
+        }
+    }
+
+    /// Слои, которые есть сейчас: для `--check`.
+    pub fn layers(&self) -> Vec<PathBuf> {
+        let sal = self.sal.as_ref().map(sal::Values::path);
+        (self.system.iter().chain(&self.user).cloned())
+            .chain(sal)
+            .filter(|p| p.exists())
+            .collect()
+    }
+
+    /// Конфиг из всех слоёв и таблица, из которой он разобран: по ней видно,
+    /// что поменялось. Ошибка в файле — ошибка; Соль с ошибкой
+    /// пропускается: её пишут программы, и запуск от неё зависеть не должен.
+    pub fn load(&self) -> Result<(Config, toml::Table)> {
+        let mut table: toml::Table = DEFAULT.parse().context("встроенный конфиг")?;
+        let mut config = parse(table.clone()).context("ошибка во встроенном конфиге")?;
+        for path in self.system.iter().chain(&self.user) {
+            let required = self.explicit && self.user.as_ref() == Some(path);
+            let text = match fs::read_to_string(path) {
+                Ok(text) => text,
+                Err(e) if e.kind() == io::ErrorKind::NotFound && !required => continue,
+                Err(e) => {
+                    return Err(e).with_context(|| format!("не прочитать {}", path.display()));
+                }
+            };
+            let error = || format!("ошибка в {}", path.display());
+            let over: toml::Table = text.parse().with_context(error)?;
+            for (key, value) in over {
+                table.insert(key, value);
+            }
+            config = parse(table.clone()).with_context(error)?;
+        }
+        if let Some(values) = &self.sal {
+            let name = values.path().display().to_string();
+            match values.toml() {
+                Ok(Some(over)) => {
+                    let mut next = table.clone();
+                    merge_keys(&mut next, over);
+                    match parse(next.clone()) {
+                        Ok(with) => (table, config) = (next, with),
+                        Err(e) => warn!("конфиг: {name} пропущен: {e:#}"),
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => warn!("конфиг: {name} пропущен: {e}"),
+            }
+        }
+        Ok((config, table))
+    }
+
+    /// За чем следить: файлы всех слоёв и, в NixOS, смена системы — после
+    /// `rebuild switch` путь в /etc/xdg прежний, а за ним уже новый файл.
+    pub fn watch(&self) -> Vec<sal::Watch> {
+        let mut watches = Vec::new();
+        let mut add = |what: &Path, watch: Result<sal::Watch>| match watch {
+            Ok(watch) => watches.push(watch),
+            Err(e) => debug!("конфиг: не следить за {}: {e:#}", what.display()),
+        };
+        for path in self.system.iter().chain(&self.user) {
+            add(path, sal::Watch::file(path).map_err(Into::into));
+        }
+        let system = Path::new("/run/current-system");
+        if system.exists() {
+            add(system, sal::Watch::file(system).map_err(Into::into));
+        }
+        if let Some(values) = &self.sal {
+            add(&values.path(), values.watch().map_err(Into::into));
+        }
+        watches
+    }
+}
+
+/// Ключи `over` поверх `base`; вложенные таблицы — тоже по ключам.
+fn merge_keys(base: &mut toml::Table, over: toml::Table) {
+    for (key, value) in over {
+        match (base.get_mut(&key), value) {
+            (Some(toml::Value::Table(base)), toml::Value::Table(over)) => merge_keys(base, over),
+            (_, value) => {
+                base.insert(key, value);
+            }
+        }
+    }
+}
+
+/// Встроенный конфиг, поверх него — таблицы `user`.
+#[cfg(test)]
 pub fn merge(user: Option<&str>) -> Result<Config> {
     let mut table: toml::Table = DEFAULT.parse()?;
     if let Some(text) = user {
@@ -243,10 +359,16 @@ pub fn merge(user: Option<&str>) -> Result<Config> {
             table.insert(key, value);
         }
     }
+    parse(table)
+}
+
+/// Конфиг из таблицы, с проверками, которые serde не делает.
+fn parse(table: toml::Table) -> Result<Config> {
     let config: Config = toml::Value::Table(table).try_into()?;
     if let Err(e) = config.animations.check() {
         bail!(e);
     }
+    Rules::compile(&config.rules)?;
     for (name, pointer) in [
         ("mouse", &config.input.mouse),
         ("touchpad", &config.input.touchpad),
@@ -328,23 +450,94 @@ mod tests {
 
     #[test]
     fn animations() {
-        use crate::animation::{Curve, Named, Slide};
+        use crate::animation::Slide;
 
         let config = merge(None).unwrap();
-        assert!(config.animations.enabled);
+        assert!(config.animations.motion("open", None).enabled);
         let config = merge(Some(
-            "[animations]\ncurve = [0.05, 0.9, 0.1, 1.05]\nworkspace-slide = \"vertical\"\n",
+            "[animations]\nworkspace-slide = \"vertical\"\n[animations.default]\ncurve = [0.05, 0.9, 0.1, 1.05]\n",
         ))
         .unwrap();
         let a = &config.animations;
-        assert_eq!(a.curve, Curve::Bezier([0.05, 0.9, 0.1, 1.05]));
         assert_eq!(a.workspace_slide, Slide::Vertical);
-        // Чего нет в таблице — по умолчанию.
-        assert_eq!(a.windows, 250);
-        let config = merge(Some("[animations]\ncurve = \"ease-out-expo\"\n")).unwrap();
-        assert_eq!(config.animations.curve, Curve::Named(Named::EaseOutExpo));
-        assert!(merge(Some("[animations]\ncurve = \"bounce\"\n")).is_err());
-        assert!(merge(Some("[animations]\nslowdown = 0\n")).is_err());
+        // Своя таблица заменила встроенную, длительности видов — свои.
+        assert_eq!(a.motion("move", None).duration.as_millis(), 250);
+        assert!(merge(Some("[animations.default]\ncurve = \"bounce\"\n")).is_err());
+        assert!(merge(Some("[animations.default]\nslowdown = 0\n")).is_err());
+        assert!(merge(Some("[animations.resize]\nduration = 9\n")).is_err());
+        // Старый плоский вид — ошибка, а не тихо пропущенная настройка.
+        assert!(merge(Some("[animations]\nwindows = 250\n")).is_err());
+    }
+
+    /// Папка во временном каталоге, стирается в конце.
+    struct Dir(PathBuf);
+
+    impl Dir {
+        fn new(name: &str) -> Self {
+            let dir = env::temp_dir().join(format!("alchemist-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn layers_go_system_user_sal() {
+        let dir = Dir::new("config-layers");
+        let system = dir.0.join("system.toml");
+        let user = dir.0.join("user.toml");
+        fs::write(
+            &system,
+            "[layout]\ndefault = \"tiling\"\n\n[animations.default]\nduration = 100\ncurve = \"linear\"\n",
+        )
+        .unwrap();
+        fs::write(&user, "[animations.open]\nduration = 50\n").unwrap();
+        let values = sal::Values::in_dir("alchemist", dir.0.join("sal"))
+            .unwrap()
+            .with_locks(dir.0.join("alchemist.locks.json"));
+        values.set("animations.open.enabled", &false).unwrap();
+        values.set("input.focus-follows-mouse", &false).unwrap();
+        fs::write(
+            dir.0.join("alchemist.locks.json"),
+            r#"{"input": {"focus-follows-mouse": "configuration.nix:7"}}"#,
+        )
+        .unwrap();
+        let source = Source {
+            system: vec![system],
+            user: Some(user.clone()),
+            explicit: false,
+            sal: Some(values),
+        };
+        let (config, _) = source.load().unwrap();
+        assert_eq!(config.layout.default, "tiling");
+        // Своя таблица [animations] заменила системную целиком.
+        let open = config.animations.motion("open", None);
+        assert_eq!(open.duration.as_millis(), 50);
+        assert_eq!(
+            open.curve,
+            crate::animation::Curve::Named(crate::animation::Named::EaseOutQuint)
+        );
+        // Соль — по ключам, кроме закреплённого.
+        assert!(!open.enabled);
+        assert!(config.input.focus_follows_mouse);
+
+        // Сломанная Соль пропускается, сломанный файл — ошибка.
+        let sal = source.sal.as_ref().unwrap();
+        fs::write(sal.path(), "{ animations.open.duration = \"долго\"; }\n").unwrap();
+        let (config, _) = source.load().unwrap();
+        assert_eq!(
+            config.animations.motion("open", None).duration.as_millis(),
+            50
+        );
+        fs::write(&user, "[animations.open]\nduratoin = 5\n").unwrap();
+        let error = format!("{:#}", source.load().unwrap_err());
+        assert!(error.contains("user.toml"), "{error}");
     }
 
     #[test]

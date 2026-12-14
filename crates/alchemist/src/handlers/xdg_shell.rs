@@ -39,9 +39,6 @@ impl XdgShellHandler for Alchemist {
         // буфер), и к закрытию снимать уже нечего. Снимаем до того, как
         // пустой буфер примут.
         add_pre_commit_hook::<Self, _>(surface.wl_surface(), |state, _, surface| {
-            if !state.animator.wants_close() {
-                return;
-            }
             let unmapping = with_states(surface, |states| {
                 matches!(
                     states
@@ -54,6 +51,7 @@ impl XdgShellHandler for Alchemist {
             });
             if unmapping
                 && let Some((id, _)) = state.window_by_surface(surface)
+                && state.animator.wants_close(id)
                 && let Some(snapshot) = state.snapshot(id)
             {
                 state.animator.snapshots.insert(id, snapshot);

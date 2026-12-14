@@ -138,6 +138,7 @@ let accent: Option<String> = values.get("colors.accent")?;
 values.set("colors.accent", "#7aa2f7")?;
 values.forget("colors.accent")?;
 values.locked("font.size")?;       // Some(«configuration.nix:42»)
+values.unlocked()?;                // всё, кроме закреплённого в Nix
 let watch = values.watch()?;       // дескриптор для цикла событий
 let state = sal::State::open("alchemist")?;
 print!("{}", values.freeze()?);    // custom.mercurius.settings = { … };
@@ -165,9 +166,13 @@ inotify. Утилита `sal` нужна для скриптов и провер
    `alchemist freeze` печатает это правилами `[[rules]]`: формат правил
    знает сама программа, а `sal freeze --state` печатает строки Nix как
    есть.
-3. **Значения → Alchemist.** Значения Соли поверх `config.toml`. Здесь же
-   его анимации переходят на слои, как у Mercurius: умолчание → вид →
-   окно по `[[rules]]`.
+3. **Значения → Alchemist.** Значения Соли поверх `config.toml`, на ходу.
+   Его анимации — слоями, как у Mercurius: умолчание → вид → окно по
+   `[[rules]]`. В Nix — `custom.alchemist.settings`, как у Mercurius.
+
+Закреплённое в Nix программа берёт из конфига, даже если в файле Соли
+осталось старое значение или его вписали руками: `Values::unlocked()`
+отдаёт значения без закреплённых, `Values::toml()` — их же таблицей TOML.
 
 ## Этапы
 

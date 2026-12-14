@@ -47,7 +47,9 @@ alchemist — Wayland-композитор, в котором раскладку
 Запущенный в графическом сеансе — открывается окном внутри него.
 Ctrl+Alt+F1…F12 переключают консоли, Mod+Shift+E — выход.
 
-Конфиг по умолчанию: $XDG_CONFIG_HOME/alchemist/config.toml.
+Конфиг по умолчанию: $XDG_CONFIG_HOME/alchemist/config.toml, поверх
+системного (/etc/xdg/alchemist/config.toml); выбор из интерфейса — в Соли
+(sal/alchemist.nix). Поменяли — применится на ходу, что можно.
 Подробнее в журнале: RUST_LOG=debug.";
 
 struct Args {
@@ -113,7 +115,8 @@ fn main() -> Result<()> {
     // До видеокарты и её потоков: маску сигналов они унаследуют.
     let signals = signals::block()?;
 
-    let (config, path) = config::load(args.config.as_deref())?;
+    let source = config::Source::new(args.config.as_deref());
+    let (config, table) = source.load()?;
     let registry = Registry::load(&config)?;
     let layouts = registry.resolve(&config.layout)?;
     // Внутри другого композитора Super занят им: Mod по умолчанию — Alt.
@@ -122,9 +125,9 @@ fn main() -> Result<()> {
     let binds = binds::parse(&config.binds, modkey, &registry)?;
 
     if args.check {
-        match &path {
-            Some(path) => println!("конфиг: {}", path.display()),
-            None => println!("конфиг: встроенный"),
+        println!("конфиг: встроенный");
+        for layer in source.layers() {
+            println!("  поверх: {}", layer.display());
         }
         println!("плагины:");
         for plugin in plugins::built() {
@@ -155,6 +158,9 @@ fn main() -> Result<()> {
         decorations: config.decorations,
         idle: config.idle,
         rules: rules::Rules::compile(&config.rules)?,
+        source,
+        table,
+        nested,
     };
     let mut state = Alchemist::new(&mut event_loop, display, setup)?;
     if nested {
@@ -164,6 +170,8 @@ fn main() -> Result<()> {
     }
 
     signals::listen(signals, &state.loop_handle)?;
+    // Поменялся слой конфига — применить на ходу, что можно.
+    state.watch_config();
 
     // Отсчёт бездействия — с запуска, а не с первого движения мыши.
     state.arm_idle_timer();

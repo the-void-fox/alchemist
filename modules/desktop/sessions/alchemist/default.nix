@@ -1,16 +1,25 @@
 # Alchemist — свой композитор (crates/alchemist): раскладку окон дают
 # плагины. X11 — через xwayland-satellite, путь к нему зашит в пакет.
 # Скриншоты и трансляция экрана — его wlr-screencopy через портал wlroots.
-# Мониторы, клавиши и бездействие — в
-# ~/.config/alchemist/config.toml, образец — crates/alchemist/config.toml.
+# Конфиг — слоями (crates/alchemist/src/config.rs): custom.alchemist.settings
+# собирается в /etc/xdg/alchemist/config.toml, поверх —
+# ~/.config/alchemist/config.toml (там мониторы, клавиши, бездействие;
+# образец — crates/alchemist/config.toml), поверх — выбор из интерфейса
+# (Соль, sal/alchemist.nix). Он же приходит и сюда, с приоритетом ниже
+# строк configuration.nix.
 {
   config,
   lib,
+  options,
   pkgs,
   ...
 }:
 
 let
+  cfg = config.custom.alchemist;
+  sal = import ../../../system/sal/lib.nix { inherit lib; };
+  toml = pkgs.formats.toml { };
+
   # Сессия с выводом в журнал: journalctl --user -t alchemist
   session = pkgs.runCommand "alchemist-session" {
     passthru.providedSessions = [ "alchemist" ];
@@ -27,7 +36,30 @@ let
   '';
 in
 {
+  imports = [ (sal.module "alchemist") ];
+
+  options.custom.alchemist.settings = lib.mkOption {
+    inherit (toml) type;
+    default = { };
+    example = {
+      animations.default.enabled = false;
+      input.focus-follows-mouse = false;
+    };
+    description = ''
+      Конфиг Alchemist, ключи как в crates/alchemist/config.toml. Что задано
+      здесь, закреплено: интерфейс показывает это, но не меняет. Своя таблица
+      в ~/.config/alchemist/config.toml заменяет одноимённую отсюда целиком.
+    '';
+  };
+
   config = lib.mkIf (lib.elem "alchemist" config.custom.desktop.sessions) {
+    environment.etc."xdg/alchemist/config.toml" = lib.mkIf (cfg.settings != { }) {
+      source = toml.generate "alchemist-config.toml" cfg.settings;
+    };
+    environment.etc."sal/alchemist.locks.json".text = builtins.toJSON (
+      sal.locks options.custom.alchemist.settings
+    );
+
     environment.systemPackages = [
       pkgs.alchemist
       # Блокировщик по умолчанию ([idle] lock-command, Mod+Escape), пока нет

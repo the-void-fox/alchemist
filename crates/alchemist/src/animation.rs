@@ -5,7 +5,10 @@
 //! сдвигом, прозрачностью или масштабом, и каждый кадр сдвиг меньше. Кончились
 //! анимации — кончились и лишние кадры.
 
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    time::Duration,
+};
 
 use alchemist_api::WindowId;
 use serde::Deserialize;
@@ -14,50 +17,77 @@ use smithay::{
     desktop::Window,
     utils::{Logical, Point, Rectangle},
 };
-pub use transmutatio::{Animation, Curve, Named};
+pub use transmutatio::{Animation, Curve, Motion, MotionConfig, Named};
 
 /// Какой кажется окно в начале появления и в конце закрытия.
 pub const ZOOM_FROM: f64 = 0.92;
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-pub struct AnimationConfig {
-    pub enabled: bool,
-    pub curve: Curve,
-    /// Миллисекунды; 0 — без этой анимации.
-    pub windows: u64,
-    pub workspaces: u64,
-    pub open: u64,
-    pub close: u64,
-    pub workspace_slide: Slide,
-    /// Во сколько раз замедлить всё: разглядеть и настроить.
-    pub slowdown: f64,
-}
+/// Виды анимаций: окно едет на новое место, появляется, закрывается;
+/// монитор сменяет стол.
+pub const KINDS: [&str; 4] = ["move", "open", "close", "workspace"];
+/// Что можно поменять одному окну в `[[rules]]`.
+pub const WINDOW_KINDS: [&str; 3] = ["move", "open", "close"];
 
-impl Default for AnimationConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            curve: Curve::Named(Named::EaseOutQuint),
-            windows: 250,
-            workspaces: 300,
-            open: 200,
-            close: 180,
-            workspace_slide: Slide::Horizontal,
-            slowdown: 1.0,
-        }
-    }
+/// Слои по имени: `default` и виды.
+pub type Layers = BTreeMap<String, MotionConfig>;
+
+/// `[animations]`: слои, как `motion` у Mercurius. Каждый следующий
+/// главнее: `default` → вид → `default` окна из `[[rules]]` → его вид.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct AnimationConfig {
+    /// Куда уезжает стол.
+    pub workspace_slide: Slide,
+    #[serde(flatten)]
+    pub layers: Layers,
 }
 
 impl AnimationConfig {
     pub fn check(&self) -> Result<(), String> {
-        if !(0.05..=20.0).contains(&self.slowdown) {
+        check_layers(&self.layers, &KINDS, "[animations]")
+    }
+
+    /// Анимация вида `kind`; `window` — слои окна из правил.
+    pub fn motion(&self, kind: &str, window: Option<&Layers>) -> Motion {
+        let names = ["default", kind];
+        let mut layers: Vec<&MotionConfig> =
+            names.iter().filter_map(|n| self.layers.get(*n)).collect();
+        if let Some(window) = window {
+            layers.extend(names.iter().filter_map(|n| window.get(*n)));
+        }
+        base(kind).with(layers)
+    }
+}
+
+/// Слои только с известными именами, и каждый — в порядке.
+pub fn check_layers(layers: &Layers, kinds: &[&str], what: &str) -> Result<(), String> {
+    for (name, layer) in layers {
+        if name != "default" && !kinds.contains(&name.as_str()) {
             return Err(format!(
-                "[animations] slowdown = {}: нужно от 0.05 до 20",
-                self.slowdown
+                "{what}: анимации «{name}» нет; есть default, {}",
+                kinds.join(", ")
             ));
         }
-        self.curve.check().map_err(|e| format!("[animations] {e}"))
+        layer.check().map_err(|e| format!("{what} {name}: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Что задано, пока конфиг молчит: своя длительность у каждого вида. В
+/// коде, а не во встроенном конфиге: своя таблица `[animations]` заменяет
+/// встроенную целиком, и длительности не должны пропасть.
+fn base(kind: &str) -> Motion {
+    let ms = match kind {
+        "move" => 250,
+        "close" => 180,
+        "workspace" => 300,
+        _ => 200,
+    };
+    Motion {
+        enabled: true,
+        duration: Duration::from_millis(ms),
+        curve: Curve::Named(Named::EaseOutQuint),
+        slowdown: 1.0,
     }
 }
 
@@ -110,6 +140,8 @@ impl Switch {
 #[derive(Default)]
 pub struct Animator {
     pub config: AnimationConfig,
+    /// Слои окон из `[[rules]]`.
+    windows: HashMap<WindowId, Layers>,
     moves: HashMap<WindowId, Move>,
     /// Где макет поставил окно в прошлый раз.
     placed: HashMap<WindowId, (f64, f64)>,
@@ -129,15 +161,18 @@ impl Animator {
         }
     }
 
-    fn animation(&self, ms: u64, now: Duration) -> Option<Animation> {
-        if !self.config.enabled || ms == 0 {
-            return None;
+    fn motion(&self, kind: &str, id: Option<WindowId>) -> Motion {
+        let window = id.and_then(|id| self.windows.get(&id));
+        self.config.motion(kind, window)
+    }
+
+    /// Слои окна из правил: с ними оно появится, поедет и закроется.
+    pub fn set_window(&mut self, id: WindowId, layers: Layers) {
+        if layers.is_empty() {
+            self.windows.remove(&id);
+        } else {
+            self.windows.insert(id, layers);
         }
-        Some(Animation::new(
-            now,
-            Duration::from_secs_f64(ms as f64 / 1000.0 * self.config.slowdown),
-            self.config.curve,
-        ))
     }
 
     /// Макет поставил окно в `to`. Окно было на экране и стояло в другом
@@ -157,7 +192,7 @@ impl Animator {
     pub fn moved(&mut self, id: WindowId, old: (f64, f64), new: (f64, f64), now: Duration) {
         let (dx, dy) = self.offset(id, now);
         let from = (old.0 + dx - new.0, old.1 + dy - new.1);
-        match self.animation(self.config.windows, now) {
+        match self.motion("move", Some(id)).start(now) {
             Some(anim) if from.0.abs() >= 0.5 || from.1.abs() >= 0.5 => {
                 self.moves.insert(id, Move { from, anim });
             }
@@ -181,7 +216,7 @@ impl Animator {
     }
 
     pub fn opened(&mut self, id: WindowId, now: Duration) {
-        if let Some(anim) = self.animation(self.config.open, now) {
+        if let Some(anim) = self.motion("open", Some(id)).start(now) {
             self.opening.insert(id, anim);
         }
     }
@@ -191,13 +226,13 @@ impl Animator {
         self.opening.get(&id).map(|a| a.progress(now))
     }
 
-    /// Нужны ли снимки закрывающихся окон.
-    pub fn wants_close(&self) -> bool {
-        self.config.enabled && self.config.close > 0
+    /// Нужен ли снимок окна, чтобы оно растаяло при закрытии.
+    pub fn wants_close(&self, id: WindowId) -> bool {
+        !self.motion("close", Some(id)).length().is_zero()
     }
 
-    pub fn closed(&mut self, snapshot: Snapshot, workspace: usize, now: Duration) {
-        if let Some(anim) = self.animation(self.config.close, now) {
+    pub fn closed(&mut self, id: WindowId, snapshot: Snapshot, workspace: usize, now: Duration) {
+        if let Some(anim) = self.motion("close", Some(id)).start(now) {
             self.closing.push(Closing {
                 snapshot,
                 workspace,
@@ -213,7 +248,7 @@ impl Animator {
         direction: f64,
         now: Duration,
     ) {
-        match self.animation(self.config.workspaces, now) {
+        match self.motion("workspace", None).start(now) {
             Some(anim) => {
                 let vertical = self.config.workspace_slide == Slide::Vertical;
                 self.switches.insert(
@@ -234,6 +269,7 @@ impl Animator {
 
     /// Окна больше нет: всё, что о нём помнили, — не нужно.
     pub fn forget(&mut self, id: WindowId) {
+        self.windows.remove(&id);
         self.moves.remove(&id);
         self.placed.remove(&id);
         self.opening.remove(&id);
@@ -285,13 +321,17 @@ mod tests {
         assert!((line.at(0.3) - 0.3).abs() < 1e-6);
     }
 
+    fn config(toml: &str) -> AnimationConfig {
+        let config: AnimationConfig = toml::from_str(toml).unwrap();
+        config.check().unwrap();
+        config
+    }
+
     #[test]
     fn move_fades_to_target_and_retargets_without_jump() {
-        let mut a = Animator::new(AnimationConfig {
-            curve: Curve::Named(Named::Linear),
-            windows: 100,
-            ..AnimationConfig::default()
-        });
+        let mut a = Animator::new(config(
+            "[default]\ncurve = \"linear\"\n[move]\nduration = 100\n",
+        ));
         let id = WindowId(1);
         a.moved(id, (100.0, 0.0), (0.0, 0.0), Duration::ZERO);
         assert_eq!(a.offset(id, Duration::ZERO), (100.0, 0.0));
@@ -321,19 +361,13 @@ mod tests {
 
     #[test]
     fn disabled_or_zero_means_instant() {
-        let mut a = Animator::new(AnimationConfig {
-            enabled: false,
-            ..AnimationConfig::default()
-        });
+        let mut a = Animator::new(config("[default]\nenabled = false\n"));
         a.moved(WindowId(1), (100.0, 0.0), (0.0, 0.0), Duration::ZERO);
         a.opened(WindowId(1), Duration::ZERO);
         assert!(!a.active());
+        assert!(!a.wants_close(WindowId(1)));
 
-        let mut a = Animator::new(AnimationConfig {
-            open: 0,
-            slowdown: 2.0,
-            ..AnimationConfig::default()
-        });
+        let mut a = Animator::new(config("[default]\nslowdown = 2.0\n[open]\nduration = 0\n"));
         a.opened(WindowId(1), Duration::ZERO);
         assert!(!a.active());
         a.moved(WindowId(1), (100.0, 0.0), (0.0, 0.0), Duration::ZERO);
@@ -345,17 +379,41 @@ mod tests {
     }
 
     #[test]
+    fn layers_go_down_to_one_window() {
+        let mut a = Animator::new(config(
+            "workspace-slide = \"vertical\"\n[default]\nduration = 100\n[close]\nduration = 50\n",
+        ));
+        assert_eq!(a.config.workspace_slide, Slide::Vertical);
+        let (plain, quiet) = (WindowId(1), WindowId(2));
+        // У одного окна своё: не появляется плавно, закрывается дольше.
+        let own: Layers =
+            toml::from_str("[open]\nenabled = false\n[default]\nduration = 400\n").unwrap();
+        a.set_window(quiet, own);
+        assert_eq!(a.motion("close", Some(plain)).duration, 50 * MS);
+        assert_eq!(a.motion("close", Some(quiet)).duration, 400 * MS);
+        a.opened(quiet, Duration::ZERO);
+        assert!(!a.active());
+        a.opened(plain, Duration::ZERO);
+        assert!(a.active());
+        // Окна нет — его слоёв тоже.
+        a.forget(quiet);
+        assert_eq!(a.motion("close", Some(quiet)).duration, 50 * MS);
+        // Своя таблица без длительностей — у видов свои, из кода.
+        let a = Animator::new(config("[default]\ncurve = \"linear\"\n"));
+        assert_eq!(a.motion("workspace", None).duration, 300 * MS);
+        assert_eq!(a.motion("move", None).duration, 250 * MS);
+    }
+
+    #[test]
     fn config_checks() {
         assert!(AnimationConfig::default().check().is_ok());
-        let bad = AnimationConfig {
-            curve: Curve::Bezier([1.5, 0.0, 0.5, 1.0]),
-            ..AnimationConfig::default()
+        let bad = |text: &str| {
+            let config: AnimationConfig = toml::from_str(text).unwrap();
+            config.check().is_err()
         };
-        assert!(bad.check().is_err());
-        let bad = AnimationConfig {
-            slowdown: 0.0,
-            ..AnimationConfig::default()
-        };
-        assert!(bad.check().is_err());
+        assert!(bad("[default]\ncurve = [1.5, 0.0, 0.5, 1.0]\n"));
+        assert!(bad("[move]\nslowdown = 0.0\n"));
+        assert!(bad("[resize]\nduration = 10\n"));
+        assert!(toml::from_str::<AnimationConfig>("[open]\nduratoin = 10\n").is_err());
     }
 }

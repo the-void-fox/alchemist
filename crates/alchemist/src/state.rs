@@ -58,8 +58,9 @@ use tracing::{debug, info, trace, warn};
 use crate::{
     animation::{AnimationConfig, Animator},
     backend::Backend,
+    binds,
     binds::{Action, Bind, Mods},
-    config::{Decorations, InputConfig, PointerConfig},
+    config::{self, Decorations, InputConfig, PointerConfig},
     handlers::session_lock::{Lock, LockSurfaces},
     idle::{Idle, IdleConfig},
     ipc::{self, Ipc},
@@ -73,6 +74,10 @@ use crate::{
     workspace::{Cover, Env, Kind, Workspace},
     xwayland::Xwayland,
 };
+
+/// Таблицы конфига, которые применяются на ходу (`[input]` — кроме мыши и
+/// тачпада).
+const LIVE: [&str; 4] = ["animations", "binds", "input", "rules"];
 
 /// Рабочих столов — по цифрам на клавиатуре.
 pub const WORKSPACES: usize = 9;
@@ -89,6 +94,11 @@ pub struct Setup {
     pub decorations: Decorations,
     pub idle: IdleConfig,
     pub rules: Rules,
+    /// Откуда конфиг и таблица, из которой он разобран.
+    pub source: config::Source,
+    pub table: toml::Table,
+    /// Внутри другого композитора: Mod по умолчанию — Alt.
+    pub nested: bool,
 }
 
 pub struct Alchemist {
@@ -161,6 +171,10 @@ pub struct Alchemist {
     rules: Rules,
     /// Где плавающие окна стояли в прошлый раз (memory.rs).
     memory: Option<Memory>,
+    /// Слои конфига; поменялся какой-то — применить на ходу.
+    config_source: config::Source,
+    config_table: toml::Table,
+    nested: bool,
     /// Окна, чьё место не запоминаем: так велит правило.
     forgetful: HashSet<WindowId>,
     /// Окно попросило весь экран (или развернуться) раньше, чем появилось
@@ -289,6 +303,9 @@ impl Alchemist {
             geometries: HashMap::new(),
             rules: setup.rules,
             memory: Memory::open(),
+            config_source: setup.source,
+            config_table: setup.table,
+            nested: setup.nested,
             forgetful: HashSet::new(),
             wanted_cover: HashMap::new(),
             next_window: 1,
@@ -451,6 +468,8 @@ impl Alchemist {
             })
             .unwrap_or(self.active);
         debug!(?info, ws = ws + 1, floating, ?cover, ?place, "новое окно");
+        // Анимации окна — свои, если так велят правила.
+        self.animator.set_window(id, decision.animations);
         let kind = Kind {
             floating,
             cover,
@@ -570,7 +589,7 @@ impl Alchemist {
     /// Окно закрылось.
     pub fn window_destroyed(&mut self, id: WindowId) {
         // Картинку — пока окно ещё есть: она растает на его месте.
-        if self.animator.wants_close()
+        if self.animator.wants_close(id)
             && let Some(ws) = self.workspace_of(id)
         {
             let snapshot = self
@@ -580,7 +599,7 @@ impl Alchemist {
                 .or_else(|| self.snapshot(id));
             if let Some(snapshot) = snapshot {
                 let now = self.now();
-                self.animator.closed(snapshot, ws, now);
+                self.animator.closed(id, snapshot, ws, now);
             }
         }
         self.animator.forget(id);
@@ -601,6 +620,104 @@ impl Alchemist {
         } else {
             self.relayout();
         }
+    }
+
+    // ── Конфиг на ходу ──────────────────────────────────────────────────
+
+    /// Следить за слоями конфига: файлы, Соль, смена системы.
+    pub fn watch_config(&mut self) {
+        for watch in self.config_source.watch() {
+            let source = Generic::new(watch, Interest::READ, Mode::Level);
+            let added = self.loop_handle.insert_source(source, |_, watch, state| {
+                if watch.as_ref().changed().unwrap_or(true) {
+                    state.reload_config();
+                }
+                Ok(PostAction::Continue)
+            });
+            if let Err(e) = added {
+                warn!("конфиг: слежка не включилась: {e}");
+            }
+        }
+    }
+
+    /// Слой конфига поменялся. На ходу применяются анимации, правила (для
+    /// новых окон), сочетания и `[input]`, кроме мыши и тачпада; остальное —
+    /// после перезапуска, о чём скажет журнал. Конфиг с ошибкой не
+    /// применяется вовсе: работает прежний.
+    pub fn reload_config(&mut self) {
+        let (config, table) = match self.config_source.load() {
+            Ok(loaded) => loaded,
+            Err(e) => {
+                warn!("конфиг не применён: {e:#}");
+                return;
+            }
+        };
+        if table == self.config_table {
+            return;
+        }
+        let old = std::mem::replace(&mut self.config_table, table);
+        let new = &self.config_table;
+        let changed = |key: &str| old.get(key) != new.get(key);
+        let input =
+            |table: &toml::Table, key: &str| table.get("input").and_then(|i| i.get(key)).cloned();
+        let input_changed = |key: &str| input(&old, key) != input(new, key);
+        let mut later: Vec<String> = old
+            .keys()
+            .chain(new.keys())
+            .filter(|key| changed(key) && !LIVE.contains(&key.as_str()))
+            .map(|key| key.to_string())
+            .collect();
+        later.sort();
+        later.dedup();
+        for key in ["mouse", "touchpad"] {
+            if input_changed(key) {
+                later.push(format!("input.{key}"));
+            }
+        }
+        let keyboard_changed = [
+            "xkb-layout",
+            "xkb-variant",
+            "xkb-options",
+            "repeat-delay",
+            "repeat-rate",
+        ]
+        .into_iter()
+        .any(input_changed);
+
+        self.animator.config = config.animations;
+        match Rules::compile(&config.rules) {
+            Ok(rules) => self.rules = rules,
+            Err(e) => warn!("правила не применены: {e:#}"),
+        }
+        let modkey = binds::modifier(config.input.modifier, self.nested);
+        match binds::parse(&config.binds, modkey, &self.registry) {
+            Ok(binds) => (self.binds, self.modkey) = (binds, modkey),
+            Err(e) => warn!("сочетания не применены: {e:#}"),
+        }
+        self.focus_follows_mouse = config.input.focus_follows_mouse;
+        if keyboard_changed {
+            let input = &config.input;
+            let xkb = XkbConfig {
+                layout: &input.xkb_layout,
+                variant: &input.xkb_variant,
+                options: input.xkb_options.clone(),
+                ..XkbConfig::default()
+            };
+            let keyboard = self
+                .seat
+                .get_keyboard()
+                .expect("клавиатура добавлена при запуске");
+            if let Err(e) = keyboard.set_xkb_config(self, xkb) {
+                warn!("раскладка из [input] не применена: {e:?}");
+            }
+            keyboard.change_repeat_info(input.repeat_rate, input.repeat_delay);
+        }
+        if later.is_empty() {
+            info!("конфиг применён");
+        } else {
+            info!("конфиг применён; после перезапуска: {}", later.join(", "));
+        }
+        self.queue_redraw();
     }
 
     // ── Мониторы ────────────────────────────────────────────────────────

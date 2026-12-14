@@ -113,6 +113,8 @@
         custom.sal.source = ./tests/sal;
         custom.mercurius.enable = true;
         custom.mercurius.settings.font.size = 14;
+        custom.desktop.sessions = [ "alchemist" ];
+        custom.alchemist.settings.input.focus-follows-mouse = false;
       };
       scriptNames = [ "bash-theme" "desktop-env" "diag" "luks-header-backup" "rebuild" "secureboot-backup" "space-report" "today" "votv" "vpn" ];
       scripts =
@@ -225,6 +227,8 @@
             theme = cfg.custom.mercurius.settings;
             locks = builtins.fromJSON cfg.environment.etc."sal/mercurius.locks.json".text;
             bad = builtins.tryEval (builtins.deepSeq (sal.read ./tests/sal "bad") null);
+            alchemist = cfg.custom.alchemist.settings;
+            alchemistLocks = builtins.fromJSON cfg.environment.etc."sal/alchemist.locks.json".text;
           in
           assert theme.colors.accent == "#7aa2f7";
           assert theme.font.size == 14;
@@ -233,6 +237,11 @@
           assert !(locks ? colors || locks ? motion);
           assert !bad.success;
           assert cfg.environment.sessionVariables.SAL_DIR == "/etc/nixos/sal";
+          assert alchemist.animations.open.duration == 50;
+          assert !alchemist.input.focus-follows-mouse;
+          assert lib.hasPrefix "flake.nix:" alchemistLocks.input.focus-follows-mouse;
+          assert !(alchemistLocks ? animations);
+          assert cfg.environment.etc."xdg/alchemist/config.toml".enable;
           pkgs.runCommand "alchemist-sal-eval" { } "touch $out";
         vm = import ./tests/vm.nix { inherit inputs pkgs; };
       };

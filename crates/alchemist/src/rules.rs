@@ -7,7 +7,11 @@ use anyhow::{Context, Result, bail};
 use regex_automata::meta::Regex;
 use serde::Deserialize;
 
-use crate::{place::Fields, workspace::Cover};
+use crate::{
+    animation::{self, Layers, WINDOW_KINDS},
+    place::Fields,
+    workspace::Cover,
+};
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -35,6 +39,9 @@ pub struct RuleConfig {
     /// Помнить ли, куда окно передвинули (memory.rs). Запомненное главнее
     /// места из правила; `false` — окно всегда открывается по правилу.
     pub remember: Option<bool>,
+    /// Свои анимации окна: слои `default`, `move`, `open`, `close` поверх
+    /// `[animations]`.
+    pub animations: Option<Layers>,
 }
 
 impl RuleConfig {
@@ -51,7 +58,7 @@ impl RuleConfig {
 }
 
 /// Что правила решили о новом окне. `None` — правила молчат.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Decision {
     /// Номер стола с нуля.
     pub workspace: Option<usize>,
@@ -61,6 +68,8 @@ pub struct Decision {
     /// Место, если окно плавает.
     pub fields: Fields,
     pub remember: Option<bool>,
+    /// Слои анимаций окна, сложенные из всех подошедших правил.
+    pub animations: Layers,
 }
 
 struct Rule {
@@ -87,6 +96,11 @@ impl Rules {
                 bail!("{}: fullscreen и maximized сразу", context());
             }
             if let Err(e) = config.fields().check() {
+                bail!("{}: {e}", context());
+            }
+            if let Some(layers) = &config.animations
+                && let Err(e) = animation::check_layers(layers, &WINDOW_KINDS, "animations")
+            {
                 bail!("{}: {e}", context());
             }
             let compile = |pattern: &Option<String>| {
@@ -128,6 +142,13 @@ impl Rules {
             decision.fields.merge(&c.fields());
             if let Some(remember) = c.remember {
                 decision.remember = Some(remember);
+            }
+            for (name, layer) in c.animations.iter().flatten() {
+                decision
+                    .animations
+                    .entry(name.clone())
+                    .or_default()
+                    .merge(layer);
             }
             match (c.fullscreen, c.maximized) {
                 (Some(true), _) => decision.cover = Some(Some(Cover::Fullscreen)),
@@ -190,6 +211,12 @@ mod tests {
             left = 0
             width = 480
             remember = false
+            animations.default.duration = 100
+            animations.open.enabled = false
+
+            [[rules]]
+            title = "Picture"
+            animations.default.curve = "linear"
             "#,
         )
         .unwrap();
@@ -212,6 +239,12 @@ mod tests {
         );
         assert_eq!(place.width, Some(480));
         assert_eq!(pip.remember, Some(false));
+        // Слои анимаций складываются: длительность из одного правила, кривая
+        // из другого.
+        let default = &pip.animations["default"];
+        assert_eq!(default.duration, Some(100));
+        assert!(default.curve.is_some());
+        assert_eq!(pip.animations["open"].enabled, Some(false));
         assert_eq!(
             rules.decide(&window("steamwebhelper", "x")),
             Decision::default()
@@ -227,5 +260,8 @@ mod tests {
         assert!(rules("[[rules]]\napp-id = \"a\"\nsize = 3").is_err());
         assert!(rules("[[rules]]\napp-id = \"a\"\nleft = 1\nright = 1").is_err());
         assert!(rules("[[rules]]\napp-id = \"a\"\nheight = -5").is_err());
+        // Смена стола — не у окна.
+        assert!(rules("[[rules]]\napp-id = \"a\"\nanimations.workspace.enabled = false").is_err());
+        assert!(rules("[[rules]]\napp-id = \"a\"\nanimations.open.slowdown = 0").is_err());
     }
 }
