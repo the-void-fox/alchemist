@@ -599,7 +599,8 @@ impl Alchemist {
                 let info = self.info(WindowId(id));
                 let (monitor, workspace) = ws
                     .and_then(|ws| {
-                        let monitor = self.monitors.get(self.monitors.of_workspace(ws)?)?;
+                        // И скрытый сейчас стол — на своём мониторе.
+                        let monitor = self.monitors.get(self.monitors.owner(ws)?)?;
                         Some((monitor.name.clone(), monitor.number_of(ws)? + 1))
                     })
                     .unzip();
@@ -667,6 +668,19 @@ fn pointer_request(words: &[&str]) -> Result<Pointer> {
 }
 
 pub fn msg(args: &[String]) -> Result<()> {
+    // Вывод оборвали (`| head`) — это не ошибка.
+    let broken = |e: &anyhow::Error| {
+        e.downcast_ref::<std::io::Error>()
+            .is_some_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe)
+    };
+    match ask(args) {
+        Err(e) if broken(&e) => Ok(()),
+        other => other,
+    }
+}
+
+fn ask(args: &[String]) -> Result<()> {
+    let mut stdout = std::io::stdout().lock();
     let (json, args) = match args {
         [first, rest @ ..] if first == "--json" => (true, rest),
         _ => (false, args),
@@ -674,7 +688,7 @@ pub fn msg(args: &[String]) -> Result<()> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let request = match words.as_slice() {
         [] | ["-h" | "--help"] => {
-            println!("{MSG_HELP}");
+            writeln!(stdout, "{MSG_HELP}")?;
             return Ok(());
         }
         ["windows"] => Request::Windows,
@@ -712,10 +726,9 @@ pub fn msg(args: &[String]) -> Result<()> {
 
     let mut reader = BufReader::new(stream);
     if matches!(request, Request::Events) {
-        let mut out = std::io::stdout().lock();
         for line in reader.lines() {
-            writeln!(out, "{}", line?)?;
-            out.flush()?;
+            writeln!(stdout, "{}", line?)?;
+            stdout.flush()?;
         }
         return Ok(());
     }
@@ -728,19 +741,19 @@ pub fn msg(args: &[String]) -> Result<()> {
     };
     if json {
         if !value.is_null() {
-            println!("{value}");
+            writeln!(stdout, "{value}")?;
         }
         return Ok(());
     }
     match request {
         Request::Windows => {
             for w in serde_json::from_value::<Vec<WindowState>>(value)? {
-                println!("{}", window_line(&w));
+                writeln!(stdout, "{}", window_line(&w))?;
             }
         }
         Request::Focus => match serde_json::from_value::<Option<WindowState>>(value)? {
-            Some(w) => println!("{}", window_line(&w)),
-            None => println!("окна в фокусе нет"),
+            Some(w) => writeln!(stdout, "{}", window_line(&w))?,
+            None => writeln!(stdout, "окна в фокусе нет")?,
         },
         Request::Workspaces => {
             for ws in serde_json::from_value::<Vec<WorkspaceState>>(value)? {
@@ -754,19 +767,21 @@ pub fn msg(args: &[String]) -> Result<()> {
                 } else {
                     ""
                 };
-                println!(
+                writeln!(
+                    stdout,
                     "{}:{}  {}  окон: {}{mark}",
                     ws.monitor, ws.number, ws.layout, ws.windows
-                );
+                )?;
             }
         }
         Request::Monitors => {
             for m in serde_json::from_value::<Vec<MonitorState>>(value)? {
                 let mark = if m.focused { "  в фокусе" } else { "" };
-                println!(
+                writeln!(
+                    stdout,
                     "{}  {}×{} в {},{}  стол {}{mark}",
                     m.name, m.width, m.height, m.x, m.y, m.workspace
-                );
+                )?;
             }
         }
         _ => {}

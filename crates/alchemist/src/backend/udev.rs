@@ -53,7 +53,7 @@ use smithay::{
         rustix::fs::OFlags,
         wayland_server::{backend::GlobalId, protocol::wl_buffer::WlBuffer},
     },
-    utils::{Buffer, DeviceFd, IsAlive, Rectangle, Scale},
+    utils::{Buffer, DeviceFd, IsAlive, Point, Rectangle, Scale, Size},
     wayland::{compositor::with_states, dmabuf::DmabufGlobal},
 };
 use smithay_drm_extras::drm_scanner::{DrmScanEvent, DrmScanner};
@@ -66,6 +66,10 @@ use crate::{
 };
 
 /// Форматы кадра: 8 бит на канал, их умеет любая видеокарта.
+/// Насколько далеко от монитора может быть точка курсора, чтобы его
+/// картинка ещё заходила на монитор, в логических пикселях.
+const CURSOR_REACH: f64 = 128.0;
+
 const COLOR_FORMATS: [Fourcc; 4] = [
     Fourcc::Xrgb8888,
     Fourcc::Xbgr8888,
@@ -608,7 +612,14 @@ impl Alchemist {
         };
         let scale = Scale::from(output.current_scale().fractional_scale());
         let pointer = self.seat.get_pointer().unwrap().current_location();
-        if !geometry.to_f64().contains(pointer) {
+        // Курсор у границы мониторов виден на обоих: картинка выходит за
+        // точку, где он стоит, а лишнее монитор обрежет сам.
+        let near = geometry.to_f64();
+        let near = Rectangle::new(
+            near.loc - Point::from((CURSOR_REACH, CURSOR_REACH)),
+            near.size + Size::from((2.0 * CURSOR_REACH, 2.0 * CURSOR_REACH)),
+        );
+        if !near.contains(pointer) {
             return elements;
         }
         let at = pointer - geometry.loc.to_f64();

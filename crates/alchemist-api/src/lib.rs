@@ -12,7 +12,7 @@ mod geometry;
 mod layout;
 mod settings;
 
-pub use geometry::{Direction, Point, Rect, Size};
+pub use geometry::{Direction, Edges, Point, Rect, Size};
 pub use layout::{Command, Ctx, Layout, Placement, Response, WindowId, WindowInfo, neighbor};
 pub use settings::Settings;
 

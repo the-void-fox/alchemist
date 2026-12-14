@@ -4,7 +4,8 @@
 //! видна целиком.
 
 use alchemist_api::{
-    Command, Ctx, Direction, Layout, Placement, Plugin, Rect, Response, WindowId, WindowInfo,
+    Command, Ctx, Direction, Edges, Layout, Placement, Plugin, Point, Rect, Response, WindowId,
+    WindowInfo,
 };
 use serde::Deserialize;
 
@@ -87,6 +88,26 @@ impl Scrolling {
         let gap = self.config.gap;
         // Две колонки по 0.5 с тремя зазорами занимают ровно экран.
         ((((area_w - gap) as f32) * share).round() as i32 - gap).max(1)
+    }
+
+    /// Доля экрана, при которой колонка шириной `w` — обратное к
+    /// `column_width`.
+    fn share(&self, area_w: i32, w: i32) -> f32 {
+        let gap = self.config.gap;
+        ((w + gap) as f32 / (area_w - gap).max(1) as f32).clamp(0.1, 1.0)
+    }
+
+    /// Колонки на ленте: левый край и ширина, без сдвига ленты.
+    fn spans(&self, area_w: i32) -> Vec<(i32, i32)> {
+        let gap = self.config.gap;
+        let mut spans = Vec::with_capacity(self.columns.len());
+        let mut x = gap;
+        for col in &self.columns {
+            let w = self.column_width(area_w, col.width);
+            spans.push((x, w));
+            x += w + gap;
+        }
+        spans
     }
 
     fn consume(&mut self) {
@@ -228,20 +249,47 @@ impl Layout for Scrolling {
         }
     }
 
+    /// Ширину колонки меняют левый и правый края; высоту окна в колонке
+    /// мышью пока не меняют.
+    fn resize(&mut self, id: WindowId, edges: Edges, to: Rect, ctx: &Ctx) -> bool {
+        let Some((c, _)) = self.find(id) else {
+            return false;
+        };
+        if !(edges.left || edges.right) {
+            return false;
+        }
+        self.columns[c].width = self.share(ctx.area.w, to.w);
+        true
+    }
+
+    /// Бросили на левую половину колонки — новая колонка перед ней, на
+    /// правую — после. Левее всех или правее всех — в начало или в конец.
+    fn insert_at(&mut self, window: &WindowInfo, at: Point, ctx: &Ctx) -> bool {
+        let x = at.x - ctx.area.x + self.offset;
+        let at = self
+            .spans(ctx.area.w)
+            .iter()
+            .position(|&(start, w)| x < start + w / 2)
+            .unwrap_or(self.columns.len());
+        self.columns.insert(
+            at,
+            Column {
+                windows: vec![window.id],
+                active: 0,
+                width: self.config.width,
+            },
+        );
+        self.active = at;
+        true
+    }
+
     fn arrange(&mut self, ctx: &Ctx) -> Vec<Placement> {
         self.sync(ctx.focused);
         let area = ctx.area;
         let gap = self.config.gap;
 
-        // Колонки на ленте: левый край и ширина.
-        let mut spans = Vec::with_capacity(self.columns.len());
-        let mut x = gap;
-        for col in &self.columns {
-            let w = self.column_width(area.w, col.width);
-            spans.push((x, w));
-            x += w + gap;
-        }
-        let strip = x;
+        let spans = self.spans(area.w);
+        let strip = spans.last().map_or(gap, |&(x, w)| x + w + gap);
 
         if let Some(&(x, w)) = spans.get(self.active) {
             if self.config.center {
@@ -353,6 +401,46 @@ mod tests {
         assert_eq!(l.remove(WindowId(2), &ctx(Some(2))), Some(WindowId(1)));
         assert_eq!(l.remove(WindowId(1), &ctx(Some(1))), Some(WindowId(3)));
         assert_eq!(l.remove(WindowId(3), &ctx(Some(3))), None);
+    }
+
+    #[test]
+    fn mouse_resizes_column_and_drops_between_columns() {
+        let mut l = layout(2);
+        let c = ctx(Some(1));
+        let from = rect(&mut l, 1, 1);
+        let to = Edges {
+            right: true,
+            ..Edges::default()
+        }
+        .apply(from, Point::new(100, 0));
+        assert!(l.resize(
+            WindowId(1),
+            Edges {
+                right: true,
+                ..Edges::default()
+            },
+            to,
+            &c
+        ));
+        assert_eq!(rect(&mut l, 1, 1).w, 588);
+        assert!(!l.resize(
+            WindowId(1),
+            Edges {
+                top: true,
+                ..Edges::default()
+            },
+            to,
+            &c
+        ));
+        // Между колонками 1 и 2: левее середины второй.
+        l.insert_at(&WindowInfo::new(WindowId(3)), Point::new(620, 100), &c);
+        assert_eq!(l.windows(), vec![WindowId(1), WindowId(3), WindowId(2)]);
+        l.insert_at(
+            &WindowInfo::new(WindowId(4)),
+            Point::new(-50, 100),
+            &ctx(Some(1)),
+        );
+        assert_eq!(l.windows()[0], WindowId(4));
     }
 
     #[test]

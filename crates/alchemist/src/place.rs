@@ -5,6 +5,7 @@
 //! Одни и те же поля — `left`/`right`, `top`/`bottom`, `width`, `height` —
 //! пишутся в `[[rules]]` и в память окон (см. memory.rs).
 
+pub use alchemist_api::Edges;
 use alchemist_api::{Point, Rect, Size};
 use serde::{Deserialize, Serialize};
 
@@ -103,29 +104,6 @@ fn nearest(offset: i32, size: i32, len: i32) -> Option<Anchor> {
         Some(Anchor::Start(offset))
     } else {
         Some(Anchor::End(end))
-    }
-}
-
-/// Края окна, которые тянут мышью.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Edges {
-    pub left: bool,
-    pub right: bool,
-    pub top: bool,
-    pub bottom: bool,
-}
-
-impl Edges {
-    /// Ближайший к точке `at` угол окна `rect`.
-    pub fn corner(rect: Rect, at: Point) -> Self {
-        let left = at.x < rect.x + rect.w / 2;
-        let top = at.y < rect.y + rect.h / 2;
-        Self {
-            left,
-            right: !left,
-            top,
-            bottom: !top,
-        }
     }
 }
 

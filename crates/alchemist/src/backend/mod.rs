@@ -193,6 +193,31 @@ impl Alchemist {
         let origin = Point::<f64, Logical>::from((area.x as f64, area.y as f64));
         let mut elements = Vec::new();
 
+        // Плавающие окна соседних мониторов, заехавшие сюда, и окно, которое
+        // тащат через границу: их видно на обоих мониторах.
+        let name = output.name();
+        if let Some(index) = self.monitors.iter().position(|m| m.name == name) {
+            for window in self.spilled(index).into_iter().rev() {
+                let (Some(loc), Some(id)) = (
+                    self.space.element_location(window),
+                    Alchemist::window_id(window),
+                ) else {
+                    continue;
+                };
+                let (dx, dy) = self.animator.offset(id, now);
+                let loc = loc.to_f64() + Point::from((dx, dy));
+                push_window(
+                    &mut elements,
+                    renderer,
+                    window,
+                    loc - origin,
+                    scale,
+                    1.0,
+                    1.0,
+                );
+            }
+        }
+
         // Закрывающиеся — поверх всего.
         for closing in self.animator.closing.iter().filter(|c| c.workspace == ws) {
             let p = closing.anim.progress(now);
@@ -331,8 +356,7 @@ impl Alchemist {
         };
         for window in self.shown_windows(ws) {
             let visible = self
-                .space
-                .element_geometry(window)
+                .window_bbox(window)
                 .is_some_and(|g| g.overlaps(geometry));
             if visible {
                 window.send_frame(output, time, None, primary);

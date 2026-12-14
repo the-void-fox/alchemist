@@ -226,7 +226,7 @@ impl Alchemist {
             Self::window_id(&window)
                 .and_then(|id| self.workspace_of(id))
                 .and_then(|ws| self.workspace_area(ws)),
-            self.space.element_geometry(&window),
+            self.window_geometry(&window),
         ) else {
             return;
         };

@@ -1,4 +1,4 @@
-use crate::{Direction, Point, Rect, Size};
+use crate::{Direction, Edges, Point, Rect, Size};
 
 /// Номер окна. Ядро выдаёт его один раз и больше не повторяет.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -124,6 +124,21 @@ pub trait Layout {
     /// Окно тащат мышью: его левый верхний угол хотят поставить в `to`.
     /// `false` — макет перетаскивание не поддерживает.
     fn drag(&mut self, _id: WindowId, _to: Point, _ctx: &Ctx) -> bool {
+        false
+    }
+
+    /// Окно тянут мышью за края `edges` и хотят видеть его прямоугольником
+    /// `to` (в координатах `ctx.area`). Макет двигает свои границы, чтобы
+    /// окно стало ближе к нему: ширину колонки, долю деления. `false` —
+    /// макет размер окон мышью не меняет.
+    fn resize(&mut self, _id: WindowId, _edges: Edges, _to: Rect, _ctx: &Ctx) -> bool {
+        false
+    }
+
+    /// Окно, которое тащили мышью, бросили в точку `at`: поставить его туда.
+    /// `false` — макет места по точке не ищет, и ядро добавит окно через
+    /// `add`, как новое рядом с окном под точкой (`ctx.focused`).
+    fn insert_at(&mut self, _window: &WindowInfo, _at: Point, _ctx: &Ctx) -> bool {
         false
     }
 

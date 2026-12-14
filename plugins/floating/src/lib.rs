@@ -1,11 +1,12 @@
 //! Плавающие окна: каждое стоит там, куда его поставили, размер выбирает само
-//! окно. Новое появляется по центру, следующие — лесенкой. Окно в фокусе —
+//! окно, пока его не потянули мышью за край. Новое появляется по центру, следующие — лесенкой. Окно в фокусе —
 //! поверх остальных.
 
 use std::collections::HashMap;
 
 use alchemist_api::{
-    Command, Ctx, Layout, Placement, Plugin, Point, Rect, Response, WindowId, WindowInfo, neighbor,
+    Command, Ctx, Edges, Layout, Placement, Plugin, Point, Rect, Response, Size, WindowId,
+    WindowInfo, neighbor,
 };
 use serde::Deserialize;
 
@@ -36,9 +37,13 @@ fn new(settings: &alchemist_api::Settings) -> Result<Box<dyn Layout>, String> {
         config: settings.parse()?,
         order: Vec::new(),
         spots: HashMap::new(),
+        sizes: HashMap::new(),
         opened: 0,
     }))
 }
+
+/// Меньше окно мышью не сжать.
+const MIN_SIZE: i32 = 32;
 
 #[derive(Clone, Copy)]
 enum Spot {
@@ -53,15 +58,21 @@ struct Floating {
     /// Снизу вверх.
     order: Vec<WindowId>,
     spots: HashMap<WindowId, Spot>,
+    /// Размер, до которого окно растянули мышью.
+    sizes: HashMap<WindowId, Size>,
     opened: i32,
 }
 
 impl Floating {
+    fn size(&self, id: WindowId, ctx: &Ctx) -> Size {
+        self.sizes.get(&id).copied().unwrap_or_else(|| ctx.size(id))
+    }
+
     fn loc(&self, id: WindowId, ctx: &Ctx) -> Point {
         match self.spots.get(&id).copied().unwrap_or(Spot::Centered(0)) {
             Spot::At(point) => point,
             Spot::Centered(step) => {
-                let size = ctx.size(id);
+                let size = self.size(id, ctx);
                 let shift = step * self.config.cascade;
                 let area = ctx.area;
                 Point::new(
@@ -75,7 +86,7 @@ impl Floating {
     fn rects(&self, ctx: &Ctx) -> Vec<(WindowId, Rect)> {
         self.order
             .iter()
-            .map(|&id| (id, Rect::from_parts(self.loc(id, ctx), ctx.size(id))))
+            .map(|&id| (id, Rect::from_parts(self.loc(id, ctx), self.size(id, ctx))))
             .collect()
     }
 }
@@ -92,6 +103,7 @@ impl Layout for Floating {
     fn remove(&mut self, id: WindowId, _ctx: &Ctx) -> Option<WindowId> {
         self.order.retain(|&w| w != id);
         self.spots.remove(&id);
+        self.sizes.remove(&id);
         self.order.last().copied()
     }
 
@@ -134,10 +146,24 @@ impl Layout for Floating {
         true
     }
 
+    fn resize(&mut self, id: WindowId, _edges: Edges, to: Rect, _ctx: &Ctx) -> bool {
+        if !self.order.contains(&id) {
+            return false;
+        }
+        self.spots.insert(id, Spot::At(to.loc()));
+        self.sizes
+            .insert(id, Size::new(to.w.max(MIN_SIZE), to.h.max(MIN_SIZE)));
+        true
+    }
+
     fn arrange(&mut self, ctx: &Ctx) -> Vec<Placement> {
         self.order
             .iter()
-            .map(|&id| Placement::floating(id, self.loc(id, ctx)))
+            .map(|&id| Placement {
+                id,
+                loc: self.loc(id, ctx),
+                size: self.sizes.get(&id).copied(),
+            })
             .collect()
     }
 
@@ -185,6 +211,23 @@ mod tests {
         assert!(l.drag(WindowId(1), Point::new(5, 6), &ctx(Some(1))));
         let top = *l.arrange(&ctx(Some(1))).last().unwrap();
         assert_eq!(top, Placement::floating(WindowId(1), Point::new(5, 6)));
+    }
+
+    #[test]
+    fn mouse_resize_keeps_the_size() {
+        let mut l = layout();
+        l.add(&WindowInfo::new(WindowId(1)), &ctx(None));
+        let left = Edges {
+            left: true,
+            ..Edges::default()
+        };
+        let to = left.apply(Rect::new(400, 350, 200, 100), Point::new(-50, 0));
+        assert!(l.resize(WindowId(1), left, to, &ctx(Some(1))));
+        let p = l.arrange(&ctx(Some(1)))[0];
+        assert_eq!(
+            (p.loc, p.size),
+            (Point::new(350, 350), Some(Size::new(250, 100)))
+        );
     }
 
     #[test]

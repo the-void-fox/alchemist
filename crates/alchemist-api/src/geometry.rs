@@ -85,6 +85,72 @@ impl Rect {
     }
 }
 
+/// Края окна, которые тянут мышью.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Edges {
+    pub left: bool,
+    pub right: bool,
+    pub top: bool,
+    pub bottom: bool,
+}
+
+impl Edges {
+    /// Ближайший к точке `at` угол окна `rect`.
+    pub fn corner(rect: Rect, at: Point) -> Self {
+        let left = at.x < rect.x + rect.w / 2;
+        let top = at.y < rect.y + rect.h / 2;
+        Self {
+            left,
+            right: !left,
+            top,
+            bottom: !top,
+        }
+    }
+
+    /// Края, у которых точка `at` лежит в полосе шириной `band` снаружи
+    /// окна `rect`. Пусто — точка не у края (или внутри окна).
+    pub fn near(rect: Rect, at: Point, band: i32) -> Self {
+        let inside = |v: i32, start: i32, len: i32| v >= start && v < start + len;
+        if inside(at.x, rect.x, rect.w) && inside(at.y, rect.y, rect.h) {
+            return Self::default();
+        }
+        let x = inside(at.x, rect.x - band, rect.w + 2 * band);
+        let y = inside(at.y, rect.y - band, rect.h + 2 * band);
+        if !(x && y) {
+            return Self::default();
+        }
+        Self {
+            left: at.x < rect.x,
+            right: at.x >= rect.x + rect.w,
+            top: at.y < rect.y,
+            bottom: at.y >= rect.y + rect.h,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Прямоугольник `from`, у которого края `self` сдвинули на `delta`;
+    /// противоположные стоят на месте.
+    pub fn apply(&self, from: Rect, delta: Point) -> Rect {
+        let mut r = from;
+        if self.left {
+            r.x += delta.x;
+            r.w -= delta.x;
+        } else if self.right {
+            r.w += delta.x;
+        }
+        if self.top {
+            r.y += delta.y;
+            r.h -= delta.y;
+        } else if self.bottom {
+            r.h += delta.y;
+        }
+        r
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Direction {
     Left,

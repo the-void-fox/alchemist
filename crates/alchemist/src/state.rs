@@ -20,7 +20,9 @@ use smithay::{
     output::Output,
     reexports::{
         calloop::{
-            EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction, generic::Generic,
+            EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction,
+            generic::Generic,
+            timer::{TimeoutAction, Timer},
         },
         wayland_protocols::xdg::shell::server::xdg_toplevel::State as ToplevelState,
         wayland_server::{
@@ -65,7 +67,7 @@ use crate::{
     idle::{Idle, IdleConfig},
     ipc::{self, Ipc},
     memory::Memory,
-    monitors::Monitors,
+    monitors::{Monitor, Monitors},
     place::{Edges, Place},
     plugins::{Layouts, Registry},
     rules::Rules,
@@ -78,6 +80,14 @@ use crate::{
 /// Таблицы конфига, которые применяются на ходу (`[input]` — кроме мыши и
 /// тачпада).
 const LIVE: [&str; 4] = ["animations", "binds", "input", "rules"];
+
+/// Сколько ждать отключённый монитор, прежде чем отдать его окна соседу.
+/// Засыпая, мониторы пропадают на секунду-другую и возвращаются: за это
+/// время окна никуда не переезжают и стоят, как стояли.
+const DEPARTURE_GRACE: Duration = Duration::from_secs(10);
+
+/// Полоса снаружи окна, за которую его тянут мышью, в пикселях.
+const EDGE_BAND: i32 = 10;
 
 /// Рабочих столов — по цифрам на клавиатуре.
 pub const WORKSPACES: usize = 9;
@@ -171,6 +181,8 @@ pub struct Alchemist {
     rules: Rules,
     /// Где плавающие окна стояли в прошлый раз (memory.rs).
     memory: Option<Memory>,
+    /// Стрелку размера у края окна поставили мы: курсор ушёл — вернуть.
+    pub edge_hover: bool,
     /// Слои конфига; поменялся какой-то — применить на ходу.
     config_source: config::Source,
     config_table: toml::Table,
@@ -187,6 +199,11 @@ pub struct Alchemist {
     workspace_layouts: Vec<String>,
     /// Чьи столы: имя монитора → его столы. Вернувшийся монитор получает свои.
     homes: HashMap<String, Vec<usize>>,
+    /// Отключённые мониторы, чьи окна ещё ждут их на своих столах, и номер
+    /// отключения: таймер отключения, после которого монитор вернулся и
+    /// пропал снова, своё время уже не отсчитывает.
+    departed: HashMap<String, (Monitor, u64)>,
+    departures: u64,
     pub monitors: Monitors,
     /// Фокус окну под курсором.
     focus_follows_mouse: bool,
@@ -294,6 +311,8 @@ impl Alchemist {
             registry: setup.registry,
             workspace_layouts: setup.layouts.workspaces,
             homes: HashMap::new(),
+            departed: HashMap::new(),
+            departures: 0,
             focus_follows_mouse,
             cycle: setup.layouts.cycle,
             binds: setup.binds,
@@ -307,6 +326,7 @@ impl Alchemist {
             config_table: setup.table,
             nested: setup.nested,
             forgetful: HashSet::new(),
+            edge_hover: false,
             wanted_cover: HashMap::new(),
             next_window: 1,
             workspaces,
@@ -732,7 +752,16 @@ impl Alchemist {
             return;
         };
         self.monitors.add(&name, area, workspaces);
-        info!("{name}: столы 1–{WORKSPACES}, открыт 1");
+        // Вернулся, пока окна его ждали: всё на местах.
+        if let Some((gone, _)) = self.departed.remove(&name) {
+            self.monitors.reopen(&name, gone.current);
+            info!(
+                "{name} вернулся: столы как были, открыт {}",
+                gone.current + 1
+            );
+        } else {
+            info!("{name}: столы 1–{WORKSPACES}, открыт 1");
+        }
         // Первый монитор — сразу в фокусе.
         if self.monitors.iter().count() == 1 {
             self.focus_monitor(0, false);
@@ -768,28 +797,61 @@ impl Alchemist {
         Some(set)
     }
 
-    /// Монитор отключили. Его окна переезжают на столы с теми же номерами
-    /// монитора в фокусе — ничего не теряется.
+    /// Монитор отключили. Его окна ждут его на своих столах
+    /// `DEPARTURE_GRACE`: вернётся — всё на местах. Не вернулся — окна
+    /// переезжают на столы с теми же номерами монитора в фокусе.
     pub fn monitor_removed(&mut self, output: &Output) {
         self.close_layers(output);
         self.lock_surfaces.remove(&output.name());
         self.screencopy_output_gone(output);
-        let Some(gone) = self.monitors.remove(&output.name()) else {
+        let name = output.name();
+        let Some(gone) = self.monitors.remove(&name) else {
             return;
         };
         self.hide_workspace(gone.workspace());
-        if let Some(target) = self.monitors.focused().map(|m| m.workspaces.clone()) {
-            for (from, to) in gone.workspaces.iter().zip(target) {
-                for id in self.workspaces[*from].windows.clone() {
-                    let info = self.info(id);
-                    let kind = self.with_workspace(*from, |ws, env| ws.remove(id, env));
-                    self.with_workspace(to, |ws, env| ws.add(&info, env, kind));
-                    self.animator.stop_move(id);
-                }
-            }
+        self.departures += 1;
+        let departure = self.departures;
+        self.departed.insert(name.clone(), (gone, departure));
+        let timer = Timer::from_duration(DEPARTURE_GRACE);
+        let added = self.loop_handle.insert_source(timer, move |_, _, state| {
+            state.departure_over(&name, departure);
+            TimeoutAction::Drop
+        });
+        if let Err(e) = added {
+            warn!("таймер отключённого монитора: {e}");
         }
         if let Some(index) = self.monitors.focused_index() {
             self.focus_monitor(index, true);
+        }
+    }
+
+    /// Отключённый монитор так и не вернулся: его окна — соседу.
+    fn departure_over(&mut self, name: &str, departure: u64) {
+        if self.departed.get(name).is_none_or(|(_, d)| *d != departure) {
+            return;
+        }
+        // Мониторов нет совсем — окнам ждать больше негде, пусть ждут.
+        let Some(target) = self.monitors.focused().map(|m| m.workspaces.clone()) else {
+            return;
+        };
+        let Some((gone, _)) = self.departed.remove(name) else {
+            return;
+        };
+        let here = self
+            .monitors
+            .focused()
+            .map_or_else(String::new, |m| m.name.clone());
+        info!("{name} не вернулся: его окна — на {here}");
+        for (from, to) in gone.workspaces.iter().zip(target) {
+            for id in self.workspaces[*from].windows.clone() {
+                let info = self.info(id);
+                let kind = self.with_workspace(*from, |ws, env| ws.remove(id, env));
+                self.with_workspace(to, |ws, env| ws.add(&info, env, kind));
+                self.animator.stop_move(id);
+            }
+        }
+        if let Some(index) = self.monitors.focused_index() {
+            self.focus_monitor(index, false);
         }
     }
 
@@ -833,6 +895,60 @@ impl Alchemist {
             .filter(move |w| Self::window_id(w).is_some_and(|id| members.contains(&id)))
     }
 
+    /// Плавающие и вынутые из макета окна соседних мониторов, заехавшие на
+    /// монитор `index`, снизу вверх. Их видно и здесь, поверх окон этого
+    /// монитора; окна макета за край своего монитора не выходят.
+    pub fn spilled(&self, index: usize) -> Vec<&Window> {
+        let Some(here) = self.monitors.get(index).map(|m| m.area) else {
+            return Vec::new();
+        };
+        let here = Rectangle::new((here.x, here.y).into(), (here.w, here.h).into());
+        let mut out = Vec::new();
+        for (i, monitor) in self.monitors.iter().enumerate() {
+            if i == index {
+                continue;
+            }
+            let ws = monitor.workspace();
+            let free = |id: WindowId| {
+                let w = &self.workspaces[ws];
+                w.is_floating(id) || w.is_lifted(id)
+            };
+            out.extend(self.shown_windows(ws).filter(|w| {
+                Self::window_id(w).is_some_and(free)
+                    && self.window_bbox(w).is_some_and(|b| b.overlaps(here))
+            }));
+        }
+        out
+    }
+
+    /// Окно без теней, в общих координатах. Space хранит угол поверхности
+    /// вместе с тенью (так окна ставит `arrange`), а `element_geometry` и
+    /// `element_bbox` из Smithay считают его углом самого окна и ошибаются
+    /// на ширину тени — поэтому свои.
+    pub fn window_geometry(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
+        let loc = self.space.element_location(window)?;
+        let g = window.geometry();
+        Some(Rectangle::new(loc + g.loc, g.size))
+    }
+
+    /// Всё, что окно рисует: с тенями и меню, в общих координатах.
+    pub fn window_bbox(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
+        let loc = self.space.element_location(window)?;
+        let b = window.bbox();
+        Some(Rectangle::new(loc + b.loc, b.size))
+    }
+
+    /// Окна, видные на мониторе `index`, сверху вниз: заехавшие с соседних,
+    /// потом свои.
+    fn stacked(&self, index: usize) -> Vec<&Window> {
+        let Some(ws) = self.monitors.get(index).map(|m| m.workspace()) else {
+            return Vec::new();
+        };
+        let mut out: Vec<&Window> = self.spilled(index).into_iter().rev().collect();
+        out.extend(self.shown_windows(ws).rev());
+        out
+    }
+
     fn hide_workspace(&mut self, ws: usize) {
         for id in &self.workspaces[ws].windows {
             if let Some(window) = self.windows.get(id) {
@@ -874,7 +990,7 @@ impl Alchemist {
         let window = self.workspaces[self.active]
             .focused
             .and_then(|id| self.windows.get(&id))
-            .and_then(|w| self.space.element_geometry(w))
+            .and_then(|w| self.window_geometry(w))
             .map(center)
             .filter(|c| self.monitors.at(c.x, c.y) == Some(monitor));
         let to = match window {
@@ -908,15 +1024,17 @@ impl Alchemist {
         let Some(window) = self.window_under(pos) else {
             return;
         };
-        let (Some(id), Some(geometry)) = (
-            Self::window_id(&window),
-            self.space.element_geometry(&window),
-        ) else {
+        let (Some(id), Some(geometry)) = (Self::window_id(&window), self.window_geometry(&window))
+        else {
             return;
         };
         let area = self.monitors.get(index).unwrap().area;
         let monitor = Rectangle::new((area.x, area.y).into(), (area.w, area.h).into());
-        if Some(id) != self.workspaces[self.active].focused && monitor.contains_rect(geometry) {
+        let here = self.workspaces[self.active].windows.contains(&id);
+        if here
+            && Some(id) != self.workspaces[self.active].focused
+            && monitor.contains_rect(geometry)
+        {
             // Без макета: плавающее окно от наведения не всплывает.
             self.workspaces[self.active].hover(id);
             self.keyboard_focus(Some(id));
@@ -1092,8 +1210,16 @@ impl Alchemist {
         let limits = self.windows.get(&id).map(size_limits).unwrap_or_default();
         if self.with_workspace(ws, |w, env| w.resize(id, edges, from, delta, limits, env)) {
             self.relayout();
-            // Край — под курсором, без догоняния.
-            self.animator.stop_move(id);
+            // Край — под курсором, без догоняния; у окна макета вслед за
+            // границей двигаются и соседи.
+            let moved: Vec<WindowId> = if self.workspaces[ws].is_floating(id) {
+                vec![id]
+            } else {
+                self.workspaces[ws].windows.clone()
+            };
+            for id in moved {
+                self.animator.stop_move(id);
+            }
         }
     }
 
@@ -1141,9 +1267,104 @@ impl Alchemist {
         moved
     }
 
+    /// Окно с соседнего монитора: фокус — его монитору, иначе фокус окна
+    /// попал бы на чужой стол.
+    pub fn focus_owner(&mut self, id: WindowId) {
+        if let Some(index) = self
+            .workspace_of(id)
+            .and_then(|ws| self.monitors.of_workspace(ws))
+            && Some(index) != self.monitors.focused_index()
+        {
+            self.focus_monitor(index, false);
+        }
+    }
+
+    /// Вынуть окно из макета, чтобы тащить мышью (макет сам так не умеет).
+    pub fn lift_window(&mut self, id: WindowId) -> bool {
+        let (Some(ws), Some(rect)) = (self.workspace_of(id), self.window_rect(id)) else {
+            return false;
+        };
+        let lifted = self.with_workspace(ws, |w, env| w.lift(id, rect, env));
+        if lifted {
+            self.relayout();
+            self.animator.stop_move(id);
+        }
+        lifted
+    }
+
+    /// У края окна под точкой: какого окна и какие края. Решает геометрия
+    /// окна, а не его поверхность: невидимая рамка GTK заходит в зазор между
+    /// окнами, и клик туда забрало бы окно. Над самим окном и над его
+    /// всплывающим меню — нет.
+    pub fn edge_under(&self, pos: LogicalPoint<f64, Logical>) -> Option<(WindowId, Edges)> {
+        if self.is_locked() {
+            return None;
+        }
+        if self
+            .layer_surface_under(pos, self.layers_above_at(pos))
+            .is_some()
+        {
+            return None;
+        }
+        let index = self.monitors.at(pos.x, pos.y)?;
+        let stacked = self.stacked(index);
+        let popup = stacked.iter().any(|w| {
+            self.space.element_location(w).is_some_and(|loc| {
+                w.surface_under(pos - loc.to_f64(), WindowSurfaceType::POPUP)
+                    .is_some()
+            })
+        });
+        if popup {
+            return None;
+        }
+        let at = Point::new(pos.x.floor() as i32, pos.y.floor() as i32);
+        // В зазоре между окнами макета полосы двух окон перекрываются.
+        let mut found: Vec<(WindowId, Edges, bool)> = Vec::new();
+        for w in stacked {
+            let (Some(id), Some(g)) = (Self::window_id(w), self.window_geometry(w)) else {
+                continue;
+            };
+            let rect = Rect::new(g.loc.x, g.loc.y, g.size.w, g.size.h);
+            let inside = at.x >= rect.x
+                && at.x < rect.x + rect.w
+                && at.y >= rect.y
+                && at.y < rect.y + rect.h;
+            // Над окном: края окон под ним не в счёт.
+            if inside {
+                if found.is_empty() {
+                    return None;
+                }
+                break;
+            }
+            let Some(ws) = self.workspace_of(id) else {
+                continue;
+            };
+            let workspace = &self.workspaces[ws];
+            if workspace.is_lifted(id) || workspace.kind(id).cover.is_some() {
+                continue;
+            }
+            let edges = Edges::near(rect, at, EDGE_BAND);
+            if !edges.is_empty() {
+                found.push((id, edges, workspace.is_floating(id)));
+            }
+        }
+        // Плавающее сверху — его. Иначе — окно слева или сверху от зазора:
+        // его правый или нижний край идёт за курсором в любом макете, а
+        // левый край колонки scrolling стоит на месте.
+        match found.first() {
+            Some(&(id, edges, true)) => Some((id, edges)),
+            _ => found
+                .iter()
+                .find(|(_, e, _)| e.right || e.bottom)
+                .or(found.first())
+                .map(|&(id, edges, _)| (id, edges)),
+        }
+    }
+
     /// Окно отпустили, курсор в `pointer`. Он на другом мониторе — окно
-    /// переезжает на его стол и встаёт там, где его бросили. Зовётся из
-    /// захвата мыши: саму мышь здесь не трогать, её замок занят.
+    /// переезжает на его стол и встаёт там, где его бросили. Окно, вынутое
+    /// из макета, макет (того стола, куда бросили) ставит по точке. Зовётся
+    /// из захвата мыши: саму мышь здесь не трогать, её замок занят.
     pub fn drop_window(&mut self, id: WindowId, pointer: LogicalPoint<f64, Logical>) {
         let Some(target) = self.monitors.at(pointer.x, pointer.y) else {
             return;
@@ -1152,6 +1373,19 @@ impl Alchemist {
             return;
         };
         let (to, area) = (monitor.workspace(), monitor.work);
+        if self.workspaces[from].is_lifted(id) {
+            let info = self.info(id);
+            let at = Point::new(pointer.x as i32 - area.x, pointer.y as i32 - area.y);
+            if to != from {
+                self.with_workspace(from, |ws, env| ws.remove(id, env));
+            }
+            self.with_workspace(to, |ws, env| ws.land(&info, at, env));
+            if to != from {
+                self.focus_monitor(target, false);
+            }
+            self.focus_window(Some(id));
+            return;
+        }
         let Some(window) = self.windows.get(&id) else {
             return;
         };
@@ -1180,9 +1414,9 @@ impl Alchemist {
         {
             return None;
         }
-        let monitor = self.monitors.get(self.monitors.at(pos.x, pos.y)?)?;
-        self.shown_windows(monitor.workspace())
-            .rev()
+        let index = self.monitors.at(pos.x, pos.y)?;
+        self.stacked(index)
+            .into_iter()
             .find(|w| {
                 self.space.element_location(w).is_some_and(|loc| {
                     w.surface_under(pos - loc.to_f64(), WindowSurfaceType::ALL)
@@ -1207,9 +1441,9 @@ impl Alchemist {
         if let Some(found) = above(self.layers_above_at(pos)) {
             return Some(found);
         }
-        let monitor = self.monitors.get(self.monitors.at(pos.x, pos.y)?)?;
-        self.shown_windows(monitor.workspace())
-            .rev()
+        let index = self.monitors.at(pos.x, pos.y)?;
+        self.stacked(index)
+            .into_iter()
             .find_map(|w| {
                 let loc = self.space.element_location(w)?;
                 w.surface_under(pos - loc.to_f64(), WindowSurfaceType::ALL)
@@ -1386,10 +1620,7 @@ impl Alchemist {
         let here = self.seat.get_pointer().unwrap().current_location();
         let hovered = self.window_under(here).and_then(|w| Self::window_id(&w));
         if self.focus_follows_mouse && hovered != Some(id) {
-            let center = self
-                .windows
-                .get(&id)
-                .and_then(|w| self.space.element_geometry(w));
+            let center = self.windows.get(&id).and_then(|w| self.window_geometry(w));
             if let Some(g) = center {
                 let to = (
                     g.loc.x as f64 + g.size.w as f64 / 2.0,
@@ -1514,7 +1745,10 @@ impl Alchemist {
                 .unwrap_or_else(|| WindowInfo::new(id))
         };
         self.with_workspace(active, |ws, env| ws.switch(name, fresh, &info, env));
-        info!("стол {}: макет {name}", active + 1);
+        if let Some(m) = self.monitors.focused() {
+            let number = m.number_of(active).map_or(0, |n| n + 1);
+            info!("{}:{number}: макет {name}", m.name);
+        }
         self.relayout();
     }
 }

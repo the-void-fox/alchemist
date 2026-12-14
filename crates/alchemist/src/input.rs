@@ -14,6 +14,7 @@ use smithay::{
     },
     utils::{Logical, Point, SERIAL_COUNTER, Serial},
 };
+use tracing::debug;
 
 use anyhow::Context;
 
@@ -126,6 +127,9 @@ impl Alchemist {
         };
         pointer.motion(self, under, &motion);
         pointer.frame(self);
+        if !pointer.is_grabbed() {
+            self.edge_cursor(location);
+        }
         // Курсор рисуем сами.
         self.queue_redraw();
     }
@@ -308,8 +312,8 @@ impl Alchemist {
         }
     }
 
-    /// Нажатие кнопки мыши: фокус окну под курсором, а с Mod и левой
-    /// кнопкой — перетаскивание, если макет его умеет.
+    /// Нажатие кнопки мыши: фокус окну под курсором; с Mod левая кнопка
+    /// тащит окно, правая меняет размер; левая у края окна — тоже размер.
     fn on_press(&mut self, button: u32, serial: Serial) {
         let pointer = self.seat.get_pointer().unwrap();
         let location = pointer.current_location();
@@ -324,6 +328,21 @@ impl Alchemist {
             self.click_layer(&layer);
             return;
         }
+        let edge = self.edge_under(location);
+        debug!(?location, ?edge, "нажатие");
+        if button == BTN_LEFT
+            && let Some((id, edges)) = edge
+        {
+            self.focus_owner(id);
+            self.focus_window(Some(id));
+            let start = GrabStartData {
+                focus: None,
+                button,
+                location,
+            };
+            self.start_resize(id, start, serial, edges);
+            return;
+        }
         let Some(window) = self.window_under(location) else {
             if let Some((_, _, layer)) =
                 self.layer_surface_under(location, self.layers_below_at(location))
@@ -335,6 +354,7 @@ impl Alchemist {
         let Some(id) = Self::window_id(&window) else {
             return;
         };
+        self.focus_owner(id);
         let mods = Mods::from(&self.seat.get_keyboard().unwrap().modifier_state());
         if mods == self.modkey && matches!(button, BTN_LEFT | BTN_RIGHT) {
             let start = GrabStartData {
@@ -359,7 +379,8 @@ impl Alchemist {
     }
 
     /// Начать перетаскивание окна. Макету сначала предлагаем окно не
-    /// двигать: если он и этого не умеет, захват не нужен.
+    /// двигать; не умеет — окно вынимается из макета и встанет туда, куда
+    /// его бросят.
     pub fn start_move(
         &mut self,
         id: alchemist_api::WindowId,
@@ -369,7 +390,7 @@ impl Alchemist {
         let Some(initial) = self.windows.get(&id).and_then(|w| self.window_loc(w)) else {
             return;
         };
-        if !self.drag_window(id, initial) {
+        if !self.drag_window(id, initial) && !self.lift_window(id) {
             return;
         }
         let pointer = self.seat.get_pointer().unwrap();
@@ -383,7 +404,8 @@ impl Alchemist {
         self.cursor_status = CursorImageStatus::Named(CursorIcon::Grabbing);
     }
 
-    /// Тянуть плавающее окно за края `edges`. Окна макета размер не меняют.
+    /// Тянуть окно за края `edges`: плавающее меняет размер само, у окна
+    /// макета границы двигает макет.
     pub fn start_resize(
         &mut self,
         id: alchemist_api::WindowId,
@@ -391,13 +413,10 @@ impl Alchemist {
         serial: Serial,
         edges: Edges,
     ) {
-        let floating = self
-            .workspace_of(id)
-            .is_some_and(|ws| self.workspaces[ws].is_floating(id));
-        let Some(from) = self.window_rect(id).filter(|_| floating) else {
+        let Some(from) = self.window_rect(id) else {
             return;
         };
-        if edges == Edges::default() {
+        if edges.is_empty() {
             return;
         }
         let pointer = self.seat.get_pointer().unwrap();
@@ -408,16 +427,36 @@ impl Alchemist {
             drag: Drag::Resize(edges, from),
         };
         pointer.set_grab(self, grab, serial, Focus::Clear);
-        let icon = match (edges.left, edges.right, edges.top, edges.bottom) {
-            (true, _, true, _) => CursorIcon::NwResize,
-            (_, true, true, _) => CursorIcon::NeResize,
-            (true, _, _, true) => CursorIcon::SwResize,
-            (_, true, _, true) => CursorIcon::SeResize,
-            (true, ..) => CursorIcon::WResize,
-            (_, true, ..) => CursorIcon::EResize,
-            (_, _, true, _) => CursorIcon::NResize,
-            _ => CursorIcon::SResize,
-        };
-        self.cursor_status = CursorImageStatus::Named(icon);
+        self.cursor_status = CursorImageStatus::Named(resize_icon(edges));
+    }
+
+    /// Курсор у края окна — стрелка размера; ушёл — обычная. Стрелку над
+    /// окном рисует само окно.
+    fn edge_cursor(&mut self, at: Point<f64, Logical>) {
+        match self.edge_under(at) {
+            Some((_, edges)) => {
+                self.cursor_status = CursorImageStatus::Named(resize_icon(edges));
+                self.edge_hover = true;
+            }
+            None if self.edge_hover => {
+                self.edge_hover = false;
+                self.cursor_status = CursorImageStatus::default_named();
+            }
+            None => {}
+        }
+    }
+}
+
+/// Стрелка курсора, когда тянут края `edges`.
+fn resize_icon(edges: Edges) -> CursorIcon {
+    match (edges.left, edges.right, edges.top, edges.bottom) {
+        (true, _, true, _) => CursorIcon::NwResize,
+        (_, true, true, _) => CursorIcon::NeResize,
+        (true, _, _, true) => CursorIcon::SwResize,
+        (_, true, _, true) => CursorIcon::SeResize,
+        (true, ..) => CursorIcon::WResize,
+        (_, true, ..) => CursorIcon::EResize,
+        (_, _, true, _) => CursorIcon::NResize,
+        _ => CursorIcon::SResize,
     }
 }

@@ -73,6 +73,15 @@ impl Monitors {
         }
     }
 
+    /// Вернувшийся монитор снова показывает стол, открытый до отключения.
+    pub fn reopen(&mut self, name: &str, current: usize) {
+        if let Some(monitor) = self.list.iter_mut().find(|m| m.name == name)
+            && current < monitor.workspaces.len()
+        {
+            monitor.current = current;
+        }
+    }
+
     pub fn set_work(&mut self, name: &str, work: Rect) {
         if let Some(monitor) = self.list.iter_mut().find(|m| m.name == name) {
             monitor.work = work;

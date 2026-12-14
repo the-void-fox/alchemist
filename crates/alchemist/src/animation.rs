@@ -94,8 +94,10 @@ fn base(kind: &str) -> Motion {
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Slide {
-    #[default]
     Horizontal,
+    /// Столы — один над другим: лента scrolling уходит вбок, и смена стола
+    /// с ней не путается.
+    #[default]
     Vertical,
 }
 

@@ -70,6 +70,16 @@ impl Floating {
     }
 }
 
+/// Окно макета, которое тащат мышью: макет его уже отдал, оно едет за
+/// курсором поверх всех и встанет туда, куда его бросят.
+#[derive(Clone, Copy, Debug)]
+struct Lifted {
+    id: WindowId,
+    rect: Rect,
+    /// Сосед в макете до подъёма: бросили мимо окон — встанет рядом с ним.
+    before: Option<WindowId>,
+}
+
 /// Шаг, на который команда move двигает плавающее окно: доля монитора.
 const NUDGE: i32 = 20;
 
@@ -89,6 +99,7 @@ pub struct Workspace {
     floating: Vec<Floating>,
     /// Окно, закрывшее собой стол.
     pub cover: Option<(WindowId, Cover)>,
+    lifted: Option<Lifted>,
 }
 
 impl Workspace {
@@ -101,6 +112,7 @@ impl Workspace {
             tiled_focus: None,
             floating: Vec::new(),
             cover: None,
+            lifted: None,
         }
     }
 
@@ -113,6 +125,11 @@ impl Workspace {
 
     pub fn has_layout(&self, name: &str) -> bool {
         self.layouts.contains_key(name)
+    }
+
+    /// Окно вынуто из макета и едет за мышью.
+    pub fn is_lifted(&self, id: WindowId) -> bool {
+        self.lifted.is_some_and(|l| l.id == id)
     }
 
     pub fn is_floating(&self, id: WindowId) -> bool {
@@ -170,9 +187,14 @@ impl Workspace {
         if kind.cover.is_some() {
             self.cover = None;
         }
+        let lifted = self.is_lifted(id);
+        if lifted {
+            // Макет его уже отдал.
+            self.lifted = None;
+        }
         if kind.floating {
             self.floating.retain(|f| f.id != id);
-        } else {
+        } else if !lifted {
             let ctx = env.ctx(self.tiled_focus);
             let next = self.current().remove(id, &ctx);
             if self.tiled_focus == Some(id) {
@@ -203,7 +225,7 @@ impl Workspace {
         self.windows
             .iter()
             .copied()
-            .filter(|&id| !self.is_floating(id))
+            .filter(|&id| !self.is_floating(id) && !self.is_lifted(id))
             .collect()
     }
 
@@ -353,6 +375,16 @@ impl Workspace {
         limits: (Size, Size),
         env: &Env,
     ) -> bool {
+        if !self.is_floating(id) {
+            // Окно макета: границы двигает макет.
+            if !self.windows.contains(&id) || self.is_lifted(id) {
+                return false;
+            }
+            let ctx = env.ctx(self.tiled_focus);
+            return self
+                .current()
+                .resize(id, edges, edges.apply(from, delta), &ctx);
+        }
         let Some(f) = self.floating_mut(id) else {
             return false;
         };
@@ -441,7 +473,78 @@ impl Workspace {
         }
     }
 
+    /// Вынуть окно макета, чтобы тащить мышью: соседи сдвигаются, окно —
+    /// поверх всех, размер прежний (`rect`). Окно, закрывшее стол, не
+    /// вынимается.
+    pub fn lift(&mut self, id: WindowId, rect: Rect, env: &Env) -> bool {
+        let covered = self.cover.is_some_and(|(c, _)| c == id);
+        if covered || self.lifted.is_some() || self.is_floating(id) || !self.windows.contains(&id) {
+            return false;
+        }
+        let order = self.current().windows();
+        let before = order
+            .iter()
+            .position(|&w| w == id)
+            .and_then(|i| i.checked_sub(1))
+            .map(|i| order[i])
+            .or_else(|| order.iter().copied().find(|&w| w != id));
+        let ctx = env.ctx(self.tiled_focus);
+        let next = self.current().remove(id, &ctx);
+        if self.tiled_focus == Some(id) {
+            self.tiled_focus = next.filter(|n| *n != id);
+        }
+        self.lifted = Some(Lifted { id, rect, before });
+        true
+    }
+
+    /// Окно макета под точкой `at` (координаты `env.area`), кроме `except`.
+    fn tiled_at(&mut self, at: Point, except: WindowId, env: &Env) -> Option<WindowId> {
+        let ctx = env.ctx(self.tiled_focus);
+        self.current()
+            .arrange(&ctx)
+            .into_iter()
+            .rev()
+            .filter(|p| p.id != except)
+            .find(|p| {
+                let size = p.size.unwrap_or_else(|| (env.sizes)(p.id));
+                let r = Rect::from_parts(p.loc, size);
+                at.x >= r.x && at.x < r.x + r.w && at.y >= r.y && at.y < r.y + r.h
+            })
+            .map(|p| p.id)
+    }
+
+    /// Окно, вынутое из макета (этого стола или другого), бросили в точку
+    /// `at`: макет ставит его туда, а не умеет — рядом с окном под точкой.
+    pub fn land(&mut self, info: &WindowInfo, at: Point, env: &Env) {
+        let id = info.id;
+        let before = match self.lifted {
+            Some(l) if l.id == id => {
+                self.lifted = None;
+                l.before
+            }
+            _ => None,
+        };
+        if !self.windows.contains(&id) {
+            self.windows.push(id);
+        }
+        let target = self
+            .tiled_at(at, id, env)
+            .or(before)
+            .or(self.tiled_focus)
+            .filter(|&t| t != id);
+        let ctx = env.ctx(target);
+        let layout = self.current();
+        if !layout.insert_at(info, at, &ctx) {
+            layout.add(info, &ctx);
+        }
+        self.focus(id);
+    }
+
     pub fn drag(&mut self, id: WindowId, to: Point, env: &Env) -> bool {
+        if let Some(lifted) = self.lifted.as_mut().filter(|l| l.id == id) {
+            (lifted.rect.x, lifted.rect.y) = (to.x, to.y);
+            return true;
+        }
         if self.is_floating(id) {
             self.move_floating(id, to, env);
             return true;
@@ -480,6 +583,9 @@ impl Workspace {
             && self.is_floating(id)
         {
             placements.push(placement);
+        }
+        if let Some(lifted) = self.lifted {
+            placements.push(Placement::tiled(lifted.id, lifted.rect));
         }
         placements
     }
@@ -557,6 +663,40 @@ mod tests {
 
     fn layout(plugin: &alchemist_api::Plugin) -> Box<dyn Layout> {
         (plugin.layout().unwrap())(&Settings::default()).unwrap()
+    }
+
+    #[test]
+    fn lifted_window_rides_on_top_and_lands_where_dropped() {
+        let mut ws = Workspace::new("scrolling", layout(&alchemist_scrolling::PLUGIN));
+        for id in 1..=3 {
+            ws.add(&WindowInfo::new(WindowId(id)), &env(), Kind::default());
+        }
+        ws.focus(WindowId(1));
+        let rect = Rect::new(8, 8, 488, 584);
+        assert!(ws.lift(WindowId(1), rect, &env()));
+        assert!(!ws.lift(WindowId(1), rect, &env()));
+        assert_eq!(ws.current().windows(), vec![WindowId(2), WindowId(3)]);
+        // Едет поверх всех, прежнего размера.
+        assert!(ws.drag(WindowId(1), Point::new(300, 40), &env()));
+        let top = *ws.arrange(&env()).last().unwrap();
+        assert_eq!(
+            top,
+            Placement::tiled(WindowId(1), Rect::new(300, 40, 488, 584))
+        );
+        // Бросили правее середины последней колонки — встаёт в конец.
+        ws.land(&WindowInfo::new(WindowId(1)), Point::new(990, 300), &env());
+        assert!(!ws.is_lifted(WindowId(1)));
+        assert_eq!(
+            ws.current().windows(),
+            vec![WindowId(2), WindowId(3), WindowId(1)]
+        );
+        assert_eq!(ws.focused, Some(WindowId(1)));
+        // Закрылось, пока его тащили, — макет его не ищет.
+        assert!(ws.lift(WindowId(2), rect, &env()));
+        ws.remove(WindowId(2), &env());
+        // Окна стола — в порядке появления.
+        assert_eq!(ws.windows, vec![WindowId(1), WindowId(3)]);
+        assert_eq!(ws.current().windows(), vec![WindowId(3), WindowId(1)]);
     }
 
     #[test]

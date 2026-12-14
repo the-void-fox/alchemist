@@ -73,7 +73,7 @@ natural-scroll = true
 # окно проскакивает цель и возвращается, например [0.05, 0.9, 0.1, 1.05].
 # Чего в слоях нет — как здесь; длительности видов есть и без этой таблицы.
 [animations]
-workspace-slide = "horizontal"   # или vertical
+workspace-slide = "vertical"   # или horizontal; лента scrolling — вбок
 
 [animations.default]
 enabled = true
@@ -140,6 +140,10 @@ enable = true
 # правила; remember = false — окно всегда открывается по правилу.
 # `alchemist freeze` печатает запомненное такими же правилами.
 #
+# Встроенное правило одно — картинка в картинке (Firefox, Chromium) плавает
+# в правом нижнем углу. Свои [[rules]] заменяют встроенные: нужно оно —
+# скопируйте его к себе.
+#
 # [[rules]]
 # app-id = "^steam$"
 # workspace = 5
@@ -147,14 +151,14 @@ enable = true
 # [[rules]]
 # app-id = "^mpv$"
 # animations.default.enabled = false
-#
-# [[rules]]
-# title = "^Picture-in-Picture$"
-# floating = true
-# right = 16
-# bottom = 16
-# width = 480
-# height = 270
+
+[[rules]]
+title = "^(Picture-in-Picture|Picture in picture|Картинка в картинке)$"
+floating = true
+right = 16
+bottom = 16
+width = 480
+height = 270
 
 # Сочетание = действие. Действия ядра: spawn КОМАНДА (через sh -c), close,
 # quit, lock, screen-off, fullscreen, maximize, float, focus-panel (клавиатура
@@ -164,8 +168,11 @@ enable = true
 # ближайшему окну, move — сдвиг, center — в середину, grow — больше или
 # меньше. Остальное — команды макетов: команду, которой текущий макет не
 # знает, он пропускает.
-# Перетащить окно: Mod + левая кнопка мыши (если макет это умеет). Размер
-# плавающего окна: Mod + правая кнопка (тянет ближайший угол) или его край.
+# Мышь: Mod + левая кнопка тащит окно — плавающее едет куда угодно, окно
+# макета встаёт туда, куда его бросили (в scrolling — между колонками), хоть
+# на другой монитор. Mod + правая кнопка или левая у края окна — размер:
+# у плавающего тянется угол или край, в макете двигается граница (scrolling
+# — ширина колонки, tiling — деление).
 # Фокус и окно, упёршиеся в край стола, переходят на соседний монитор (курсор —
 # следом).
 [binds]
@@ -173,15 +180,16 @@ enable = true
 "Mod+Q" = "close"
 "Mod+Shift+E" = "quit"
 "Mod+Escape" = "lock"
+"Mod+F" = "maximize"
 "Mod+Shift+F" = "fullscreen"
-"Mod+M" = "maximize"
-"Mod+Shift+T" = "float"
+"Mod+V" = "float"           # одно окно — плавать или обратно в макет
 "Mod+P" = "focus-panel"
 
-"Mod+Space" = "layout-next"
-"Mod+S" = "layout scrolling"
-"Mod+T" = "layout tiling"
-"Mod+F" = "layout floating"
+# Макет всего стола — на Ctrl, чтобы не задеть вместо команды окну.
+"Mod+Ctrl+Space" = "layout-next"
+"Mod+Ctrl+S" = "layout scrolling"
+"Mod+Ctrl+T" = "layout tiling"
+"Mod+Ctrl+F" = "layout floating"
 
 "Mod+Left" = "focus left"
 "Mod+Right" = "focus right"

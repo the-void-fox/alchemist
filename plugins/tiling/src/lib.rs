@@ -3,7 +3,7 @@
 //! Закрытое окно отдаёт место соседу по делению.
 
 use alchemist_api::{
-    Command, Ctx, Layout, Placement, Plugin, Rect, Response, WindowId, WindowInfo, neighbor,
+    Command, Ctx, Edges, Layout, Placement, Plugin, Rect, Response, WindowId, WindowInfo, neighbor,
 };
 use serde::Deserialize;
 
@@ -132,6 +132,54 @@ impl Node {
         true
     }
 
+    /// Сдвинуть границы делений так, чтобы края `edges` окна `id` (`rect` —
+    /// клетка этого узла) встали по `to`. Каждый край двигает ближайшее к
+    /// окну деление, которое проходит по нему. `None` — окна под узлом нет,
+    /// иначе — края, которые ещё не сдвинуты.
+    fn resize(
+        &mut self,
+        rect: Rect,
+        id: WindowId,
+        edges: Edges,
+        to: Rect,
+        gap: i32,
+    ) -> Option<Edges> {
+        let Node::Split(s) = self else {
+            return self.is_leaf(id).then_some(edges);
+        };
+        let side_by_side = rect.w >= rect.h;
+        let (a, b) = rect.split(s.ratio, side_by_side);
+        let (mut left, in_a) = match s.a.resize(a, id, edges, to, gap) {
+            Some(left) => (left, true),
+            None => (s.b.resize(b, id, edges, to, gap)?, false),
+        };
+        // Видимый край окна — на ползазора от границы клеток.
+        let half = gap / 2;
+        let divider = match (side_by_side, in_a) {
+            (true, true) if left.right => {
+                left.right = false;
+                Some((to.x + to.w + half - rect.x, rect.w))
+            }
+            (true, false) if left.left => {
+                left.left = false;
+                Some((to.x - half - rect.x, rect.w))
+            }
+            (false, true) if left.bottom => {
+                left.bottom = false;
+                Some((to.y + to.h + half - rect.y, rect.h))
+            }
+            (false, false) if left.top => {
+                left.top = false;
+                Some((to.y - half - rect.y, rect.h))
+            }
+            _ => None,
+        };
+        if let Some((at, len)) = divider {
+            s.ratio = (at as f32 / len.max(1) as f32).clamp(0.1, 0.9);
+        }
+        Some(left)
+    }
+
     fn arrange(&self, rect: Rect, gap: i32, out: &mut Vec<Placement>) {
         match self {
             Node::Leaf(id) => out.push(Placement::tiled(*id, rect.shrink(gap / 2))),
@@ -222,6 +270,15 @@ impl Layout for Tiling {
         }
     }
 
+    fn resize(&mut self, id: WindowId, edges: Edges, to: Rect, ctx: &Ctx) -> bool {
+        let gap = self.config.gap;
+        let Some(root) = &mut self.root else {
+            return false;
+        };
+        root.resize(ctx.area.shrink(gap / 2), id, edges, to, gap)
+            .is_some_and(|left| left != edges)
+    }
+
     fn arrange(&mut self, ctx: &Ctx) -> Vec<Placement> {
         let mut out = Vec::new();
         if let Some(root) = &self.root {
@@ -297,6 +354,36 @@ mod tests {
         assert_eq!(l.remove(WindowId(1), &ctx(Some(1))), Some(WindowId(2)));
         assert_eq!(l.remove(WindowId(2), &ctx(Some(2))), None);
         assert!(l.windows().is_empty());
+    }
+
+    #[test]
+    fn mouse_moves_the_nearest_divider() {
+        let mut l = layout(3);
+        let c = ctx(Some(1));
+        let right = Edges {
+            right: true,
+            ..Edges::default()
+        };
+        // Правый край окна 1 — на 100 правее: граница с 2 и 3 едет вместе.
+        let to = right.apply(rect(&mut l, 1), alchemist_api::Point::new(100, 0));
+        assert!(l.resize(WindowId(1), right, to, &c));
+        assert_eq!(rect(&mut l, 1).w, 588);
+        assert_eq!(rect(&mut l, 2).x, 604);
+        // Нижний край окна 2 — граница с 3.
+        let bottom = Edges {
+            bottom: true,
+            ..Edges::default()
+        };
+        let to = bottom.apply(rect(&mut l, 2), alchemist_api::Point::new(0, -100));
+        assert!(l.resize(WindowId(2), bottom, to, &c));
+        assert_eq!(rect(&mut l, 2).h, 188);
+        // У окна 1 сверху границы нет.
+        let top = Edges {
+            top: true,
+            ..Edges::default()
+        };
+        let from = rect(&mut l, 1);
+        assert!(!l.resize(WindowId(1), top, from, &c));
     }
 
     #[test]
