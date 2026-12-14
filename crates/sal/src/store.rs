@@ -309,7 +309,7 @@ impl Store {
             error,
         };
         fs::create_dir_all(&self.dir).map_err(io)?;
-        Watch::new(&self.dir, &self.name).map_err(io)
+        Watch::new(&self.dir, self.name.as_ref()).map_err(io)
     }
 }
 
@@ -547,7 +547,7 @@ mod tests {
     fn watch_sees_writes_and_ignores_neighbours() {
         let tmp = TempDir::new();
         let values = Values::in_dir("mercurius", &tmp.0).unwrap();
-        let mut watch = values.watch().unwrap();
+        let watch = values.watch().unwrap();
         assert!(!watch.changed().unwrap());
         fs::write(tmp.0.join("other.nix"), "{ }").unwrap();
         assert!(

@@ -161,7 +161,7 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
         ("freeze", []) => print!("{}", target.freeze().map_err(fail)?),
         ("path", []) => println!("{}", target.path().display()),
         ("watch", []) => {
-            let mut watch = target.watch().map_err(fail)?;
+            let watch = target.watch().map_err(fail)?;
             loop {
                 watch.wait(None).map_err(|e| e.to_string())?;
                 println!("изменилось: {}", target.path().display());
