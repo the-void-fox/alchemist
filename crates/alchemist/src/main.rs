@@ -22,6 +22,7 @@ mod shortcuts;
 mod signals;
 mod state;
 mod tabs;
+mod views;
 mod workspace;
 // X11-программы через xwayland-satellite — cargo-фича `x11`.
 #[cfg(feature = "x11")]

@@ -77,6 +77,10 @@ impl Alchemist {
                 self.on_button(button.code(), ButtonState::Released, time);
             }
             Pointer::Scroll(steps) => {
+                if self.input_grab().is_some() {
+                    self.grabbed_scroll(0.0, steps);
+                    return Ok(());
+                }
                 if self.wheel_bind(Axis::Vertical, steps * 120.0) {
                     return Ok(());
                 }

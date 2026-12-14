@@ -56,6 +56,11 @@ impl Rect {
         Point::new(self.x + self.w / 2, self.y + self.h / 2)
     }
 
+    /// Точка внутри: левый и верхний край — внутри, правый и нижний — нет.
+    pub const fn contains(&self, p: Point) -> bool {
+        p.x >= self.x && p.y >= self.y && p.x < self.x + self.w && p.y < self.y + self.h
+    }
+
     /// Отступ внутрь со всех сторон. Меньше 1×1 прямоугольник не становится.
     pub fn shrink(&self, by: i32) -> Rect {
         Rect::new(

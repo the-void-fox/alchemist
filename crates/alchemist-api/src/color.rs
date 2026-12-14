@@ -16,6 +16,12 @@ impl Color {
         }
         Self([c(v, 24), c(v, 16), c(v, 8), c(v, 0)])
     }
+
+    /// Прозрачнее в `alpha` раз: 0 — не видно, 1 — как был.
+    pub fn faded(self, alpha: f32) -> Self {
+        let [r, g, b, a] = self.0;
+        Self([r, g, b, a * alpha.clamp(0.0, 1.0)])
+    }
 }
 
 impl FromStr for Color {

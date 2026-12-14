@@ -204,6 +204,12 @@ pub struct Alchemist {
     pub suppressed: HashSet<Keycode>,
     /// Зажатые сочетания: на отпускание, повтор, одиночный модификатор.
     pub held: crate::shortcuts::Held,
+    /// Виды дополнений на этот кадр (views.rs).
+    pub views: crate::views::Views,
+    /// Дополнение, взявшее клавиатуру и мышь себе.
+    pub grab: Option<&'static str>,
+    /// Окна по тому, как давно у них был фокус: сначала последнее.
+    pub focus_history: Vec<WindowId>,
 
     pub windows: HashMap<WindowId, Window>,
     /// Геометрия окна при последней раскладке: изменилась — раскладываем заново.
@@ -398,6 +404,9 @@ impl Alchemist {
                 repeat_info: (setup.input.repeat_delay, setup.input.repeat_rate),
                 ..Default::default()
             },
+            views: Default::default(),
+            grab: None,
+            focus_history: Vec::new(),
             windows: HashMap::new(),
             geometries: HashMap::new(),
             rules: setup.rules,
@@ -726,6 +735,7 @@ impl Alchemist {
         }
         self.animator.forget(id);
         self.marks.remove(&id);
+        self.focus_history.retain(|w| *w != id);
         let window = self.windows.remove(&id);
         self.geometries.remove(&id);
         if let Some(window) = &window {
@@ -1156,7 +1166,10 @@ impl Alchemist {
     /// если так в конфиге. Окно, видное не целиком, фокус не забирает: макет
     /// сдвинул бы ленту к нему, и под курсором оказалось бы другое окно.
     pub fn hover(&mut self, pos: LogicalPoint<f64, Logical>) {
-        if self.is_locked() || self.seat.get_pointer().unwrap().is_grabbed() {
+        if self.is_locked()
+            || self.input_grab().is_some()
+            || self.seat.get_pointer().unwrap().is_grabbed()
+        {
             return;
         }
         let Some(index) = self.monitors.at(pos.x, pos.y) else {
@@ -1336,6 +1349,17 @@ impl Alchemist {
     /// Клавиатура — окну `id`; активным рисуется оно же. Пока клавиатуру
     /// держит лаунчер, окно лишь запоминается.
     fn keyboard_focus(&mut self, id: Option<WindowId>) {
+        if let Some(id) = id
+            && self.focus_history.first() != Some(&id)
+        {
+            self.focus_history.retain(|w| *w != id);
+            self.focus_history.insert(0, id);
+        }
+        // Ввод взяло дополнение (обзор): окну он вернётся, когда отпустят.
+        if self.input_grab().is_some() {
+            self.relayout();
+            return;
+        }
         if self.exclusive_layer.is_none() && !self.is_locked() {
             let surface = id
                 .and_then(|id| self.windows.get(&id))
@@ -1606,6 +1630,10 @@ impl Alchemist {
         if self.is_locked() {
             return self.lock_surface_under(pos);
         }
+        // Ввод у дополнения: окнам и панелям мышь не достаётся.
+        if self.input_grab().is_some() {
+            return None;
+        }
         let above = |layers: &[Layer]| {
             self.layer_surface_under(pos, layers)
                 .map(|(surface, at, _)| (surface, at))
@@ -1675,6 +1703,11 @@ impl Alchemist {
             Action::FocusPanel => self.focus_next_panel(),
             Action::ScreenOff => self.screen_off_now(),
             Action::Mode(mode) => self.set_mode(mode),
+            Action::Grabbed {
+                key,
+                pressed,
+                modifiers,
+            } => self.grabbed_key(&key, pressed, modifiers),
             Action::ShortcutsInhibit => self.toggle_shortcuts_inhibit(),
         }
     }
@@ -1868,7 +1901,11 @@ impl Alchemist {
             Some(name) => self.ext_workspace_switching(name, from, to),
             None => HashSet::new(),
         };
-        self.slide(from, to, still);
+        // Вид дополнения закрывает стол (обзор): столы не едут, он сам
+        // покажет смену по-своему.
+        if !name.as_ref().is_some_and(|n| self.views.covers(n)) {
+            self.slide(from, to, still);
+        }
         self.hide_workspace(from);
         // Стол поверх, если его не спрятали, остаётся над новым.
         self.active = self.monitors.focused().map_or(to, |m| m.top());

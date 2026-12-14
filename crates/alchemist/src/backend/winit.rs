@@ -153,6 +153,7 @@ impl Alchemist {
     fn redraw_winit(&mut self) {
         // Бэкенд на время кадра — отдельно от состояния: отрисовке нужны и
         // окно, и окна программ.
+        self.update_views();
         let Some(mut backend) = self.backend.take() else {
             return;
         };

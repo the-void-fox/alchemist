@@ -565,6 +565,9 @@ impl Alchemist {
             .filter(|(_, s)| s.redraw == Redraw::Queued)
             .map(|(crtc, _)| *crtc)
             .collect();
+        if !queued.is_empty() {
+            self.update_views();
+        }
         for crtc in queued {
             self.render(crtc);
         }

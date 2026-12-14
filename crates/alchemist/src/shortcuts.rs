@@ -82,7 +82,68 @@ impl Alchemist {
     ) -> FilterResult<()> {
         // Латинское значение клавиши: сочетания работают и в русской раскладке.
         let sym = keysym.raw_latin_sym_or_raw_current_sym();
-        if state == KeyState::Released {
+        let pressed = state == KeyState::Pressed;
+        // Ctrl+Alt+F1…F12: xkb сам превращает их в XF86Switch_VT_N.
+        let modified = keysym.modified_sym().raw();
+        if pressed
+            && (keysyms::KEY_XF86Switch_VT_1..=keysyms::KEY_XF86Switch_VT_12).contains(&modified)
+        {
+            self.stop_repeat(None);
+            self.suppressed.insert(keycode);
+            let vt = (modified - keysyms::KEY_XF86Switch_VT_1 + 1) as i32;
+            todo.push(Action::SwitchVt(vt));
+            return FilterResult::Intercept(());
+        }
+        // Ввод взяло дополнение (обзор): клавиши — ему, кроме его же
+        // сочетаний (Mod+O закрывает обзор, Alt+Tab листает дальше). Нажатые
+        // при нём не отпускаются потом в окне, которое их не видело.
+        if let Some(plugin) = self.input_grab() {
+            self.stop_repeat(None);
+            let own = |bind: &Bind| {
+                bind.actions
+                    .iter()
+                    .all(|a| matches!(a, Action::Plugin { plugin: p, .. } if *p == plugin))
+            };
+            if pressed {
+                self.suppressed.insert(keycode);
+                self.held.tap = sym
+                    .and_then(modifier_key)
+                    .filter(|m| *m == mods)
+                    .map(|m| (keycode, m));
+                let bind = sym
+                    .and_then(|sym| self.find_bind(Trigger::Key(sym), mods))
+                    .filter(|b| own(b))
+                    .cloned();
+                if let Some(bind) = bind {
+                    if bind.release {
+                        self.held.keys_on_release.insert(keycode, bind.actions);
+                    } else {
+                        todo.extend(bind.actions);
+                    }
+                    return FilterResult::Intercept(());
+                }
+            } else {
+                self.suppressed.remove(&keycode);
+                if let Some(actions) = self.held.keys_on_release.remove(&keycode) {
+                    todo.extend(actions);
+                }
+                if let Some((_, tap)) = self.held.tap.take_if(|(code, _)| *code == keycode)
+                    && let Some(bind) = self
+                        .find_bind(Trigger::Tap(tap), Mods::default())
+                        .filter(|b| own(b))
+                {
+                    todo.extend(bind.actions.iter().cloned());
+                }
+            }
+            let key = sym.unwrap_or_else(|| keysym.modified_sym());
+            todo.push(Action::Grabbed {
+                key: xkb::keysym_get_name(key),
+                pressed,
+                modifiers: mods,
+            });
+            return FilterResult::Intercept(());
+        }
+        if !pressed {
             self.stop_repeat(Some(keycode));
             if let Some(actions) = self.held.keys_on_release.remove(&keycode) {
                 todo.extend(actions);
@@ -100,14 +161,6 @@ impl Alchemist {
         }
         // Новая клавиша обрывает повтор прежней, как у букв.
         self.stop_repeat(None);
-        // Ctrl+Alt+F1…F12: xkb сам превращает их в XF86Switch_VT_N.
-        let modified = keysym.modified_sym().raw();
-        if (keysyms::KEY_XF86Switch_VT_1..=keysyms::KEY_XF86Switch_VT_12).contains(&modified) {
-            self.suppressed.insert(keycode);
-            let vt = (modified - keysyms::KEY_XF86Switch_VT_1 + 1) as i32;
-            todo.push(Action::SwitchVt(vt));
-            return FilterResult::Intercept(());
-        }
         // Модификатор нажат один — может, сочетание на него. Программе он
         // всё равно нужен: Super+буква у неё может быть своя.
         self.held.tap = sym
@@ -261,6 +314,15 @@ impl Alchemist {
         for action in actions {
             self.run(action);
         }
+    }
+
+    /// Клавиша, когда ввод у дополнения.
+    pub fn grabbed_key(&mut self, key: &str, pressed: bool, modifiers: Mods) {
+        self.ext_grabbed(&alchemist_api::Input::Key {
+            name: key,
+            pressed,
+            modifiers: modifiers.into(),
+        });
     }
 
     /// Сменить режим клавиш.

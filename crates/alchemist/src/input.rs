@@ -41,6 +41,20 @@ impl Alchemist {
         if wakes {
             self.activity();
         }
+        // Прокрутка, когда ввод у дополнения (обзор), — ему, в щелчках.
+        if let InputEvent::PointerAxis { event } = &event
+            && self.input_grab().is_some()
+        {
+            let steps = |axis| {
+                event
+                    .amount_v120(axis)
+                    .map(|v| v / 120.0)
+                    .or_else(|| event.amount(axis).map(|v| v / 15.0))
+                    .unwrap_or(0.0)
+            };
+            self.grabbed_scroll(steps(Axis::Horizontal), steps(Axis::Vertical));
+            return;
+        }
         // Колесо с модификаторами — может, сочетание: тогда программе его
         // не видеть. Прокрутка тачпада сочетаний не вызывает.
         if let InputEvent::PointerAxis { event } = &event
@@ -116,6 +130,11 @@ impl Alchemist {
         let serial = SERIAL_COUNTER.next_serial();
         let pointer = self.seat.get_pointer().unwrap();
         let pressed = state == ButtonState::Pressed;
+        // Ввод у дополнения (обзор): кнопки — ему.
+        if self.input_grab().is_some() {
+            self.grabbed_button(button, pressed);
+            return;
+        }
         if self.button_bind(button, pressed, pointer.is_grabbed()) {
             return;
         }
@@ -145,7 +164,9 @@ impl Alchemist {
         };
         pointer.motion(self, under, &motion);
         pointer.frame(self);
-        if !pointer.is_grabbed() {
+        if self.input_grab().is_some() {
+            self.grabbed_motion(location);
+        } else if !pointer.is_grabbed() {
             self.edge_cursor(location);
         }
         // Курсор рисуем сами.

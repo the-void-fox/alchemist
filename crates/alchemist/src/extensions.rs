@@ -9,7 +9,8 @@
 use std::{collections::HashSet, time::Duration};
 
 use alchemist_api::{
-    Core, Extension, Key, Opened, Overlay, Point, Settings, WindowId, WindowInfo, WorkspaceId,
+    Core, Extension, Input, Key, Modifiers, Opened, Overlay, Point, Rect, Settings, Size, View,
+    WindowId, WindowInfo, WorkspaceId,
 };
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use tracing::{debug, info, warn};
@@ -61,6 +62,26 @@ impl Alchemist {
             f(e, core);
             None
         });
+    }
+
+    /// Вид на мониторе `monitor`: от первого дополнения, у которого он есть.
+    pub fn ext_view(&mut self, monitor: &str) -> Option<View> {
+        self.ask(|e, core| e.view(monitor, core))
+    }
+
+    /// Ввод — дополнению, которое его взяло. Его нет — ввод возвращается.
+    /// Изнутри дополнения не зовётся: курсор двинулся от его же просьбы
+    /// (фокус окну), а само оно сейчас занято.
+    pub fn ext_grabbed(&mut self, input: &Input) {
+        let Some(plugin) = self.grab else {
+            return;
+        };
+        if self.calling.is_some() {
+            return;
+        }
+        if !self.one(plugin, |e, core| e.grabbed(input, core)) {
+            self.end_grab();
+        }
     }
 
     pub fn plugin_action(&mut self, plugin: &str, name: &str, args: &str) {
@@ -410,6 +431,116 @@ impl Core for Alchemist {
 
     fn is_locked(&self) -> bool {
         Alchemist::is_locked(self)
+    }
+
+    fn monitors(&self) -> Vec<String> {
+        self.monitors.iter().map(|m| m.name.clone()).collect()
+    }
+
+    fn monitor_size(&self, monitor: &str) -> Option<Size> {
+        self.monitors
+            .by_name(monitor)
+            .map(|m| Size::new(m.area.w, m.area.h))
+    }
+
+    fn workspaces(&self, monitor: &str) -> Vec<WorkspaceId> {
+        self.monitors
+            .by_name(monitor)
+            .map(|m| m.workspaces.iter().map(|&ws| WorkspaceId(ws)).collect())
+            .unwrap_or_default()
+    }
+
+    fn workspace_area(&self, ws: WorkspaceId) -> Option<Rect> {
+        let area = Alchemist::workspace_area(self, ws.0)?;
+        let monitor = self
+            .monitors
+            .owner(ws.0)
+            .and_then(|i| self.monitors.get(i))
+            .or(self.monitors.focused())?;
+        Some(Rect::new(
+            area.x - monitor.area.x,
+            area.y - monitor.area.y,
+            area.w,
+            area.h,
+        ))
+    }
+
+    fn window_rects(&mut self, ws: WorkspaceId) -> Vec<(WindowId, Rect)> {
+        if ws.0 < self.workspaces.len() {
+            self.window_rects_of(ws.0)
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn window_info(&self, id: WindowId) -> Option<WindowInfo> {
+        self.windows.contains_key(&id).then(|| self.info(id))
+    }
+
+    fn window_size(&self, id: WindowId) -> Option<Size> {
+        let g = self.windows.get(&id)?.geometry();
+        Some(Size::new(g.size.w, g.size.h))
+    }
+
+    fn recent_windows(&self) -> Vec<WindowId> {
+        // Окна без фокуса ни разу — в конце, по порядку появления.
+        let mut out = self.focus_history.clone();
+        let mut rest: Vec<WindowId> = self
+            .windows
+            .keys()
+            .filter(|id| !out.contains(id))
+            .copied()
+            .collect();
+        rest.sort_by_key(|id| id.0);
+        out.extend(rest);
+        out
+    }
+
+    fn activate_window(&mut self, id: WindowId) {
+        Alchemist::activate_window(self, id);
+    }
+
+    fn show_workspace(&mut self, ws: WorkspaceId) {
+        let Some(monitor) = self.monitors.owner(ws.0).and_then(|i| self.monitors.get(i)) else {
+            return;
+        };
+        let (name, number) = (monitor.name.clone(), monitor.number_of(ws.0));
+        if let Some(number) = number
+            && let Err(e) = self.show_workspace_on(&name, number + 1)
+        {
+            warn!("стол не открыт: {e:#}");
+        }
+    }
+
+    fn close_window(&mut self, id: WindowId) {
+        if let Some(toplevel) = self.windows.get(&id).and_then(|w| w.toplevel()) {
+            toplevel.send_close();
+        }
+    }
+
+    fn redraw(&mut self) {
+        self.queue_redraw();
+    }
+
+    fn grab_input(&mut self) {
+        if let Some(plugin) = self.calling {
+            self.start_grab(plugin);
+        }
+    }
+
+    fn release_input(&mut self) {
+        if self.grab.is_some() && self.grab == self.calling {
+            self.end_grab();
+        }
+    }
+
+    fn modifiers(&self) -> Modifiers {
+        self.current_mods().into()
+    }
+
+    fn pointer(&self) -> Option<(String, Point)> {
+        let location = self.seat.get_pointer()?.current_location();
+        self.monitor_point(location)
     }
 
     fn screen_off(&mut self) {

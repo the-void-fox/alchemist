@@ -25,7 +25,7 @@ use smithay::{
                 solid::SolidColorRenderElement,
                 surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
                 texture::{TextureBuffer, TextureRenderElement},
-                utils::RescaleRenderElement,
+                utils::{CropRenderElement, RescaleRenderElement},
             },
             gles::{GlesRenderer, GlesTexture},
             utils::draw_render_elements,
@@ -62,6 +62,8 @@ render_elements! {
     Snapshot = RescaleRenderElement<TextureRenderElement<GlesTexture>>,
     // Сплошной цвет: затемнение стола под спецстолом, полоски вкладок.
     Solid = SolidColorRenderElement,
+    // Окно в виде дополнения: уменьшено и обрезано по своему месту.
+    Cropped = CropRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>,
 }
 
 pub enum Backend {
@@ -179,10 +181,27 @@ impl Alchemist {
         elements
     }
 
-    /// Окна монитора для отрисовки, сверху вниз, в координатах монитора.
-    /// Единственное место, где решается, что и где видно: здесь окна едут,
-    /// появляются, тают, а столы сменяют друг друга.
+    /// Окна монитора для отрисовки, сверху вниз, в координатах монитора:
+    /// вид дополнения (обзор), под ним — стол, если вид его не закрывает.
     pub fn window_elements(
+        &self,
+        renderer: &mut GlesRenderer,
+        output: &Output,
+        now: Duration,
+    ) -> Vec<WindowElement> {
+        let Some(view) = self.views.shown.get(&output.name()) else {
+            return self.desktop_elements(renderer, output, now);
+        };
+        let mut elements = self.view_elements(renderer, output, view);
+        if !view.cover {
+            elements.extend(self.desktop_elements(renderer, output, now));
+        }
+        elements
+    }
+
+    /// Окна стола монитора. Единственное место, где решается, что и где
+    /// видно: здесь окна едут, появляются, тают, а столы сменяют друг друга.
+    fn desktop_elements(
         &self,
         renderer: &mut GlesRenderer,
         output: &Output,
@@ -426,7 +445,7 @@ impl Alchemist {
     /// следующий. Закончившиеся анимации убираются.
     pub fn animations_continue(&mut self) -> bool {
         self.animator.prune(self.now());
-        self.animator.active()
+        self.animator.active() || self.views.animating()
     }
 
     /// Снять картинку окна, пока оно ещё на экране: по ней окно растает,
@@ -493,6 +512,12 @@ impl Alchemist {
                 .window_bbox(window)
                 .is_some_and(|g| g.overlaps(geometry));
             if visible {
+                window.send_frame(output, time, None, primary);
+            }
+        }
+        // Окна в виде дополнения (обзор) видны, даже со скрытых столов.
+        for id in self.view_windows(&output.name()) {
+            if let Some(window) = self.windows.get(&id) {
                 window.send_frame(output, time, None, primary);
             }
         }

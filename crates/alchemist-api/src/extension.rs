@@ -11,7 +11,7 @@
 
 use std::time::Duration;
 
-use crate::{Place, Point, Settings, WindowId, WindowInfo};
+use crate::{Input, Modifiers, Place, Point, Rect, Settings, Size, View, WindowId, WindowInfo};
 
 /// Стол ядра: обычный (у монитора их 1–9) или заведённый дополнением.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -93,6 +93,69 @@ pub trait Core {
     fn is_locked(&self) -> bool;
     /// Погасить мониторы; любой ввод зажжёт их снова.
     fn screen_off(&mut self);
+
+    // Дальше — для видов (view.rs). У этих методов есть пустые ответы по
+    // умолчанию: новые просьбы не ломают подделки ядра в тестах плагинов.
+
+    // ── Мониторы и окна для вида ──
+    /// Мониторы по порядку.
+    fn monitors(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Размер монитора в логических пикселях: вид рисуется на нём.
+    fn monitor_size(&self, _monitor: &str) -> Option<Size> {
+        None
+    }
+    /// Столы монитора по номерам (1–9).
+    fn workspaces(&self, _monitor: &str) -> Vec<WorkspaceId> {
+        Vec::new()
+    }
+    /// Место для окон стола (монитор без панелей), в координатах его
+    /// монитора.
+    fn workspace_area(&self, _ws: WorkspaceId) -> Option<Rect> {
+        None
+    }
+    /// Где макет ставит окна стола, в координатах `workspace_area`: снизу
+    /// вверх, только видимые макетом. Окна вне экрана — тоже, за краем.
+    fn window_rects(&mut self, _ws: WorkspaceId) -> Vec<(WindowId, Rect)> {
+        Vec::new()
+    }
+    fn window_info(&self, _id: WindowId) -> Option<WindowInfo> {
+        None
+    }
+    /// Размер окна без теней.
+    fn window_size(&self, _id: WindowId) -> Option<Size> {
+        None
+    }
+    /// Все окна по тому, как давно у них был фокус: сначала последнее.
+    fn recent_windows(&self) -> Vec<WindowId> {
+        Vec::new()
+    }
+
+    // ── Что сделать для вида ──
+    /// Показать окно и дать ему фокус: его монитор, его стол.
+    fn activate_window(&mut self, _id: WindowId) {}
+    /// Открыть стол на его мониторе.
+    fn show_workspace(&mut self, _ws: WorkspaceId) {}
+    /// Попросить окно закрыться.
+    fn close_window(&mut self, _id: WindowId) {}
+    /// Вид поменялся: нарисовать кадр.
+    fn redraw(&mut self) {}
+
+    // ── Ввод ──
+    /// Взять себе клавиатуру и мышь: всё пойдёт в `Extension::grabbed`, окна
+    /// ничего не получат, сочетания не работают (кроме Ctrl+Alt+F1…F12).
+    /// Под блокировкой ввод у неё, после — снова у дополнения.
+    fn grab_input(&mut self) {}
+    /// Вернуть ввод: фокус — окну, у которого он был.
+    fn release_input(&mut self) {}
+    fn modifiers(&self) -> Modifiers {
+        Modifiers::default()
+    }
+    /// Монитор под курсором и точка на нём.
+    fn pointer(&self) -> Option<(String, Point)> {
+        None
+    }
 }
 
 /// Дополнение. Всё, кроме `action`, по умолчанию ничего не делает.
@@ -177,4 +240,14 @@ pub trait Extension {
     fn reveal(&mut self, _ws: WorkspaceId, _core: &mut dyn Core) -> bool {
         false
     }
+
+    /// Что нарисовать на мониторе в этом кадре; `None` — ничего. Ядро
+    /// спрашивает перед каждым кадром, поэтому здесь только описывают: ввод
+    /// не берут и окна не двигают.
+    fn view(&mut self, _monitor: &str, _core: &mut dyn Core) -> Option<View> {
+        None
+    }
+
+    /// Ввод, взятый `Core::grab_input`.
+    fn grabbed(&mut self, _input: &Input, _core: &mut dyn Core) {}
 }

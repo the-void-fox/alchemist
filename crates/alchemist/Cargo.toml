@@ -23,6 +23,7 @@ default = [
   "pin",
   "memory",
   "idle",
+  "overview",
 ]
 x11 = []
 script-input = []
@@ -33,6 +34,7 @@ special = ["dep:alchemist-special"]
 pin = ["dep:alchemist-pin"]
 memory = ["dep:alchemist-memory"]
 idle = ["dep:alchemist-idle"]
+overview = ["dep:alchemist-overview"]
 
 [dependencies]
 alchemist-api.workspace = true
@@ -44,6 +46,7 @@ alchemist-special = { workspace = true, optional = true }
 alchemist-pin = { workspace = true, optional = true }
 alchemist-memory = { workspace = true, optional = true }
 alchemist-idle = { workspace = true, optional = true }
+alchemist-overview = { workspace = true, optional = true }
 anyhow = "1.0.105"
 # Сигналы завершения через signalfd.
 libc = "0.2.191"

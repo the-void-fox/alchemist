@@ -16,6 +16,7 @@ mod geometry;
 mod layout;
 mod place;
 mod settings;
+mod view;
 
 pub use color::Color;
 pub use extension::{Core, Extension, Key, Opened, Overlay, WorkspaceId};
@@ -25,6 +26,7 @@ pub use layout::{
 };
 pub use place::{Anchor, Fields, MIN_SIZE, Place};
 pub use settings::Settings;
+pub use view::{Button, Element, Input, Modifiers, View, map_rect};
 
 /// Создаёт макет для одного рабочего стола из настроек плагина.
 pub type LayoutFactory = fn(&Settings) -> Result<Box<dyn Layout>, String>;

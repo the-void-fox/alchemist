@@ -90,6 +90,7 @@ dependencies = [
  "alchemist-floating",
  "alchemist-idle",
  "alchemist-memory",
+ "alchemist-overview",
  "alchemist-pin",
  "alchemist-scrolling",
  "alchemist-special",
@@ -144,6 +145,15 @@ dependencies = [
  "serde",
  "toml",
  "tracing",
+]
+
+[[package]]
+name = "alchemist-overview"
+version = "0.1.0"
+dependencies = [
+ "alchemist-api",
+ "serde",
+ "toml",
 ]
 
 [[package]]
