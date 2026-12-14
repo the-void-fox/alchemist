@@ -1,4 +1,4 @@
-use crate::{Direction, Edges, Point, Rect, Size};
+use crate::{Color, Direction, Edges, Point, Rect, Size};
 
 /// Номер окна. Ядро выдаёт его один раз и больше не повторяет.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -77,6 +77,48 @@ impl Placement {
     }
 }
 
+/// Полоска вкладок над группой окон, из которых видно одно. Ядро рисует её
+/// отрезками, по отрезку на окно, и щелчок по отрезку отдаёт фокус его окну.
+/// Подписей пока нет: шрифтов в ядре нет.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TabBar {
+    /// Окно, которое сейчас видно; полоска едет вместе с ним.
+    pub window: WindowId,
+    /// Где полоска, в тех же координатах, что `Placement`.
+    pub rect: Rect,
+    /// Окна группы по порядку; `window` — одно из них.
+    pub tabs: Vec<WindowId>,
+    pub color: Color,
+    pub active_color: Color,
+}
+
+impl TabBar {
+    /// Просвет между отрезками.
+    pub const SPACING: i32 = 2;
+
+    /// Отрезок каждого окна: поровну, с просветом между ними.
+    pub fn segments(&self) -> Vec<(WindowId, Rect)> {
+        let n = self.tabs.len() as i32;
+        if n == 0 {
+            return Vec::new();
+        }
+        let free = (self.rect.w - Self::SPACING * (n - 1)).max(n);
+        let mut x = self.rect.x;
+        self.tabs
+            .iter()
+            .enumerate()
+            .map(|(i, &id)| {
+                // Остаток от деления — последним, чтобы полоска была ровно
+                // своей ширины.
+                let end = self.rect.x + free * (i as i32 + 1) / n + Self::SPACING * i as i32;
+                let rect = Rect::new(x, self.rect.y, (end - x).max(1), self.rect.h);
+                x = end + Self::SPACING;
+                (id, rect)
+            })
+            .collect()
+    }
+}
+
 /// Команда с клавиатуры.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
@@ -149,6 +191,12 @@ pub trait Layout {
     /// Где стоят окна, снизу вверх. Окна, которых нет в ответе, спрятаны.
     fn arrange(&mut self, ctx: &Ctx) -> Vec<Placement>;
 
+    /// Полоски вкладок после последнего `arrange`: над окнами, за которыми
+    /// спрятаны другие (вкладки в колонке scrolling).
+    fn tab_bars(&self) -> Vec<TabBar> {
+        Vec::new()
+    }
+
     /// Все окна макета. В этом порядке их получит другой макет, когда стол
     /// переключат на него.
     fn windows(&self) -> Vec<WindowId>;
@@ -179,6 +227,25 @@ pub fn neighbor(rects: &[(WindowId, Rect)], from: WindowId, dir: Direction) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tab_segments_fill_the_bar() {
+        let bar = TabBar {
+            window: WindowId(2),
+            rect: Rect::new(10, 0, 100, 4),
+            tabs: vec![WindowId(1), WindowId(2), WindowId(3)],
+            color: Color::rgba(0),
+            active_color: Color::rgba(0),
+        };
+        let s = bar.segments();
+        assert_eq!(s.len(), 3);
+        assert_eq!(s[0].1.x, 10);
+        let last = s[2].1;
+        assert_eq!(last.x + last.w, 110);
+        for pair in s.windows(2) {
+            assert_eq!(pair[0].1.x + pair[0].1.w + TabBar::SPACING, pair[1].1.x);
+        }
+    }
 
     #[test]
     fn neighbor_prefers_straight_line() {

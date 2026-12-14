@@ -237,6 +237,9 @@ pub struct Alchemist {
     pub still: Option<HashSet<WindowId>>,
     /// Затемнение открытого стола под столом поверх, по имени монитора.
     pub dims: HashMap<String, SolidColorBuffer>,
+    /// Полоски вкладок над окнами-вкладками и цвета их отрезков (tabs.rs).
+    pub tabs: HashMap<WindowId, crate::tabs::Tabs>,
+    pub tab_colors: HashMap<WindowId, SolidColorBuffer>,
     /// `[layout] default`: макет новых столов дополнений.
     pub default_layout: String,
     /// Стол в фокусе: тот, что на мониторе в фокусе.
@@ -368,6 +371,8 @@ impl Alchemist {
             marks: HashMap::new(),
             still: None,
             dims: HashMap::new(),
+            tabs: HashMap::new(),
+            tab_colors: HashMap::new(),
             default_layout: setup.layouts.default,
             cycle: setup.layouts.cycle,
             binds: setup.binds,
@@ -1218,6 +1223,7 @@ impl Alchemist {
         for (ws, area) in shown {
             self.arrange(ws, area);
         }
+        self.prune_tabs();
         // Затемнение — во весь монитор, где показан стол поверх.
         let dimmed: Vec<(String, Rect, f32)> = self
             .monitors
@@ -1238,6 +1244,9 @@ impl Alchemist {
         let placements = self.with_workspace(ws, |w, env| w.arrange(env));
         let focused = self.workspaces[ws].focused;
         trace!(ws = ws + 1, layout = %self.workspaces[ws].layout, ?focused, ?placements, "раскладка");
+
+        let bars = self.workspaces[ws].tab_bars();
+        self.set_tabs(ws, area, bars, &placements);
 
         let shown: HashSet<WindowId> = placements.iter().map(|p| p.id).collect();
         for id in &self.workspaces[ws].windows {
@@ -1414,6 +1423,10 @@ impl Alchemist {
         if self.is_locked() {
             return None;
         }
+        // Полоска вкладок над окном — не его край.
+        if self.tab_at(pos).is_some() {
+            return None;
+        }
         if self
             .layer_surface_under(pos, self.layers_above_at(pos))
             .is_some()
@@ -1532,8 +1545,10 @@ impl Alchemist {
             return None;
         }
         let index = self.monitors.at(pos.x, pos.y)?;
+        let bar = self.tab_at(pos).is_some();
         self.stacked(index)
             .into_iter()
+            .filter(|w| !bar || self.floats(w))
             .find(|w| {
                 self.space.element_location(w).is_some_and(|loc| {
                     w.surface_under(pos - loc.to_f64(), WindowSurfaceType::ALL)
@@ -1541,6 +1556,16 @@ impl Alchemist {
                 })
             })
             .cloned()
+    }
+
+    /// Окно плавает поверх макета. Над полоской вкладок мышь получают
+    /// только такие: невидимая рамка окна макета (GTK тянет за неё размер)
+    /// полоску не закрывает.
+    fn floats(&self, window: &Window) -> bool {
+        Self::window_id(window).is_some_and(|id| {
+            self.workspace_of(id)
+                .is_some_and(|ws| self.workspaces[ws].is_floating(id))
+        })
     }
 
     /// Поверхность под точкой: панели и оверлеи, окна, фон.
@@ -1559,8 +1584,10 @@ impl Alchemist {
             return Some(found);
         }
         let index = self.monitors.at(pos.x, pos.y)?;
+        let bar = self.tab_at(pos).is_some();
         self.stacked(index)
             .into_iter()
+            .filter(|w| !bar || self.floats(w))
             .find_map(|w| {
                 let loc = self.space.element_location(w)?;
                 w.surface_under(pos - loc.to_f64(), WindowSurfaceType::ALL)

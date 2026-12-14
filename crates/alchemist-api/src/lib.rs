@@ -10,15 +10,19 @@
 //! Крейт не зависит от smithay: макет — чистая логика над прямоугольниками,
 //! и его можно проверить тестами без композитора.
 
+mod color;
 mod extension;
 mod geometry;
 mod layout;
 mod place;
 mod settings;
 
+pub use color::Color;
 pub use extension::{Core, Extension, Key, Opened, Overlay, WorkspaceId};
 pub use geometry::{Direction, Edges, Point, Rect, Size};
-pub use layout::{Command, Ctx, Layout, Placement, Response, WindowId, WindowInfo, neighbor};
+pub use layout::{
+    Command, Ctx, Layout, Placement, Response, TabBar, WindowId, WindowInfo, neighbor,
+};
 pub use place::{Anchor, Fields, MIN_SIZE, Place};
 pub use settings::Settings;
 

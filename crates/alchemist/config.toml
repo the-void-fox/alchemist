@@ -243,6 +243,11 @@ height = 270
 "Mod+Home" = "focus-first"  # scrolling: к первой колонке
 "Mod+End" = "focus-last"    # scrolling: к последней
 "Mod+C" = "center"          # scrolling: колонку в середину; плавающее — в центр
+"Mod+Shift+Equal" = "grow-height +0.1"  # scrolling: окно в колонке выше
+"Mod+Shift+Minus" = "grow-height -0.1"  # и ниже
+"Mod+Shift+R" = "cycle-height"          # scrolling: следующая высота из height-presets
+"Mod+Ctrl+R" = "reset-height"           # scrolling: окнам колонки — поровну
+"Mod+W" = "tabbed"                      # scrolling: колонка вкладками и обратно
 
 "Mod+1" = "workspace 1"
 "Mod+2" = "workspace 2"
@@ -291,6 +296,14 @@ height = 270
 # presets = [0.333, 0.5, 0.667, 1.0]  # ширины для cycle-width
 # maximize = "column"  # maximize: колонку на всю ширину (новое окно встанет
 #                      # справа); "window" — окно поверх ленты, как в tiling
+# height-presets = [0.333, 0.5, 0.667]  # высоты окна для cycle-height, доли
+#                                       # колонки; мышью — верхний или нижний край
+# column-display = "normal"  # новая колонка: "normal" — окна друг под другом,
+#                            # "tabbed" — вкладками: видно одно, focus up/down
+#                            # и щелчок по полоске листают
+# tab-bar = 6                    # толщина полоски вкладок; 0 — без неё
+# tab-color = "#5c5f6e"          # отрезки вкладок, "#rrggbb" или "#rrggbbaa"
+# tab-active-color = "#c8cad4"   # отрезок видного окна
 #
 # [tiling]
 # gap = 8

@@ -60,8 +60,8 @@ render_elements! {
     // Панели и фон: без анимаций.
     Layer = WaylandSurfaceRenderElement<GlesRenderer>,
     Snapshot = RescaleRenderElement<TextureRenderElement<GlesTexture>>,
-    // Затемнение обычного стола под спецстолом.
-    Dim = SolidColorRenderElement,
+    // Сплошной цвет: затемнение стола под спецстолом, полоски вкладок.
+    Solid = SolidColorRenderElement,
 }
 
 pub enum Backend {
@@ -217,6 +217,7 @@ impl Alchemist {
                     Some(p) => (p.clamp(0.0, 1.0), ZOOM_FROM + (1.0 - ZOOM_FROM) * p),
                     None => (1.0, 1.0),
                 };
+                self.push_tabs(&mut elements, window, loc - origin, scale, alpha * shown);
                 push_window(
                     &mut elements,
                     renderer,
@@ -232,6 +233,7 @@ impl Alchemist {
         if let Some(veil) = veil.filter(|v| !v.showing) {
             self.push_closing(&mut elements, veil.workspace, origin, scale, now);
             for (window, loc) in veil.leaving.iter().rev() {
+                self.push_tabs(&mut elements, window, loc.to_f64() - origin, scale, shown);
                 push_window(
                     &mut elements,
                     renderer,
@@ -245,7 +247,7 @@ impl Alchemist {
         }
         let dimmed = special.is_some() || veil.is_some_and(|v| !v.showing);
         if dimmed && let Some(dim) = self.dims.get(&name) {
-            elements.push(WindowElement::Dim(SolidColorRenderElement::from_buffer(
+            elements.push(WindowElement::Solid(SolidColorRenderElement::from_buffer(
                 dim,
                 (0, 0),
                 scale,
@@ -309,6 +311,7 @@ impl Alchemist {
                 Some(p) => (p.clamp(0.0, 1.0), ZOOM_FROM + (1.0 - ZOOM_FROM) * p),
                 None => (1.0, 1.0),
             };
+            self.push_tabs(&mut elements, window, loc - origin, scale, alpha);
             push_window(
                 &mut elements,
                 renderer,
@@ -324,6 +327,7 @@ impl Alchemist {
             let (sx, sy) = along(shift_old);
             for (window, loc) in switch.leaving.iter().rev() {
                 let loc = loc.to_f64() + Point::from((sx, sy));
+                self.push_tabs(&mut elements, window, loc - origin, scale, 1.0);
                 push_window(
                     &mut elements,
                     renderer,
@@ -336,6 +340,37 @@ impl Alchemist {
             }
         }
         elements
+    }
+
+    /// Полоска вкладок над окном `window`, если она у него есть. `loc` — где
+    /// рисуется окно (его поверхность), в координатах монитора.
+    fn push_tabs(
+        &self,
+        elements: &mut Vec<WindowElement>,
+        window: &Window,
+        loc: Point<f64, Logical>,
+        scale: f64,
+        alpha: f64,
+    ) {
+        let Some(tabs) = Alchemist::window_id(window).and_then(|id| self.tabs.get(&id)) else {
+            return;
+        };
+        let start = loc
+            + window.geometry().loc.to_f64()
+            + Point::from((tabs.offset.x as f64, tabs.offset.y as f64));
+        for (id, rect) in &tabs.segments {
+            let Some(buffer) = self.tab_colors.get(id) else {
+                continue;
+            };
+            let at = start + Point::from((rect.x as f64, rect.y as f64));
+            elements.push(WindowElement::Solid(SolidColorRenderElement::from_buffer(
+                buffer,
+                at.to_physical(scale).to_i32_round(),
+                scale,
+                alpha as f32,
+                Kind::Unspecified,
+            )));
+        }
     }
 
     /// Снимки закрывающихся окон стола `ws`: тают и уменьшаются.

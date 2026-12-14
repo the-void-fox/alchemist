@@ -8,11 +8,9 @@
 use std::collections::HashMap;
 
 use alchemist_api::{
-    Command, Ctx, Direction, Layout, Placement, Point, Rect, Response, Size, WindowId, WindowInfo,
-    neighbor,
+    Anchor, Command, Ctx, Direction, Edges, Layout, MIN_SIZE, Place, Placement, Point, Rect,
+    Response, Size, TabBar, WindowId, WindowInfo, neighbor,
 };
-
-use alchemist_api::{Anchor, Edges, MIN_SIZE, Place};
 
 /// То, что макету нужно знать о мониторе и окнах.
 pub struct Env<'a> {
@@ -602,6 +600,18 @@ impl Workspace {
             placements.push(Placement::tiled(lifted.id, lifted.rect));
         }
         placements
+    }
+
+    /// Полоски вкладок макета после `arrange`. Окно во весь экран или
+    /// развёрнутое закрывает макет — и полоски.
+    pub fn tab_bars(&self) -> Vec<TabBar> {
+        if self.cover.is_some() {
+            return Vec::new();
+        }
+        self.layouts
+            .get(&self.layout)
+            .map(|l| l.tab_bars())
+            .unwrap_or_default()
     }
 
     /// Переключить стол на макет `name`. `fresh` — его новый экземпляр,

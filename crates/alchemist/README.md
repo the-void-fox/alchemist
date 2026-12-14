@@ -31,7 +31,13 @@ Wayland-композитор на Rust ([Smithay](https://github.com/Smithay/smi
   - `scrolling` — колонки на прокручиваемой ленте, как в niri: ширины по
     кругу из `presets` (Mod+R), колонка на всю ширину (Mod+M), в середину
     (Mod+C), к первой и последней (Mod+Home, Mod+End); одна колонка —
-    посередине, если `center-single = true`;
+    посередине, если `center-single = true`. Высота окна в колонке —
+    Mod+Shift+= и Mod+Shift+-, по кругу из `height-presets` (Mod+Shift+R),
+    поровну (Mod+Ctrl+R) и мышью за верхний или нижний край: двигается
+    граница с соседом. Колонка вкладками (Mod+W): видно одно окно, над ним
+    полоска с отрезком на каждое; Mod+Up и Mod+Down листают, щелчок по
+    отрезку открывает его окно; `column-display = "tabbed"` — так все новые
+    колонки;
   - `tiling` — дерево, как dwindle в Hyprland;
   - `floating` — плавающие окна, как stacking в hyprstack.
 - **9 рабочих столов**, у каждого свой макет. При переключении макета окна
@@ -181,6 +187,9 @@ Ctrl+Alt+F1…F12 переключают консоли всегда, что б�
 | Mod+R / Mod+M | scrolling: следующая ширина / колонка на всю ширину |
 | Mod+C | scrolling: колонку в середину; плавающее — в центр |
 | Mod+Home / Mod+End | scrolling: к первой / последней колонке |
+| Mod+Shift+= / Mod+Shift+- | scrolling: окно в колонке выше / ниже |
+| Mod+Shift+R / Mod+Ctrl+R | scrolling: следующая высота / всем поровну |
+| Mod+W | scrolling: колонка вкладками и обратно |
 | Mod+1…9, Mod+Shift+1…9 | стол / окно на стол |
 | Mod+Page_Down / Page_Up, Mod+Ctrl+стрелки | следующий / предыдущий стол |
 | Mod+Shift+Page_Down / Page_Up | окно на следующий / предыдущий стол |

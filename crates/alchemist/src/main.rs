@@ -20,6 +20,7 @@ mod script_input;
 mod session;
 mod signals;
 mod state;
+mod tabs;
 mod workspace;
 // X11-программы через xwayland-satellite — cargo-фича `x11`.
 #[cfg(feature = "x11")]

@@ -217,6 +217,10 @@ impl Alchemist {
             return;
         }
         let Some(window) = self.window_under(location) else {
+            if let Some(tab) = self.tab_at(location) {
+                self.click_tab(tab);
+                return;
+            }
             // Мимо окон: щелчок сначала дополнениям (спецстол прячется).
             if let Some(monitor) = self
                 .monitors
