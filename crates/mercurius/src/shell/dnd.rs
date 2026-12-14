@@ -25,12 +25,11 @@ use smithay_client_toolkit::{
             },
         },
     },
-    shell::WaylandSurface,
 };
 use tracing::{debug, warn};
 use vello_cpu::kurbo::Point;
 
-use super::Panel;
+use super::App;
 use crate::{
     dnd::{Drag, TEXT_MIMES},
     widget::{DropTarget, PasteTarget},
@@ -55,7 +54,7 @@ struct Outgoing {
     icon: WlSurface,
 }
 
-impl Panel {
+impl App {
     /// Виджет попросил: начать перетаскивание со значком у курсора.
     pub(super) fn start_drag(&mut self, qh: &QueueHandle<Self>, drag: Drag) {
         let (Some(manager), Some(device)) = (&self.data_devices, &self.data_device) else {
@@ -93,7 +92,7 @@ impl Panel {
         icon.commit();
         source.start_drag(
             device,
-            self.layer.wl_surface(),
+            self.surface.wl_surface(),
             Some(&icon),
             self.press_serial,
         );
@@ -123,7 +122,7 @@ impl Panel {
         let Some(offer) = self.drag_offer() else {
             return;
         };
-        let ours = &offer.surface == self.layer.wl_surface();
+        let ours = &offer.surface == self.surface.wl_surface();
         let mimes = offer.with_mime_types(<[String]>::to_vec);
         let now = self.now();
         let accepted = if ours {
@@ -194,7 +193,7 @@ impl Panel {
 
     /// Прочитать чужую трубу понемногу в цикле событий — и отдать всё
     /// прочитанное `done` (`None` — не вышло или слишком много).
-    fn read_pipe(&self, pipe: ReadPipe, done: impl FnOnce(&mut Panel, Option<Vec<u8>>) + 'static) {
+    fn read_pipe(&self, pipe: ReadPipe, done: impl FnOnce(&mut App, Option<Vec<u8>>) + 'static) {
         let mut data = Vec::new();
         let mut done = Some(done);
         let inserted = self.loop_handle.insert_source(pipe, move |_, file, panel| {
@@ -250,7 +249,7 @@ impl Panel {
     }
 }
 
-impl DataDeviceHandler for Panel {
+impl DataDeviceHandler for App {
     fn enter(
         &mut self,
         _: &Connection,
@@ -308,7 +307,7 @@ impl DataDeviceHandler for Panel {
     }
 }
 
-impl DataOfferHandler for Panel {
+impl DataOfferHandler for App {
     fn source_actions(
         &mut self,
         _: &Connection,
@@ -328,7 +327,7 @@ impl DataOfferHandler for Panel {
     }
 }
 
-impl DataSourceHandler for Panel {
+impl DataSourceHandler for App {
     fn accept_mime(
         &mut self,
         _: &Connection,

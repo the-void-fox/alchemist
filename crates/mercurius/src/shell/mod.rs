@@ -1,6 +1,7 @@
-//! Панель на краю экрана (wlr-layer-shell): Wayland без winit, рисование на
-//! процессоре в общий с композитором буфер, кадры — только когда что-то
-//! изменилось или едет анимация, и не чаще, чем монитор их показывает.
+//! Панель на краю экрана (wlr-layer-shell) или обычное окно (xdg-shell):
+//! Wayland без winit, рисование на процессоре в общий с композитором буфер,
+//! кадры — только когда что-то изменилось или едет анимация, и не чаще, чем
+//! монитор их показывает.
 //!
 //! Клавиатуру панель получает по требованию: композитор отдаёт её, когда по
 //! панели щёлкнули (или его сочетанием), и не отнимает у окон просто так.
@@ -44,6 +45,10 @@ use smithay_client_toolkit::{
             Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
             LayerSurfaceConfigure,
         },
+        xdg::{
+            XdgShell,
+            window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
+        },
     },
     shm::{Shm, ShmHandler, slot::SlotPool},
 };
@@ -68,6 +73,40 @@ pub struct PanelSpec {
     pub bottom: bool,
 }
 
+/// Окно программы: где и какого размера, решает композитор.
+pub struct WindowSpec {
+    pub title: String,
+    /// По нему композитор узнаёт программу (правила окон).
+    pub app_id: String,
+    /// Размер, если композитор не задаст свой.
+    pub width: u32,
+    pub height: u32,
+}
+
+enum Kind {
+    Panel(PanelSpec),
+    Window(WindowSpec),
+}
+
+/// На чём рисуем: панель или окно.
+enum Surface {
+    Layer(LayerSurface),
+    Window(Window),
+}
+
+impl Surface {
+    fn wl_surface(&self) -> &wl_surface::WlSurface {
+        match self {
+            Surface::Layer(layer) => layer.wl_surface(),
+            Surface::Window(window) => window.wl_surface(),
+        }
+    }
+
+    fn commit(&self) {
+        self.wl_surface().commit();
+    }
+}
+
 /// Обработчик того, что сообщили виджеты: `(ui, id, что)`.
 pub type OnResponse = Box<dyn FnMut(&mut Ui, &str, Response)>;
 
@@ -76,16 +115,18 @@ enum Access {
     Action(ActionRequest),
 }
 
-struct Panel {
+struct App {
     registry: RegistryState,
     seats: SeatState,
     outputs: OutputState,
     compositor: CompositorState,
-    loop_handle: LoopHandle<'static, Panel>,
-    qh: QueueHandle<Panel>,
+    loop_handle: LoopHandle<'static, App>,
+    qh: QueueHandle<App>,
     shm: Shm,
     pool: SlotPool,
-    layer: LayerSurface,
+    surface: Surface,
+    /// Держат протоколы панелей и окон, пока живёт программа.
+    _shells: (Option<LayerShell>, Option<XdgShell>),
     pointer: Option<wl_pointer::WlPointer>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     mods: Modifiers,
@@ -122,17 +163,24 @@ struct Panel {
 
 /// Открыть панель и жить до её закрытия.
 pub fn run_panel(spec: PanelSpec, ui: Ui, on: OnResponse) -> Result<()> {
+    run(Kind::Panel(spec), ui, on)
+}
+
+/// Открыть окно и жить до его закрытия.
+pub fn run_window(spec: WindowSpec, ui: Ui, on: OnResponse) -> Result<()> {
+    run(Kind::Window(spec), ui, on)
+}
+
+fn run(kind: Kind, ui: Ui, on: OnResponse) -> Result<()> {
     let conn = Connection::connect_to_env().context("нет Wayland-дисплея")?;
     let (globals, queue) = registry_queue_init(&conn).context("реестр Wayland")?;
     let qh = queue.handle();
-    let mut event_loop: EventLoop<'static, Panel> = EventLoop::try_new()?;
+    let mut event_loop: EventLoop<'static, App> = EventLoop::try_new()?;
     WaylandSource::new(conn.clone(), queue)
         .insert(event_loop.handle())
         .map_err(|e| anyhow::anyhow!("цикл событий: {e}"))?;
 
     let compositor = CompositorState::bind(&globals, &qh).context("нет wl_compositor")?;
-    let layer_shell =
-        LayerShell::bind(&globals, &qh).context("композитор не умеет панели (layer-shell)")?;
     let shm = Shm::bind(&globals, &qh).context("нет wl_shm")?;
     // В этом порядке байты RGBA лежат так же, как их рисует vello_cpu; нет —
     // переставим каналы сами.
@@ -142,24 +190,52 @@ pub fn run_panel(spec: PanelSpec, ui: Ui, on: OnResponse) -> Result<()> {
         wl_shm::Format::Argb8888
     };
 
-    let surface = compositor.create_surface(&qh);
-    let layer = layer_shell.create_layer_surface(
-        &qh,
-        surface,
-        Layer::Top,
-        Some(spec.namespace.clone()),
-        None,
-    );
-    let edge = if spec.bottom {
-        Anchor::BOTTOM
-    } else {
-        Anchor::TOP
+    let wl_surface = compositor.create_surface(&qh);
+    let (surface, shells, width, height) = match kind {
+        Kind::Panel(spec) => {
+            let layer_shell = LayerShell::bind(&globals, &qh)
+                .context("композитор не умеет панели (layer-shell)")?;
+            let layer = layer_shell.create_layer_surface(
+                &qh,
+                wl_surface,
+                Layer::Top,
+                Some(spec.namespace.clone()),
+                None,
+            );
+            let edge = if spec.bottom {
+                Anchor::BOTTOM
+            } else {
+                Anchor::TOP
+            };
+            layer.set_anchor(edge | Anchor::LEFT | Anchor::RIGHT);
+            layer.set_size(0, spec.height);
+            layer.set_exclusive_zone(spec.height as i32);
+            layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+            layer.commit();
+            (
+                Surface::Layer(layer),
+                (Some(layer_shell), None),
+                0,
+                spec.height,
+            )
+        }
+        Kind::Window(spec) => {
+            let xdg =
+                XdgShell::bind(&globals, &qh).context("композитор не умеет окна (xdg-shell)")?;
+            // Рамку и заголовок — композитору, если он их рисует.
+            let window = xdg.create_window(wl_surface, WindowDecorations::RequestServer, &qh);
+            window.set_title(spec.title);
+            window.set_app_id(spec.app_id);
+            window.set_min_size(Some((160, 80)));
+            window.commit();
+            (
+                Surface::Window(window),
+                (None, Some(xdg)),
+                spec.width,
+                spec.height,
+            )
+        }
     };
-    layer.set_anchor(edge | Anchor::LEFT | Anchor::RIGHT);
-    layer.set_size(0, spec.height);
-    layer.set_exclusive_zone(spec.height as i32);
-    layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
-    layer.commit();
 
     let (access_tx, access_rx) = channel::channel::<Access>();
     event_loop
@@ -176,7 +252,7 @@ pub fn run_panel(spec: PanelSpec, ui: Ui, on: OnResponse) -> Result<()> {
         Deactivation,
     );
 
-    let mut panel = Panel {
+    let mut panel = App {
         registry: RegistryState::new(&globals),
         seats: SeatState::new(&globals, &qh),
         outputs: OutputState::new(&globals, &qh),
@@ -189,17 +265,19 @@ pub fn run_panel(spec: PanelSpec, ui: Ui, on: OnResponse) -> Result<()> {
         data_devices: DataDeviceManagerState::bind(&globals, &qh).ok(),
         data_device: None,
         dnd: dnd::State::default(),
-        pool: SlotPool::new(256 * spec.height as usize * 4, &shm).context("общая память")?,
+        pool: SlotPool::new(width.max(256) as usize * height as usize * 4, &shm)
+            .context("общая память")?,
         shm,
-        layer,
+        surface,
+        _shells: shells,
         pointer: None,
         keyboard: None,
         mods: Modifiers::default(),
         key_serial: 0,
         format,
         configured: false,
-        width: 0,
-        height: spec.height,
+        width,
+        height,
         scale: 1,
         painter: Painter::new(),
         ui,
@@ -220,7 +298,7 @@ pub fn run_panel(spec: PanelSpec, ui: Ui, on: OnResponse) -> Result<()> {
     Ok(())
 }
 
-impl Panel {
+impl App {
     fn now(&self) -> std::time::Duration {
         self.start.elapsed()
     }
@@ -252,13 +330,13 @@ impl Panel {
                 px.swap(0, 2);
             }
         }
-        let surface = self.layer.wl_surface();
+        let surface = self.surface.wl_surface();
         surface.damage_buffer(0, 0, w, h);
         surface.frame(qh, FrameCallbackData(surface.clone()));
         if let Err(e) = buffer.attach_to(surface) {
             warn!("буфер не прикрепить: {e}");
         }
-        self.layer.commit();
+        self.surface.commit();
         self.frame_pending = true;
         self.dirty = self.ui.animating(now);
     }
@@ -345,7 +423,7 @@ impl DeactivationHandler for Deactivation {
     fn deactivate_accessibility(&mut self) {}
 }
 
-impl CompositorHandler for Panel {
+impl CompositorHandler for App {
     fn scale_factor_changed(
         &mut self,
         _: &Connection,
@@ -355,7 +433,7 @@ impl CompositorHandler for Panel {
     ) {
         if factor != self.scale {
             self.scale = factor.max(1);
-            self.layer.wl_surface().set_buffer_scale(self.scale);
+            self.surface.wl_surface().set_buffer_scale(self.scale);
             self.dirty = true;
         }
     }
@@ -395,7 +473,7 @@ impl CompositorHandler for Panel {
     }
 }
 
-impl OutputHandler for Panel {
+impl OutputHandler for App {
     fn output_state(&mut self) -> &mut OutputState {
         &mut self.outputs
     }
@@ -404,7 +482,7 @@ impl OutputHandler for Panel {
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
 }
 
-impl LayerShellHandler for Panel {
+impl LayerShellHandler for App {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
         self.exit = true;
     }
@@ -430,7 +508,33 @@ impl LayerShellHandler for Panel {
     }
 }
 
-impl SeatHandler for Panel {
+impl WindowHandler for App {
+    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {
+        self.exit = true;
+    }
+
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &Window,
+        configure: WindowConfigure,
+        _: u32,
+    ) {
+        // Размера нет — решать нам: остаётся прежний.
+        if let Some(w) = configure.new_size.0 {
+            self.width = w.get();
+        }
+        if let Some(h) = configure.new_size.1 {
+            self.height = h.get();
+        }
+        self.configured = true;
+        self.dirty = true;
+        self.frame_pending = false;
+    }
+}
+
+impl SeatHandler for App {
     fn seat_state(&mut self) -> &mut SeatState {
         &mut self.seats
     }
@@ -497,7 +601,7 @@ impl SeatHandler for Panel {
     fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
 }
 
-impl PointerHandler for Panel {
+impl PointerHandler for App {
     fn pointer_frame(
         &mut self,
         _: &Connection,
@@ -508,7 +612,7 @@ impl PointerHandler for Panel {
         let now = self.now();
         let mut responses = Vec::new();
         for event in events {
-            if &event.surface != self.layer.wl_surface() {
+            if &event.surface != self.surface.wl_surface() {
                 continue;
             }
             let at = Point::new(event.position.0, event.position.1);
@@ -551,7 +655,7 @@ impl PointerHandler for Panel {
     }
 }
 
-impl KeyboardHandler for Panel {
+impl KeyboardHandler for App {
     fn enter(
         &mut self,
         _: &Connection,
@@ -562,7 +666,7 @@ impl KeyboardHandler for Panel {
         _: &[u32],
         _: &[Keysym],
     ) {
-        if surface == self.layer.wl_surface() {
+        if surface == self.surface.wl_surface() {
             self.key_serial = serial;
             let now = self.now();
             self.ui.keyboard_focus(true, now);
@@ -634,18 +738,18 @@ impl KeyboardHandler for Panel {
     }
 }
 
-impl ShmHandler for Panel {
+impl ShmHandler for App {
     fn shm_state(&mut self) -> &mut Shm {
         &mut self.shm
     }
 }
 
-impl ProvidesRegistryState for Panel {
+impl ProvidesRegistryState for App {
     fn registry(&mut self) -> &mut RegistryState {
         &mut self.registry
     }
     registry_handlers![OutputState, SeatState];
 }
 
-delegate_registry!(Panel);
-delegate_dispatch2!(Panel);
+delegate_registry!(App);
+delegate_dispatch2!(App);
