@@ -63,7 +63,9 @@ use crate::{
     handlers::session_lock::{Lock, LockSurfaces},
     idle::{Idle, IdleConfig},
     ipc::{self, Ipc},
+    memory::Memory,
     monitors::Monitors,
+    place::{Edges, Place},
     plugins::{Layouts, Registry},
     rules::Rules,
     screencopy::Screencopy,
@@ -157,6 +159,10 @@ pub struct Alchemist {
     geometries: HashMap<WindowId, Rectangle<i32, Logical>>,
     /// Правила окон из конфига.
     rules: Rules,
+    /// Где плавающие окна стояли в прошлый раз (memory.rs).
+    memory: Option<Memory>,
+    /// Окна, чьё место не запоминаем: так велит правило.
+    forgetful: HashSet<WindowId>,
     /// Окно попросило весь экран (или развернуться) раньше, чем появилось
     /// на столе: так открываются игры и плееры.
     wanted_cover: HashMap<WindowId, Cover>,
@@ -282,6 +288,8 @@ impl Alchemist {
             windows: HashMap::new(),
             geometries: HashMap::new(),
             rules: setup.rules,
+            memory: Memory::open(),
+            forgetful: HashSet::new(),
             wanted_cover: HashMap::new(),
             next_window: 1,
             workspaces,
@@ -402,11 +410,30 @@ impl Alchemist {
     }
 
     /// Куда ставить новое окно и каким: правила, потом сами окна — диалоги
-    /// (у окна есть родитель) и окна неизменного размера плавают.
+    /// (у окна есть родитель) и окна неизменного размера плавают. Плавающее
+    /// встаёт, где его оставили в прошлый раз, иначе — где велит правило.
     fn place_new_window(&mut self, id: WindowId, window: &Window) {
         let info = self.info(id);
         let decision = self.rules.decide(&info);
         let floating = decision.floating.unwrap_or_else(|| wants_to_float(window));
+        let remember = decision.remember.unwrap_or(true);
+        if !remember {
+            self.forgetful.insert(id);
+        }
+        let mut place = decision.fields.place();
+        if floating
+            && remember
+            && let (Some(memory), Some(app)) = (&self.memory, &info.app_id)
+            && let Some(recalled) = memory.recall(app, info.title.as_deref().unwrap_or_default())
+        {
+            // Размера в памяти нет — какой велит правило.
+            let size = if recalled.size == Size::default() {
+                place.size
+            } else {
+                recalled.size
+            };
+            place = Place { size, ..recalled };
+        }
         let cover = match decision.cover {
             Some(cover) => cover,
             None => self.wanted_cover.remove(&id),
@@ -423,8 +450,13 @@ impl Alchemist {
                 None => m.workspace(),
             })
             .unwrap_or(self.active);
-        debug!(?info, ws = ws + 1, floating, ?cover, "новое окно");
-        self.with_workspace(ws, |w, env| w.add(&info, env, Kind { floating, cover }));
+        debug!(?info, ws = ws + 1, floating, ?cover, ?place, "новое окно");
+        let kind = Kind {
+            floating,
+            cover,
+            place,
+        };
+        self.with_workspace(ws, |w, env| w.add(&info, env, kind));
         if ws == self.active {
             self.focus_window(Some(id));
         } else {
@@ -552,6 +584,7 @@ impl Alchemist {
             }
         }
         self.animator.forget(id);
+        self.forgetful.remove(&id);
         let window = self.windows.remove(&id);
         self.geometries.remove(&id);
         if let Some(window) = &window {
@@ -856,7 +889,8 @@ impl Alchemist {
             // Активно только окно с фокусом клавиатуры.
             let activated = ws == self.active && focused == Some(placement.id);
             let cover = self.workspaces[ws].kind(placement.id).cover;
-            configure(window, &placement, activated, cover);
+            let request = self.workspaces[ws].request(placement.id);
+            configure(window, &placement, request, activated, cover);
             // Макет ставит само окно, а у Space — его поверхность вместе с
             // тенями, которые рисует клиент.
             let shadow = window.geometry().loc;
@@ -925,6 +959,57 @@ impl Alchemist {
         Some(Point::new(loc.x - area.x, loc.y - area.y))
     }
 
+    /// Окно на его мониторе: угол, как его видит макет, и размер.
+    pub fn window_rect(&self, id: WindowId) -> Option<Rect> {
+        let window = self.windows.get(&id)?;
+        let loc = self.window_loc(window)?;
+        let size = window.geometry().size;
+        Some(Rect::new(loc.x, loc.y, size.w, size.h))
+    }
+
+    /// Плавающее окно тянут за края. `from` — где оно было, когда его взяли.
+    pub fn resize_window(&mut self, id: WindowId, edges: Edges, from: Rect, delta: Point) {
+        let Some(ws) = self.workspace_of(id) else {
+            return;
+        };
+        let limits = self.windows.get(&id).map(size_limits).unwrap_or_default();
+        if self.with_workspace(ws, |w, env| w.resize(id, edges, from, delta, limits, env)) {
+            self.relayout();
+            // Край — под курсором, без догоняния.
+            self.animator.stop_move(id);
+        }
+    }
+
+    pub fn resize_done(&mut self, id: WindowId) {
+        if let Some(ws) = self.workspace_of(id) {
+            self.with_workspace(ws, |w, env| w.resize_done(id, env));
+            self.relayout();
+        }
+    }
+
+    /// Окно отпустили: стрелка обычная, место — в память.
+    pub fn grab_done(&mut self, id: WindowId) {
+        self.cursor_status = CursorImageStatus::default_named();
+        self.remember_place(id);
+    }
+
+    /// Запомнить, где стоит плавающее окно (memory.rs).
+    fn remember_place(&self, id: WindowId) {
+        if self.forgetful.contains(&id) {
+            return;
+        }
+        let (Some(memory), Some(ws)) = (&self.memory, self.workspace_of(id)) else {
+            return;
+        };
+        let Some(place) = self.workspaces[ws].place(id) else {
+            return;
+        };
+        let info = self.info(id);
+        if let Some(app) = &info.app_id {
+            memory.save(app, info.title.as_deref().unwrap_or_default(), place);
+        }
+    }
+
     /// Окно тащат мышью. `false` — макет так не умеет.
     pub fn drag_window(&mut self, id: WindowId, to: Point) -> bool {
         let Some(ws) = self.workspace_of(id) else {
@@ -939,10 +1024,10 @@ impl Alchemist {
         moved
     }
 
-    /// Окно отпустили. Курсор на другом мониторе — окно переезжает на его
-    /// стол и встаёт там, где его бросили.
-    pub fn drop_window(&mut self, id: WindowId) {
-        let pointer = self.seat.get_pointer().unwrap().current_location();
+    /// Окно отпустили, курсор в `pointer`. Он на другом мониторе — окно
+    /// переезжает на его стол и встаёт там, где его бросили. Зовётся из
+    /// захвата мыши: саму мышь здесь не трогать, её замок занят.
+    pub fn drop_window(&mut self, id: WindowId, pointer: LogicalPoint<f64, Logical>) {
         let Some(target) = self.monitors.at(pointer.x, pointer.y) else {
             return;
         };
@@ -1094,6 +1179,12 @@ impl Alchemist {
             }
             (_, Response::Done) => self.relayout(),
             (_, Response::Focus(id)) => self.focus_window(Some(id)),
+        }
+        // Плавающее окно сдвинули, поставили в середину, изменили размер.
+        if let (Some(id), Response::Done, Command::Move(_) | Command::Custom { .. }) =
+            (focused, response, &command)
+        {
+            self.remember_place(id);
         }
     }
 
@@ -1313,13 +1404,27 @@ impl Alchemist {
 
 /// Сообщить окну размер и состояние из раскладки. Пока окно не получило
 /// первый configure, всё копится и уйдёт с ним.
-fn configure(window: &Window, placement: &Placement, activated: bool, cover: Option<Cover>) {
+/// Сказать окну, каким быть. `request` — у плавающего окна: какой размер
+/// просить и тянут ли его за край.
+fn configure(
+    window: &Window,
+    placement: &Placement,
+    request: Option<(Option<Size>, bool)>,
+    activated: bool,
+    cover: Option<Cover>,
+) {
     let Some(toplevel) = window.toplevel() else {
         return;
     };
     window.set_activated(activated);
+    let (asked, resizing) = request.unwrap_or_default();
     toplevel.with_pending_state(|state| {
-        state.size = placement.size.map(|s| (s.w, s.h).into());
+        state.size = placement.size.or(asked).map(|s| (s.w, s.h).into());
+        if resizing {
+            state.states.set(ToplevelState::Resizing);
+        } else {
+            state.states.unset(ToplevelState::Resizing);
+        }
         for (kind, flag) in [
             (Cover::Fullscreen, ToplevelState::Fullscreen),
             (Cover::Maximized, ToplevelState::Maximized),
@@ -1347,6 +1452,19 @@ fn configure(window: &Window, placement: &Placement, activated: bool, cover: Opt
     if toplevel.is_initial_configure_sent() {
         toplevel.send_pending_configure();
     }
+}
+
+/// Наименьший и наибольший размер, которые просит окно (0 — не просит).
+fn size_limits(window: &Window) -> (Size, Size) {
+    let Some(toplevel) = window.toplevel() else {
+        return Default::default();
+    };
+    with_states(toplevel.wl_surface(), |states| {
+        let mut cached = states.cached_state.get::<SurfaceCachedState>();
+        let current = cached.current();
+        let (min, max) = (current.min_size, current.max_size);
+        (Size::new(min.w, min.h), Size::new(max.w, max.h))
+    })
 }
 
 /// Диалог (у окна есть родитель) или окно неизменного размера: в макете его

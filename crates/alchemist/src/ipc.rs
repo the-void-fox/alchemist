@@ -79,6 +79,12 @@ pub enum Request {
     /// Нажать сочетания по очереди: «Tab», «ctrl+shift+Tab». Только с
     /// `[ipc] input = true`.
     Key(Vec<String>),
+    /// Зажать сочетание (`down`) или отпустить: перетащить окно с Mod.
+    /// Только с `[ipc] input = true`.
+    Hold {
+        combo: String,
+        down: bool,
+    },
     /// Напечатать текст клавишами текущей раскладки. Только с
     /// `[ipc] input = true`.
     Type(String),
@@ -416,7 +422,7 @@ impl Alchemist {
             Request::Windows => serde_json::to_value(self.window_states())?,
             Request::Focus => serde_json::to_value(self.focus_state(&self.window_states()))?,
             Request::Events => bail!("events — только первым запросом в соединении"),
-            Request::Pointer(_) | Request::Key(_) | Request::Type(_)
+            Request::Pointer(_) | Request::Key(_) | Request::Hold { .. } | Request::Type(_)
                 if !self.ipc.as_ref().is_some_and(|ipc| ipc.input) =>
             {
                 bail!("мышь и клавиатура по IPC выключены; включает их [ipc] input = true");
@@ -434,6 +440,12 @@ impl Alchemist {
                 for keys in combos {
                     self.tap_keys(&keys);
                 }
+                Value::Null
+            }
+            Request::Hold { combo, down } => {
+                let keys = self.combo_keys(&combo)?;
+                self.activity();
+                self.hold_keys(&keys, down);
                 Value::Null
             }
             Request::Type(text) => {
@@ -626,6 +638,7 @@ alchemist msg [--json] ЗАПРОС — спросить запущенный Al
   pointer press|release|click [КНОПКА]      [ipc] input = true; КНОПКА —
                                             left (по умолчанию), right, middle
   key СОЧЕТАНИЕ…                            клавиши по очереди: key ctrl+v Return
+  key --hold|--release СОЧЕТАНИЕ            зажать или отпустить: key --hold alt
   type ТЕКСТ…                               напечатать в текущей раскладке
 
 --json — ответ как есть, для скриптов (jq). Сокет — из $ALCHEMIST_SOCKET.";
@@ -677,6 +690,10 @@ pub fn msg(args: &[String]) -> Result<()> {
             number: number.parse().context("НОМЕР — число")?,
         },
         ["pointer", rest @ ..] => Request::Pointer(pointer_request(rest)?),
+        ["key", flag @ ("--hold" | "--release"), combo] => Request::Hold {
+            combo: combo.to_string(),
+            down: *flag == "--hold",
+        },
         ["key", combos @ ..] if !combos.is_empty() => {
             Request::Key(combos.iter().map(|c| c.to_string()).collect())
         }
@@ -837,6 +854,9 @@ mod tests {
         assert!(!config.ipc.input);
         let r: Request = serde_json::from_str(r#"{"key": ["ctrl+v", "Return"]}"#).unwrap();
         assert!(matches!(r, Request::Key(k) if k == ["ctrl+v", "Return"]));
+        let r: Request =
+            serde_json::from_str(r#"{"hold": {"combo": "alt", "down": true}}"#).unwrap();
+        assert!(matches!(r, Request::Hold { combo, down: true } if combo == "alt"));
     }
 
     #[test]

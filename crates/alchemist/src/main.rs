@@ -9,7 +9,9 @@ mod handlers;
 mod idle;
 mod input;
 mod ipc;
+mod memory;
 mod monitors;
+mod place;
 mod plugins;
 mod rules;
 mod screencopy;
@@ -38,6 +40,8 @@ alchemist — Wayland-композитор, в котором раскладку
   alchemist --check [--config ПУТЬ]         проверить конфиг и показать плагины
   alchemist msg ЗАПРОС…                     спросить запущенный или дать команду
                                             (alchemist msg --help)
+  alchemist freeze                          запомненные места окон правилами
+                                            [[rules]] для конфига
 
 Запущенный с текстовой консоли (TTY) — сам выводит картинку на мониторы.
 Запущенный в графическом сеансе — открывается окном внутри него.
@@ -85,8 +89,13 @@ fn parse_args() -> Result<Option<Args>> {
 
 fn main() -> Result<()> {
     let argv: Vec<String> = env::args().skip(1).collect();
-    if let Some(("msg", rest)) = argv.split_first().map(|(a, rest)| (a.as_str(), rest)) {
-        return ipc::msg(rest);
+    match argv.split_first().map(|(a, rest)| (a.as_str(), rest)) {
+        Some(("msg", rest)) => return ipc::msg(rest),
+        Some(("freeze", [])) => {
+            print!("{}", memory::freeze()?);
+            return Ok(());
+        }
+        _ => {}
     }
     // Журнал — в stderr: stdout остаётся для --check.
     tracing_subscriber::fmt()

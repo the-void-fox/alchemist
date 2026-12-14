@@ -93,6 +93,7 @@ dependencies = [
  "anyhow",
  "libc",
  "regex-automata",
+ "sal",
  "serde",
  "serde_json",
  "smithay",

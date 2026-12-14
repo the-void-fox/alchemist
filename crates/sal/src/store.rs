@@ -144,6 +144,9 @@ impl Values {
 /// Что программа помнит сама: место окон, последняя вкладка.
 /// `$XDG_STATE_HOME/<программа>/state.nix`, обычно
 /// `~/.local/state/<программа>/state.nix`. Стереть — ничего не потеряно.
+///
+/// Копия смотрит в тот же файл: её можно отдать другому потоку.
+#[derive(Clone, Debug)]
 pub struct State {
     store: Store,
 }
@@ -206,6 +209,7 @@ impl State {
 }
 
 /// Один файл.
+#[derive(Clone, Debug)]
 struct Store {
     dir: PathBuf,
     name: String,

@@ -2,9 +2,12 @@ use smithay::{
     delegate_xdg_shell,
     desktop::{PopupKind, Window, find_popup_root_surface, get_popup_toplevel_coords},
     input::{Seat, pointer::GrabStartData},
-    reexports::wayland_server::{
-        Resource,
-        protocol::{wl_output, wl_seat, wl_surface::WlSurface},
+    reexports::{
+        wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge,
+        wayland_server::{
+            Resource,
+            protocol::{wl_output, wl_seat, wl_surface::WlSurface},
+        },
     },
     utils::{Rectangle, Serial},
     wayland::{
@@ -16,7 +19,7 @@ use smithay::{
 };
 use tracing::{debug, warn};
 
-use crate::{state::Alchemist, workspace::Cover};
+use crate::{place::Edges, state::Alchemist, workspace::Cover};
 
 impl XdgShellHandler for Alchemist {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
@@ -96,6 +99,44 @@ impl XdgShellHandler for Alchemist {
         };
         if let Some((id, _)) = self.window_by_surface(surface.wl_surface()) {
             self.start_move(id, start, serial);
+        }
+    }
+
+    /// Окно просит потянуть его за край (за свою рамку). Размер меняется у
+    /// плавающих окон; окнам макета его задаёт макет.
+    fn resize_request(
+        &mut self,
+        surface: ToplevelSurface,
+        seat: wl_seat::WlSeat,
+        serial: Serial,
+        edges: ResizeEdge,
+    ) {
+        let Some(seat) = Seat::from_resource(&seat) else {
+            return;
+        };
+        let Some(start) = check_grab(&seat, surface.wl_surface(), serial) else {
+            return;
+        };
+        let edges = match edges {
+            ResizeEdge::Top => (false, false, true, false),
+            ResizeEdge::Bottom => (false, false, false, true),
+            ResizeEdge::Left => (true, false, false, false),
+            ResizeEdge::Right => (false, true, false, false),
+            ResizeEdge::TopLeft => (true, false, true, false),
+            ResizeEdge::TopRight => (false, true, true, false),
+            ResizeEdge::BottomLeft => (true, false, false, true),
+            ResizeEdge::BottomRight => (false, true, false, true),
+            _ => return,
+        };
+        let (left, right, top, bottom) = edges;
+        let edges = Edges {
+            left,
+            right,
+            top,
+            bottom,
+        };
+        if let Some((id, _)) = self.window_by_surface(surface.wl_surface()) {
+            self.start_resize(id, start, serial, edges);
         }
     }
 

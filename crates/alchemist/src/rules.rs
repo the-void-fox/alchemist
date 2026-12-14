@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 use regex_automata::meta::Regex;
 use serde::Deserialize;
 
-use crate::workspace::Cover;
+use crate::{place::Fields, workspace::Cover};
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -24,6 +24,30 @@ pub struct RuleConfig {
     pub floating: Option<bool>,
     pub fullscreen: Option<bool>,
     pub maximized: Option<bool>,
+    /// Место плавающего окна: отступ от края свободной части монитора
+    /// (left или right, top или bottom; нет — посередине) и размер.
+    pub left: Option<i32>,
+    pub right: Option<i32>,
+    pub top: Option<i32>,
+    pub bottom: Option<i32>,
+    pub width: Option<i32>,
+    pub height: Option<i32>,
+    /// Помнить ли, куда окно передвинули (memory.rs). Запомненное главнее
+    /// места из правила; `false` — окно всегда открывается по правилу.
+    pub remember: Option<bool>,
+}
+
+impl RuleConfig {
+    fn fields(&self) -> Fields {
+        Fields {
+            left: self.left,
+            right: self.right,
+            top: self.top,
+            bottom: self.bottom,
+            width: self.width,
+            height: self.height,
+        }
+    }
 }
 
 /// Что правила решили о новом окне. `None` — правила молчат.
@@ -34,6 +58,9 @@ pub struct Decision {
     pub monitor: Option<String>,
     pub floating: Option<bool>,
     pub cover: Option<Option<Cover>>,
+    /// Место, если окно плавает.
+    pub fields: Fields,
+    pub remember: Option<bool>,
 }
 
 struct Rule {
@@ -58,6 +85,9 @@ impl Rules {
             }
             if config.fullscreen == Some(true) && config.maximized == Some(true) {
                 bail!("{}: fullscreen и maximized сразу", context());
+            }
+            if let Err(e) = config.fields().check() {
+                bail!("{}: {e}", context());
             }
             let compile = |pattern: &Option<String>| {
                 pattern
@@ -94,6 +124,10 @@ impl Rules {
             }
             if let Some(floating) = c.floating {
                 decision.floating = Some(floating);
+            }
+            decision.fields.merge(&c.fields());
+            if let Some(remember) = c.remember {
+                decision.remember = Some(remember);
             }
             match (c.fullscreen, c.maximized) {
                 (Some(true), _) => decision.cover = Some(Some(Cover::Fullscreen)),
@@ -148,6 +182,14 @@ mod tests {
             title = "Picture-in-Picture"
             floating = true
             monitor = "HDMI-A-1"
+            right = 16
+            bottom = 16
+
+            [[rules]]
+            title = "Picture-in-Picture"
+            left = 0
+            width = 480
+            remember = false
             "#,
         )
         .unwrap();
@@ -162,6 +204,14 @@ mod tests {
 
         let pip = rules.decide(&window("firefox", "Picture-in-Picture"));
         assert_eq!(pip.monitor.as_deref(), Some("HDMI-A-1"));
+        // Место складывается из правил; left отменяет right.
+        let place = pip.fields;
+        assert_eq!(
+            (place.left, place.right, place.bottom),
+            (Some(0), None, Some(16))
+        );
+        assert_eq!(place.width, Some(480));
+        assert_eq!(pip.remember, Some(false));
         assert_eq!(
             rules.decide(&window("steamwebhelper", "x")),
             Decision::default()
@@ -175,5 +225,7 @@ mod tests {
         assert!(rules("[[rules]]\napp-id = \"a\"\nworkspace = 0").is_err());
         assert!(rules("[[rules]]\napp-id = \"a\"\nfullscreen = true\nmaximized = true").is_err());
         assert!(rules("[[rules]]\napp-id = \"a\"\nsize = 3").is_err());
+        assert!(rules("[[rules]]\napp-id = \"a\"\nleft = 1\nright = 1").is_err());
+        assert!(rules("[[rules]]\napp-id = \"a\"\nheight = -5").is_err());
     }
 }

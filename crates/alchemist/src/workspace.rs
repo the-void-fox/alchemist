@@ -12,6 +12,8 @@ use alchemist_api::{
     neighbor,
 };
 
+use crate::place::{Anchor, Edges, MIN_SIZE, Place};
+
 /// То, что макету нужно знать о мониторе и окнах.
 pub struct Env<'a> {
     /// Свободная часть монитора; от её угла считаются места окон.
@@ -41,6 +43,31 @@ pub enum Cover {
 pub struct Kind {
     pub floating: bool,
     pub cover: Option<Cover>,
+    /// Место, если окно плавает.
+    pub place: Place,
+}
+
+/// Плавающее окно.
+#[derive(Clone, Copy, Debug)]
+struct Floating {
+    id: WindowId,
+    place: Place,
+    /// Держать целиком на мониторе: место пришло из памяти, правила или с
+    /// другого монитора. Сдвинули сами — стоит, где поставили.
+    fit: bool,
+    /// Тянут за край.
+    resizing: bool,
+}
+
+impl Floating {
+    fn new(id: WindowId, place: Place) -> Self {
+        Self {
+            id,
+            place,
+            fit: true,
+            resizing: false,
+        }
+    }
 }
 
 /// Шаг, на который команда move двигает плавающее окно: доля монитора.
@@ -58,9 +85,8 @@ pub struct Workspace {
     /// Последнее окно макета в фокусе: с ним работают команды макета, пока
     /// фокус на плавающем, и к нему возвращается фокус.
     tiled_focus: Option<WindowId>,
-    /// Плавающие окна, снизу вверх. Место — от угла свободной части
-    /// монитора; `None` — посередине, пока окно не сдвинули.
-    floating: Vec<(WindowId, Option<Point>)>,
+    /// Плавающие окна, снизу вверх.
+    floating: Vec<Floating>,
     /// Окно, закрывшее собой стол.
     pub cover: Option<(WindowId, Cover)>,
 }
@@ -90,14 +116,34 @@ impl Workspace {
     }
 
     pub fn is_floating(&self, id: WindowId) -> bool {
-        self.floating.iter().any(|(f, _)| *f == id)
+        self.floating.iter().any(|f| f.id == id)
+    }
+
+    fn floating(&self, id: WindowId) -> Option<&Floating> {
+        self.floating.iter().find(|f| f.id == id)
+    }
+
+    fn floating_mut(&mut self, id: WindowId) -> Option<&mut Floating> {
+        self.floating.iter_mut().find(|f| f.id == id)
     }
 
     pub fn kind(&self, id: WindowId) -> Kind {
+        let floating = self.floating(id);
         Kind {
-            floating: self.is_floating(id),
+            floating: floating.is_some(),
             cover: self.cover.filter(|(c, _)| *c == id).map(|(_, c)| c),
+            place: floating.map(|f| f.place).unwrap_or_default(),
         }
+    }
+
+    /// Место плавающего окна.
+    pub fn place(&self, id: WindowId) -> Option<Place> {
+        self.floating(id).map(|f| f.place)
+    }
+
+    /// Какой размер просить у плавающего окна и тянут ли его за край.
+    pub fn request(&self, id: WindowId) -> Option<(Option<Size>, bool)> {
+        self.floating(id).map(|f| (f.place.request(), f.resizing))
     }
 
     /// Новое окно; фокус — ему. Окно в макете открывает стол, закрытый
@@ -105,7 +151,8 @@ impl Workspace {
     pub fn add(&mut self, info: &WindowInfo, env: &Env, kind: Kind) {
         self.windows.push(info.id);
         if kind.floating {
-            self.floating.push((info.id, None));
+            let place = kind.place.fitted(env.area);
+            self.floating.push(Floating::new(info.id, place));
         } else {
             let ctx = env.ctx(self.tiled_focus);
             self.current().add(info, &ctx);
@@ -124,7 +171,7 @@ impl Workspace {
             self.cover = None;
         }
         if kind.floating {
-            self.floating.retain(|(f, _)| *f != id);
+            self.floating.retain(|f| f.id != id);
         } else {
             let ctx = env.ctx(self.tiled_focus);
             let next = self.current().remove(id, &ctx);
@@ -139,7 +186,7 @@ impl Workspace {
         }
         if self.focused == Some(id) {
             // Ушло плавающее — фокус следующему плавающему, иначе — окну макета.
-            let top = self.floating.last().map(|(f, _)| *f);
+            let top = self.floating.last().map(|f| f.id);
             self.focused = if kind.floating {
                 top.or(self.tiled_focus)
             } else {
@@ -164,7 +211,7 @@ impl Workspace {
     /// закрытый другим окном.
     pub fn focus(&mut self, id: WindowId) {
         self.focused = Some(id);
-        if let Some(i) = self.floating.iter().position(|(f, _)| *f == id) {
+        if let Some(i) = self.floating.iter().position(|f| f.id == id) {
             let window = self.floating.remove(i);
             self.floating.push(window);
             return;
@@ -197,7 +244,7 @@ impl Workspace {
     pub fn toggle_floating(&mut self, info: &WindowInfo, env: &Env) {
         let id = info.id;
         if self.is_floating(id) {
-            self.floating.retain(|(f, _)| *f != id);
+            self.floating.retain(|f| f.id != id);
             let ctx = env.ctx(self.tiled_focus);
             self.current().add(info, &ctx);
         } else if self.windows.contains(&id) {
@@ -206,7 +253,7 @@ impl Workspace {
             if self.tiled_focus == Some(id) {
                 self.tiled_focus = self.tiled().last().copied();
             }
-            self.floating.push((id, None));
+            self.floating.push(Floating::new(id, Place::default()));
         }
         self.focus(id);
     }
@@ -235,7 +282,8 @@ impl Workspace {
     }
 
     /// Команды плавающему окну ведёт ядро: фокус — к ближайшему окну на
-    /// экране, move — сдвиг, center — в середину.
+    /// экране, move — сдвиг, center — в середину, grow — больше или меньше
+    /// с теми же пропорциями.
     fn floating_command(&mut self, id: WindowId, command: &Command, env: &Env) -> Response {
         match command {
             Command::Focus(dir) => match self.nearest(id, *dir, env, false) {
@@ -253,14 +301,107 @@ impl Workspace {
                     from.x + step.x * env.area.w / NUDGE,
                     from.y + step.y * env.area.h / NUDGE,
                 );
-                self.set_floating_loc(id, Some(to));
+                self.move_floating(id, to, env);
                 Response::Done
             }
             Command::Custom { name, .. } if name == "center" => {
-                self.set_floating_loc(id, None);
+                if let Some(f) = self.floating_mut(id) {
+                    (f.place.x, f.place.y) = (None, None);
+                }
                 Response::Done
             }
+            Command::Custom { name, args } if name == "grow" => {
+                match args.first().and_then(|a| a.parse::<f64>().ok()) {
+                    Some(step) => self.grow(id, step, env),
+                    None => Response::Ignored,
+                }
+            }
             _ => Response::Ignored,
+        }
+    }
+
+    /// Ширина больше на долю `step` от ширины монитора, высота — в той же
+    /// пропорции. Отступы прежние: окно в углу растёт из угла.
+    fn grow(&mut self, id: WindowId, step: f64, env: &Env) -> Response {
+        let actual = (env.sizes)(id);
+        let Some(f) = self.floating_mut(id) else {
+            return Response::Ignored;
+        };
+        let size = f.place.size_or(actual);
+        if size.w <= 0 || size.h <= 0 {
+            return Response::Ignored;
+        }
+        let w = f64::from(size.w) + step * f64::from(env.area.w);
+        let scale = w / f64::from(size.w);
+        let new = |v: f64, max: i32| (v.round() as i32).clamp(MIN_SIZE, max.max(MIN_SIZE));
+        f.place.size = Size::new(
+            new(w, env.area.w),
+            new(f64::from(size.h) * scale, env.area.h),
+        );
+        Response::Done
+    }
+
+    /// Окно тянут за края `edges`; когда взяли, оно стояло в `from`. Край
+    /// напротив стоит на месте. `limits` — наименьший и наибольший размер,
+    /// которые просит само окно (0 — не просит).
+    pub fn resize(
+        &mut self,
+        id: WindowId,
+        edges: Edges,
+        from: Rect,
+        delta: Point,
+        limits: (Size, Size),
+        env: &Env,
+    ) -> bool {
+        let Some(f) = self.floating_mut(id) else {
+            return false;
+        };
+        let (min, max) = limits;
+        let side = |len: i32, delta: i32, grow: bool, shrink: bool, min: i32, max: i32| {
+            let len = match (grow, shrink) {
+                (true, _) => len + delta,
+                (_, true) => len - delta,
+                _ => len,
+            };
+            let len = len.max(min.max(MIN_SIZE));
+            if max > 0 {
+                len.min(max.max(MIN_SIZE))
+            } else {
+                len
+            }
+        };
+        f.place.size = Size::new(
+            side(from.w, delta.x, edges.right, edges.left, min.w, max.w),
+            side(from.h, delta.y, edges.bottom, edges.top, min.h, max.h),
+        );
+        let area = env.area;
+        let start = |at: i32, origin: i32| Anchor::Start(at - origin);
+        let end = |at: i32, len: i32, origin: i32, area_len: i32| {
+            Anchor::End(origin + area_len - at - len)
+        };
+        f.place.x = Some(if edges.left {
+            end(from.x, from.w, area.x, area.w)
+        } else {
+            start(from.x, area.x)
+        });
+        f.place.y = Some(if edges.top {
+            end(from.y, from.h, area.y, area.h)
+        } else {
+            start(from.y, area.y)
+        });
+        f.fit = false;
+        f.resizing = true;
+        true
+    }
+
+    /// Отпустили: место снова держится за ближайший край.
+    pub fn resize_done(&mut self, id: WindowId, env: &Env) {
+        let actual = (env.sizes)(id);
+        if let Some(f) = self.floating_mut(id) {
+            f.resizing = false;
+            let size = f.place.size_or(actual);
+            let loc = f.place.resolve(env.area, size, false);
+            f.place.set_loc(loc, size, env.area);
         }
     }
 
@@ -286,22 +427,23 @@ impl Workspace {
     }
 
     fn floating_loc(&self, id: WindowId, env: &Env, size: Size) -> Point {
-        self.floating
-            .iter()
-            .find(|(f, _)| *f == id)
-            .and_then(|(_, loc)| *loc)
-            .unwrap_or_else(|| centered(env.area, size))
+        self.floating(id).map_or_else(
+            || centered(env.area, size),
+            |f| f.place.resolve(env.area, size, f.fit),
+        )
     }
 
-    fn set_floating_loc(&mut self, id: WindowId, loc: Option<Point>) {
-        if let Some((_, at)) = self.floating.iter_mut().find(|(f, _)| *f == id) {
-            *at = loc;
+    fn move_floating(&mut self, id: WindowId, to: Point, env: &Env) {
+        let size = (env.sizes)(id);
+        if let Some(f) = self.floating_mut(id) {
+            f.place.set_loc(to, size, env.area);
+            f.fit = false;
         }
     }
 
     pub fn drag(&mut self, id: WindowId, to: Point, env: &Env) -> bool {
         if self.is_floating(id) {
-            self.set_floating_loc(id, Some(to));
+            self.move_floating(id, to, env);
             return true;
         }
         let ctx = env.ctx(self.focused);
@@ -326,13 +468,13 @@ impl Workspace {
                 self.current().arrange(&ctx)
             }
         };
-        for &(id, loc) in &self.floating {
-            if cover.is_some_and(|(c, _)| c == id) {
+        for f in &self.floating {
+            if cover.is_some_and(|(c, _)| c == f.id) {
                 continue;
             }
-            let size = (env.sizes)(id);
-            let loc = loc.unwrap_or_else(|| centered(env.area, size));
-            placements.push(Placement::floating(id, loc));
+            let size = (env.sizes)(f.id);
+            let loc = f.place.resolve(env.area, size, f.fit);
+            placements.push(Placement::floating(f.id, loc));
         }
         if let Some((id, placement)) = cover
             && self.is_floating(id)
@@ -468,7 +610,7 @@ mod tests {
         ws.add(&WindowInfo::new(WindowId(1)), &env(), Kind::default());
         let dialog = Kind {
             floating: true,
-            cover: None,
+            ..Kind::default()
         };
         ws.add(&WindowInfo::new(WindowId(2)), &env(), dialog);
         ws.add(&WindowInfo::new(WindowId(3)), &env(), Kind::default());
@@ -499,7 +641,7 @@ mod tests {
         let mut ws = Workspace::new("scrolling", layout(&alchemist_scrolling::PLUGIN));
         let floating = Kind {
             floating: true,
-            cover: None,
+            ..Kind::default()
         };
         ws.add(&WindowInfo::new(WindowId(1)), &env(), floating);
         let moved = ws.command(&Command::Move(Direction::Right), &env());
@@ -531,7 +673,7 @@ mod tests {
         // Плавающий диалог — поверх, стол остаётся закрытым.
         let dialog = Kind {
             floating: true,
-            cover: None,
+            ..Kind::default()
         };
         ws.add(&WindowInfo::new(WindowId(3)), &env(), dialog);
         assert_eq!(ids(&ws.arrange(&env())), vec![1, 3]);
@@ -546,5 +688,100 @@ mod tests {
         let kind = ws.remove(WindowId(2), &env());
         assert_eq!(kind.cover, Some(Cover::Fullscreen));
         assert_eq!(ws.cover, None);
+    }
+
+    #[test]
+    fn resize_keeps_the_opposite_edge() {
+        let mut ws = Workspace::new("scrolling", layout(&alchemist_scrolling::PLUGIN));
+        let floating = Kind {
+            floating: true,
+            ..Kind::default()
+        };
+        ws.add(&WindowInfo::new(WindowId(1)), &env(), floating);
+        // Окно 100×100 посередине, в (450, 250). Тянем левый верхний угол.
+        let corner = Edges {
+            left: true,
+            top: true,
+            ..Edges::default()
+        };
+        let from = Rect::new(450, 250, 100, 100);
+        let free = (Size::default(), Size::default());
+        assert!(ws.resize(
+            WindowId(1),
+            corner,
+            from,
+            Point::new(-50, -50),
+            free,
+            &env()
+        ));
+        let big = Size::new(150, 150);
+        assert_eq!(ws.request(WindowId(1)), Some((Some(big), true)));
+        // Правый нижний угол стоит где стоял.
+        let sizes = |_: WindowId| big;
+        let env150 = Env {
+            sizes: &sizes,
+            ..env()
+        };
+        assert_eq!(ws.arrange(&env150)[0].loc, Point::new(400, 200));
+        ws.resize_done(WindowId(1), &env150);
+        assert_eq!(ws.request(WindowId(1)), Some((Some(big), false)));
+        assert_eq!(ws.arrange(&env150)[0].loc, Point::new(400, 200));
+
+        // Меньше, чем просит окно, не сжать.
+        let right = Edges {
+            right: true,
+            ..Edges::default()
+        };
+        let from = Rect::new(400, 200, 150, 150);
+        let limits = (Size::new(60, 0), Size::default());
+        ws.resize(
+            WindowId(1),
+            right,
+            from,
+            Point::new(-500, 0),
+            limits,
+            &env150,
+        );
+        assert_eq!(ws.place(WindowId(1)).unwrap().size, Size::new(60, 150));
+    }
+
+    #[test]
+    fn grow_keeps_the_corner_and_the_place_travels() {
+        let mut ws = Workspace::new("scrolling", layout(&alchemist_scrolling::PLUGIN));
+        let pip = Kind {
+            floating: true,
+            place: Place {
+                x: Some(Anchor::End(16)),
+                y: Some(Anchor::End(16)),
+                size: Size::new(100, 50),
+            },
+            ..Kind::default()
+        };
+        ws.add(&WindowInfo::new(WindowId(1)), &env(), pip);
+        assert_eq!(ws.arrange(&env())[0].loc, Point::new(884, 484));
+        let grow = Command::Custom {
+            name: "grow".into(),
+            args: vec!["+0.1".into()],
+        };
+        assert_eq!(ws.command(&grow, &env()), Response::Done);
+        assert_eq!(ws.place(WindowId(1)).unwrap().size, Size::new(200, 100));
+
+        // На другой стол — с тем же местом. Монитор меньше: размер ужат,
+        // окно целиком на мониторе.
+        let kind = ws.remove(WindowId(1), &env());
+        assert_eq!(kind.place.x, Some(Anchor::End(16)));
+        let area = Rect::new(0, 0, 150, 80);
+        let small = Env {
+            area,
+            full: area,
+            sizes: &size,
+        };
+        let mut other = Workspace::new("scrolling", layout(&alchemist_scrolling::PLUGIN));
+        other.add(&WindowInfo::new(WindowId(1)), &small, kind);
+        assert_eq!(other.place(WindowId(1)).unwrap().size, Size::new(150, 80));
+        assert_eq!(other.arrange(&small)[0].loc, Point::new(34, 0));
+        // Сдвинули сами — можно и за край.
+        other.drag(WindowId(1), Point::new(-30, 10), &small);
+        assert_eq!(other.arrange(&small)[0].loc, Point::new(-30, 10));
     }
 }

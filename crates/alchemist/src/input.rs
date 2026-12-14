@@ -7,7 +7,10 @@ use smithay::{
     },
     input::{
         keyboard::{FilterResult, Keycode, Keysym, keysyms, xkb},
-        pointer::{AxisFrame, ButtonEvent, Focus, GrabStartData, MotionEvent},
+        pointer::{
+            AxisFrame, ButtonEvent, CursorIcon, CursorImageStatus, Focus, GrabStartData,
+            MotionEvent,
+        },
     },
     utils::{Logical, Point, SERIAL_COUNTER, Serial},
 };
@@ -16,12 +19,14 @@ use anyhow::Context;
 
 use crate::{
     binds::{Action, Mods},
-    grabs::MoveGrab,
+    grabs::{Drag, WindowGrab},
+    place::Edges,
     state::Alchemist,
 };
 
 /// Левая кнопка мыши (linux/input-event-codes.h).
 pub const BTN_LEFT: u32 = 0x110;
+pub const BTN_RIGHT: u32 = 0x111;
 
 impl Alchemist {
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
@@ -166,19 +171,29 @@ impl Alchemist {
             parts.push("plus");
         }
         let (name, mods) = parts.split_last().context("пустое сочетание")?;
+        let modifier = |m: &str| match m.to_lowercase().as_str() {
+            "ctrl" | "control" => Some(keysyms::KEY_Control_L),
+            "shift" => Some(keysyms::KEY_Shift_L),
+            "alt" => Some(keysyms::KEY_Alt_L),
+            "super" | "logo" | "mod4" => Some(keysyms::KEY_Super_L),
+            _ => None,
+        };
         let mut keys = Vec::new();
         for m in mods {
-            let sym = match m.to_lowercase().as_str() {
-                "ctrl" | "control" => keysyms::KEY_Control_L,
-                "shift" => keysyms::KEY_Shift_L,
-                "alt" => keysyms::KEY_Alt_L,
-                "super" | "logo" | "mod4" => keysyms::KEY_Super_L,
-                other => anyhow::bail!("модификатора «{other}» нет: ctrl, shift, alt, super"),
-            };
+            let sym = modifier(m)
+                .with_context(|| format!("модификатора «{m}» нет: ctrl, shift, alt, super"))?;
             let (code, _) = self
                 .key_for(Keysym::new(sym))
                 .with_context(|| format!("нет клавиши {m} в раскладке"))?;
             keys.push(code);
+        }
+        // Один модификатор — тоже клавиша: key --hold alt.
+        if let Some(sym) = modifier(name) {
+            let (code, _) = self
+                .key_for(Keysym::new(sym))
+                .with_context(|| format!("нет клавиши {name} в раскладке"))?;
+            keys.push(code);
+            return Ok(keys);
         }
         let sym = [xkb::KEYSYM_NO_FLAGS, xkb::KEYSYM_CASE_INSENSITIVE]
             .into_iter()
@@ -219,6 +234,22 @@ impl Alchemist {
         }
         keys.push(code);
         Ok(keys)
+    }
+
+    /// Зажать клавиши по порядку (`down`) или отпустить в обратном.
+    pub fn hold_keys(&mut self, keys: &[Keycode], down: bool) {
+        let time = smithay::utils::Clock::<smithay::utils::Monotonic>::new()
+            .now()
+            .as_millis();
+        if down {
+            for &key in keys {
+                self.on_key(key, KeyState::Pressed, time);
+            }
+        } else {
+            for &key in keys.iter().rev() {
+                self.on_key(key, KeyState::Released, time);
+            }
+        }
     }
 
     /// Нажать клавиши по порядку и отпустить в обратном — как человек
@@ -305,13 +336,24 @@ impl Alchemist {
             return;
         };
         let mods = Mods::from(&self.seat.get_keyboard().unwrap().modifier_state());
-        if button == BTN_LEFT && mods == self.modkey {
+        if mods == self.modkey && matches!(button, BTN_LEFT | BTN_RIGHT) {
             let start = GrabStartData {
                 focus: None,
                 button,
                 location,
             };
-            self.start_move(id, start, serial);
+            if button == BTN_LEFT {
+                self.start_move(id, start, serial);
+            } else {
+                // Тянем за ближайший к курсору угол.
+                let at = alchemist_api::Point::new(location.x as i32, location.y as i32);
+                if let Some(rect) = self.window_rect(id) {
+                    let area = self.workspace_of(id).and_then(|ws| self.workspace_area(ws));
+                    let (ax, ay) = area.map_or((0, 0), |a| (a.x, a.y));
+                    let at = alchemist_api::Point::new(at.x - ax, at.y - ay);
+                    self.start_resize(id, start, serial, Edges::corner(rect, at));
+                }
+            }
         }
         self.focus_window(Some(id));
     }
@@ -331,6 +373,51 @@ impl Alchemist {
             return;
         }
         let pointer = self.seat.get_pointer().unwrap();
-        pointer.set_grab(self, MoveGrab { start, id, initial }, serial, Focus::Clear);
+        let grab = WindowGrab {
+            at: start.location,
+            start,
+            id,
+            drag: Drag::Move(initial),
+        };
+        pointer.set_grab(self, grab, serial, Focus::Clear);
+        self.cursor_status = CursorImageStatus::Named(CursorIcon::Grabbing);
+    }
+
+    /// Тянуть плавающее окно за края `edges`. Окна макета размер не меняют.
+    pub fn start_resize(
+        &mut self,
+        id: alchemist_api::WindowId,
+        start: GrabStartData<Self>,
+        serial: Serial,
+        edges: Edges,
+    ) {
+        let floating = self
+            .workspace_of(id)
+            .is_some_and(|ws| self.workspaces[ws].is_floating(id));
+        let Some(from) = self.window_rect(id).filter(|_| floating) else {
+            return;
+        };
+        if edges == Edges::default() {
+            return;
+        }
+        let pointer = self.seat.get_pointer().unwrap();
+        let grab = WindowGrab {
+            at: start.location,
+            start,
+            id,
+            drag: Drag::Resize(edges, from),
+        };
+        pointer.set_grab(self, grab, serial, Focus::Clear);
+        let icon = match (edges.left, edges.right, edges.top, edges.bottom) {
+            (true, _, true, _) => CursorIcon::NwResize,
+            (_, true, true, _) => CursorIcon::NeResize,
+            (true, _, _, true) => CursorIcon::SwResize,
+            (_, true, _, true) => CursorIcon::SeResize,
+            (true, ..) => CursorIcon::WResize,
+            (_, true, ..) => CursorIcon::EResize,
+            (_, _, true, _) => CursorIcon::NResize,
+            _ => CursorIcon::SResize,
+        };
+        self.cursor_status = CursorImageStatus::Named(icon);
     }
 }

@@ -1,7 +1,8 @@
-//! Захват мыши: окно едет за курсором, пока зажата левая кнопка. Куда оно
-//! встанет, решает макет. По мотивам smallvil из Smithay (MIT).
+//! Захват мыши: пока зажата кнопка, окно едет за курсором (куда встанет,
+//! решает макет) или плавающее окно тянут за край. По мотивам smallvil из
+//! Smithay (MIT).
 
-use alchemist_api::{Point, WindowId};
+use alchemist_api::{Point, Rect, WindowId};
 use smithay::{
     input::pointer::{
         AxisFrame, ButtonEvent, GestureHoldBeginEvent, GestureHoldEndEvent, GesturePinchBeginEvent,
@@ -13,16 +14,26 @@ use smithay::{
     utils::{Logical, Point as LogicalPoint},
 };
 
-use crate::{input::BTN_LEFT, state::Alchemist};
+use crate::{place::Edges, state::Alchemist};
 
-pub struct MoveGrab {
-    pub start: GrabStartData<Alchemist>,
-    pub id: WindowId,
-    /// Где было окно, когда его взяли.
-    pub initial: Point,
+/// Что делают с окном.
+pub enum Drag {
+    /// Двигают; где было окно, когда его взяли.
+    Move(Point),
+    /// Тянут за края; где окно стояло и какого было размера.
+    Resize(Edges, Rect),
 }
 
-impl PointerGrab<Alchemist> for MoveGrab {
+pub struct WindowGrab {
+    pub start: GrabStartData<Alchemist>,
+    pub id: WindowId,
+    pub drag: Drag,
+    /// Где курсор сейчас. В `unset` у мыши не спросить: Smithay зовёт его,
+    /// держа её замок, и `current_location` ждал бы сам себя.
+    pub at: LogicalPoint<f64, Logical>,
+}
+
+impl PointerGrab<Alchemist> for WindowGrab {
     fn motion(
         &mut self,
         data: &mut Alchemist,
@@ -32,12 +43,15 @@ impl PointerGrab<Alchemist> for MoveGrab {
     ) {
         // Пока окно тащат, курсор не над клиентом.
         handle.motion(data, None, event);
+        self.at = event.location;
         let delta = event.location - self.start.location;
-        let to = Point::new(
-            self.initial.x + delta.x.round() as i32,
-            self.initial.y + delta.y.round() as i32,
-        );
-        data.drag_window(self.id, to);
+        let delta = Point::new(delta.x.round() as i32, delta.y.round() as i32);
+        match self.drag {
+            Drag::Move(from) => {
+                data.drag_window(self.id, Point::new(from.x + delta.x, from.y + delta.y));
+            }
+            Drag::Resize(edges, from) => data.resize_window(self.id, edges, from, delta),
+        }
     }
 
     fn relative_motion(
@@ -57,7 +71,7 @@ impl PointerGrab<Alchemist> for MoveGrab {
         event: &ButtonEvent,
     ) {
         handle.button(data, event);
-        if !handle.current_pressed().contains(&BTN_LEFT) {
+        if !handle.current_pressed().contains(&self.start.button) {
             handle.unset_grab(self, data, event.serial, event.time, true);
         }
     }
@@ -151,8 +165,13 @@ impl PointerGrab<Alchemist> for MoveGrab {
         &self.start
     }
 
-    /// Отпустили: может, уже над другим монитором.
+    /// Отпустили: может, уже над другим монитором. Плавающее окно
+    /// запоминает новое место.
     fn unset(&mut self, data: &mut Alchemist) {
-        data.drop_window(self.id);
+        match self.drag {
+            Drag::Move(_) => data.drop_window(self.id, self.at),
+            Drag::Resize(..) => data.resize_done(self.id),
+        }
+        data.grab_done(self.id);
     }
 }
