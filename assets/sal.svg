@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 300" role="img" aria-label="Sal">
+  <title>Sal</title>
+  <!-- Алхимическая соль: круг, рассечённый поперёк. Набросок, перерисуем. -->
+  <style>
+    .mark { fill: none; stroke: #1b1b1f; stroke-width: 11; }
+    @media (prefers-color-scheme: dark) { .mark { stroke: #e8e6e3; } }
+  </style>
+  <circle class="mark" cx="150" cy="150" r="135"/>
+  <path class="mark" stroke-linecap="butt" d="M15 150 H285"/>
+</svg>

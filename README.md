@@ -20,14 +20,16 @@
 configuration.example.nix  публичный пример; копируется в личный configuration.nix
 hardware-configuration.example.nix  пример для оценки, не для реального диска
 flake.nix                 входы, система, проверки, formatter и devShell rust
+ROADMAP.md                что ещё сделать: общий список с образцами
 Cargo.toml                Rust-воркспейс композитора и виджетов
 crates/
   alchemist/              композитор: ядро, вывод на мониторы, встроенный конфиг
   alchemist-api/          API плагинов
   mercurius/              виджеты для Wayland: панели, OSD, настройки (прототип)
   transmutatio/           анимации и кривые, общие у Alchemist и Mercurius
+  sal/                    Соль: выбор из интерфейса и память программ на Nix
 plugins/                  макеты-плагины: scrolling, tiling, floating
-assets/                   логотип
+assets/                   логотип и значки крейтов
 modules/
   system/                 загрузка, nix, сеть, VPN, пользователь, rebuild, today
   hardware/               переносимость, CPU/IOMMU, диск, видео, периферия
