@@ -266,7 +266,7 @@ impl Layout for Tiling {
                 }
                 Response::Done
             }
-            Command::Custom { .. } => Response::Ignored,
+            _ => Response::Ignored,
         }
     }
 

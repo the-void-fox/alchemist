@@ -219,7 +219,7 @@ height = 270
 "Mod+Q" = "close"
 "Mod+Shift+E" = "quit"
 "Mod+Escape" = "lock"
-"Mod+F" = "maximize"
+"Mod+F" = "maximize"        # в scrolling — колонку на всю ширину, как в niri
 "Mod+Shift+F" = "fullscreen"
 "Mod+V" = "float"           # одно окно — плавать или обратно в макет
 "Mod+P" = "pin"             # окно на всех столах; ещё раз — только на этом
@@ -305,6 +305,8 @@ height = 270
 # center = false   # держать колонку в фокусе посередине
 # center-single = false             # одна колонка — посередине экрана
 # presets = [0.333, 0.5, 0.667, 1.0]  # ширины для cycle-width
+# maximize = "column"  # maximize: колонку на всю ширину (новое окно встанет
+#                      # справа); "window" — окно поверх ленты, как в tiling
 #
 # [tiling]
 # gap = 8

@@ -137,7 +137,7 @@ impl Layout for Floating {
                 self.spots.insert(focused, Spot::Centered(0));
                 Response::Done
             }
-            Command::Custom { .. } => Response::Ignored,
+            _ => Response::Ignored,
         }
     }
 

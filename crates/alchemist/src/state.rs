@@ -621,6 +621,25 @@ impl Alchemist {
         self.set_cover(id, (now != Some(kind)).then_some(kind));
     }
 
+    /// Развернуть окно в фокусе или вернуть. Окно макета сначала
+    /// разворачивает макет по-своему (scrolling — колонку на всю ширину);
+    /// не умеет — ядро закрывает стол окном, как и плавающим.
+    fn maximize(&mut self) {
+        let ws = self.active;
+        let Some(id) = self.workspaces[ws].focused else {
+            return;
+        };
+        let kind = self.workspaces[ws].kind(id);
+        if kind.cover.is_none() && !kind.floating {
+            let response = self.with_workspace(ws, |w, env| w.command(&Command::Maximize, env));
+            if response != Response::Ignored {
+                self.focus_window(Some(id));
+                return;
+            }
+        }
+        self.toggle_cover(Cover::Maximized);
+    }
+
     /// Окно в фокусе — плавать или обратно в макет.
     fn toggle_floating(&mut self) {
         let ws = self.active;
@@ -1656,7 +1675,7 @@ impl Alchemist {
             Action::Layout(command) => self.layout_command(command),
             Action::Lock => self.lock_now(),
             Action::Fullscreen => self.toggle_cover(Cover::Fullscreen),
-            Action::Maximize => self.toggle_cover(Cover::Maximized),
+            Action::Maximize => self.maximize(),
             Action::Float => self.toggle_floating(),
             Action::FocusPanel => self.focus_next_panel(),
             Action::ScreenOff => self.screen_off_now(),

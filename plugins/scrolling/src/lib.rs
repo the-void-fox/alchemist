@@ -5,7 +5,8 @@
 //!
 //! Команды: `grow ±доля` — шире или уже; `consume` и `expel` — окно в
 //! колонку слева и обратно в свою; `cycle-width` — следующая ширина из
-//! `presets`; `full-width` — колонка на весь экран и обратно; `center` —
+//! `presets`; `full-width` — колонка на весь экран и обратно (так же
+//! `maximize`, если не `maximize = "window"`); `center` —
 //! колонку в середину экрана; `focus-first` и `focus-last` — к первой и
 //! последней колонке.
 
@@ -41,6 +42,18 @@ struct Config {
     center_single: bool,
     /// Ширины для `cycle-width`, доли экрана, по возрастанию.
     presets: Vec<f32>,
+    /// Что делает `maximize`: `column` — колонку на всю ширину, как
+    /// `full-width` (новое окно встанет справа, лента сдвинется); `window` —
+    /// ядро развернёт окно поверх ленты, а новое окно его свернёт.
+    maximize: Maximize,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+enum Maximize {
+    #[default]
+    Column,
+    Window,
 }
 
 impl Default for Config {
@@ -51,6 +64,7 @@ impl Default for Config {
             center: false,
             center_single: false,
             presets: vec![1.0 / 3.0, 0.5, 2.0 / 3.0, 1.0],
+            maximize: Maximize::Column,
         }
     }
 }
@@ -291,6 +305,13 @@ impl Layout for Scrolling {
                 }
                 Response::Done
             }
+            Command::Maximize => match self.config.maximize {
+                Maximize::Column => {
+                    self.full_width();
+                    Response::Done
+                }
+                Maximize::Window => Response::Ignored,
+            },
             Command::Custom { name, args } => match name.as_str() {
                 "grow" => {
                     let Some(delta) = args.first().and_then(|a| a.parse::<f32>().ok()) else {
@@ -556,6 +577,31 @@ mod tests {
         // Фокус ушёл — лента снова держит колонку в фокусе у края.
         l.command(&custom("focus-last", &[]), &ctx(Some(1)));
         assert_eq!(rect(&mut l, 2, 1).x, 8);
+    }
+
+    #[test]
+    fn maximized_column_stays_wide_when_a_window_opens() {
+        let mut l = layout(1);
+        assert_eq!(l.command(&Command::Maximize, &ctx(Some(1))), Response::Done);
+        assert_eq!(rect(&mut l, 1, 1).w, 984);
+        // Новое окно — справа, лента сдвигается, первая колонка не сужается.
+        l.add(&WindowInfo::new(WindowId(2)), &ctx(Some(1)));
+        assert_eq!(rect(&mut l, 2, 1).w, 984);
+        // Лента сдвинулась ровно настолько, чтобы новое окно встало у
+        // правого края.
+        assert_eq!(rect(&mut l, 2, 2).x, 504);
+        // Ещё раз — прежняя ширина.
+        l.command(&Command::Focus(Direction::Left), &ctx(Some(2)));
+        l.command(&Command::Maximize, &ctx(Some(1)));
+        assert_eq!(rect(&mut l, 1, 1).w, 488);
+        // maximize = "window": разворачивает ядро.
+        let settings = Settings::new(toml::from_str("maximize = \"window\"").unwrap());
+        let mut l = (PLUGIN.layout().unwrap())(&settings).unwrap();
+        l.add(&WindowInfo::new(WindowId(1)), &ctx(None));
+        assert_eq!(
+            l.command(&Command::Maximize, &ctx(Some(1))),
+            Response::Ignored
+        );
     }
 
     #[test]
