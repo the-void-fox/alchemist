@@ -16,7 +16,9 @@
 //! `reset-height` — всем поровну; мышью — за верхний или нижний край окна.
 //! `tabbed` — ячейку в фокусе во вкладки с соседней (вся колонка — одна
 //! группа — снова окна друг под другом); `ungroup` — окно из группы в свою
-//! ячейку. focus up и down идут по окнам колонки, вкладки — по порядку.
+//! ячейку; в группе осталось одно окно — группы и полоски больше нет (кроме
+//! `column-display = "tabbed"`). focus up и down идут по окнам колонки,
+//! вкладки — по порядку.
 //! Мышью: окно, брошенное на середину окна или на полоску, — вкладка в его
 //! группе; на край окна — ячейка над или под ним; на край колонки — новая
 //! колонка.
@@ -178,6 +180,19 @@ impl Cell {
             tabbed,
         }
     }
+
+    /// Вынуть окно `i`. Из группы осталось одно окно — группы больше нет и
+    /// полоски над ним тоже, если не `keep` (`column-display = "tabbed"`).
+    fn take(&mut self, i: usize, keep: bool) -> WindowId {
+        let id = self.windows.remove(i);
+        if !self.windows.is_empty() && (i < self.active || self.active == self.windows.len()) {
+            self.active -= 1;
+        }
+        if self.windows.len() == 1 && !keep {
+            self.tabbed = false;
+        }
+        id
+    }
 }
 
 struct Column {
@@ -241,17 +256,14 @@ impl Column {
     }
 
     /// Убрать окно. Пустая ячейка уходит; фокус — соседу. `true` — колонка
-    /// опустела.
-    fn remove(&mut self, id: WindowId) -> bool {
+    /// опустела. `keep` — см. `Cell::take`.
+    fn remove(&mut self, id: WindowId, keep: bool) -> bool {
         let Some((k, i)) = self.find(id) else {
             return false;
         };
         let cell = &mut self.cells[k];
-        cell.windows.remove(i);
+        cell.take(i, keep);
         if !cell.windows.is_empty() {
-            if i < cell.active || cell.active == cell.windows.len() {
-                cell.active -= 1;
-            }
             return false;
         }
         self.cells.remove(k);
@@ -332,16 +344,14 @@ impl Column {
     }
 
     /// Окно в фокусе — из группы в свою ячейку под ней.
-    fn ungroup(&mut self) {
-        let focused = self.focused();
+    fn ungroup(&mut self, keep: bool) {
         let k = self.active;
         let cell = &mut self.cells[k];
         if cell.windows.len() == 1 {
             cell.tabbed = false;
             return;
         }
-        cell.windows.remove(cell.active);
-        cell.active = cell.active.min(cell.windows.len() - 1);
+        let focused = cell.take(cell.active, keep);
         self.insert_cell(k + 1, focused);
         self.active = k + 1;
     }
@@ -349,7 +359,7 @@ impl Column {
     /// Окно в фокусе — выше или ниже. В группе — вкладкой левее или
     /// правее, с края группы — из неё в свою ячейку. Ячейка с одним окном
     /// меняется местами с соседней.
-    fn move_vertical(&mut self, up: bool) {
+    fn move_vertical(&mut self, up: bool, keep: bool) {
         let k = self.active;
         let cell = &mut self.cells[k];
         if cell.windows.len() > 1 {
@@ -361,8 +371,7 @@ impl Column {
                 cell.windows.swap(i, i + 1);
                 cell.active += 1;
             } else {
-                let id = cell.windows.remove(i);
-                cell.active = cell.active.min(cell.windows.len() - 1);
+                let id = cell.take(i, keep);
                 let at = if up { k } else { k + 1 };
                 self.insert_cell(at, id);
                 self.active = at;
@@ -462,12 +471,19 @@ impl Scrolling {
 
     /// Окно в фокусе — из его ячейки. Колонка опустела — её нет.
     fn take_focused(&mut self) -> WindowId {
+        let keep = self.keep_tabs();
         let col = &mut self.columns[self.active];
         let id = col.focused();
-        if col.remove(id) {
+        if col.remove(id, keep) {
             self.columns.remove(self.active);
         }
         id
+    }
+
+    /// Группа из одного окна остаётся группой: так велит
+    /// `column-display = "tabbed"`.
+    fn keep_tabs(&self) -> bool {
+        self.config.column_display == Display::Tabbed
     }
 
     fn consume(&mut self) {
@@ -658,7 +674,8 @@ impl Layout for Scrolling {
         let Some(c) = self.find(id) else {
             return self.focused();
         };
-        if self.columns[c].remove(id) {
+        let keep = self.keep_tabs();
+        if self.columns[c].remove(id, keep) {
             self.columns.remove(c);
             // Закрыли колонку в фокусе — фокус переходит на соседа слева.
             if c < self.active || (c == self.active && self.active > 0) {
@@ -709,7 +726,8 @@ impl Layout for Scrolling {
                         self.active += 1;
                     }
                     Direction::Up | Direction::Down => {
-                        self.columns[self.active].move_vertical(*dir == Direction::Up);
+                        let keep = self.keep_tabs();
+                        self.columns[self.active].move_vertical(*dir == Direction::Up, keep);
                     }
                     _ => {}
                 }
@@ -785,7 +803,8 @@ impl Layout for Scrolling {
                     Response::Done
                 }
                 "ungroup" => {
-                    self.columns[self.active].ungroup();
+                    let keep = self.keep_tabs();
+                    self.columns[self.active].ungroup(keep);
                     Response::Done
                 }
                 _ => Response::Ignored,
@@ -1265,7 +1284,40 @@ mod tests {
         assert_eq!(l.tab_bars()[0].tabs, [3, 2].map(WindowId));
         l.command(&Command::Move(Direction::Up), &ctx(Some(3)));
         assert_eq!(ids(&mut l, 3), [1, 3, 2]);
-        assert_eq!(l.tab_bars()[0].tabs, [WindowId(2)]);
+        // В группе осталось одно окно — полоски нет, окна заполняют колонку
+        // без отступа под полоску.
+        assert!(l.tab_bars().is_empty());
+        assert_eq!(heights(&mut l, 3).iter().sum::<i32>(), 568);
+    }
+
+    #[test]
+    fn last_window_of_a_group_loses_the_bar() {
+        // [1][2 3]; 3 унесли мышью (ядро вынимает его из макета).
+        let mut l = column3();
+        l.command(&custom("tabbed", &[]), &ctx(Some(3)));
+        l.remove(WindowId(3), &ctx(Some(3)));
+        assert_eq!(ids(&mut l, 2), [1, 2]);
+        assert!(l.tab_bars().is_empty());
+        assert_eq!(rect(&mut l, 2, 2).y, 8 + 192 + 8);
+        // Вернули на середину 2 — снова группа.
+        l.insert_at(
+            &WindowInfo::new(WindowId(3)),
+            Point::new(250, 400),
+            &ctx(Some(2)),
+        );
+        assert_eq!(ids(&mut l, 3), [1, 3]);
+        assert_eq!(l.tab_bars()[0].tabs, [2, 3].map(WindowId));
+
+        // С column-display = "tabbed" группа из одного окна остаётся.
+        let settings = Settings::new(toml::from_str("column-display = \"tabbed\"").unwrap());
+        let mut l = (PLUGIN.layout().unwrap())(&settings).unwrap();
+        l.add(&WindowInfo::new(WindowId(1)), &ctx(None));
+        l.add(&WindowInfo::new(WindowId(2)), &ctx(Some(1)));
+        l.command(&custom("consume", &[]), &ctx(Some(2)));
+        assert_eq!(ids(&mut l, 2), [2]);
+        l.remove(WindowId(2), &ctx(Some(2)));
+        assert_eq!(ids(&mut l, 1), [1]);
+        assert_eq!(l.tab_bars()[0].tabs, [WindowId(1)]);
     }
 
     #[test]
