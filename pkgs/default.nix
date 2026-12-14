@@ -14,7 +14,9 @@ in
   # alchemist.override { plugins = [ "scrolling" ]; }
   alchemist = final.callPackage ./alchemist.nix { };
   hydra-launcher = final.callPackage ./hydra.nix { };
+  mercurius = final.callPackage ./mercurius.nix { };
   redot = final.callPackage ./redot.nix { };
+  sal = final.callPackage ./sal.nix { };
   # Со своего замороженного nixpkgs, иначе час сборки на каждый update
   # (см. вход nixpkgs-redot-mcp во flake.nix).
   redot-mcp = inputs.nixpkgs-redot-mcp.legacyPackages.${system}.callPackage ./redot-mcp.nix { };

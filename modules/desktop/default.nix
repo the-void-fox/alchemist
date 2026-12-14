@@ -40,6 +40,7 @@ in
     ./monitors.nix
     ./theme.nix
     ./voiddash.nix
+    ./components/mercurius.nix
     ./components/noctalia
     ./components/screenshot
     ./components/wlr-portal.nix

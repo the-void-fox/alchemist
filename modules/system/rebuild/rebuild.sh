@@ -187,6 +187,9 @@ rm -f "$list_file"
 list_file=""
 for file in flake.nix flake.lock; do copy_file "$file"; done
 for file in configuration.nix hardware-configuration.nix modules/security/usbguard/allowed.rules; do copy_file "$file" true; done
+# Значения Соли (sal/<программа>.nix): в Git их нет, а сборке они нужны.
+# Временные .*.tmp, которые Соль оставляет при сбое записи, сюда не попадут.
+for file in sal/*.nix; do copy_file "$file" true; done
 [[ -f $snapshot_root/flake.nix ]] || fail "В снимке нет flake.nix."
 
 args=(--flake "path:$snapshot_root#$HOST" --diff)

@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
-use crate::nix::{self, Doc};
+use crate::nix::{self, Doc, SyntaxError};
 use crate::watch::Watch;
 use crate::{Error, Result, key};
 
@@ -33,7 +33,7 @@ impl Values {
             None => xdg_dir("XDG_CONFIG_HOME", ".config")?.join("sal"),
         };
         let locks = env_dir("SAL_LOCKS_DIR").unwrap_or_else(|| PathBuf::from("/etc/sal"));
-        Ok(Self::in_dir(program, dir)?.with_locks(locks.join(format!("{program}.locks.nix"))))
+        Ok(Self::in_dir(program, dir)?.with_locks(locks.join(format!("{program}.locks.json"))))
     }
 
     /// Значения программы в своей папке, без закреплённых ключей.
@@ -55,8 +55,9 @@ impl Values {
         })
     }
 
-    /// Файл закреплённых ключей: набор, где у каждого закреплённого ключа
-    /// строка — место в конфиге (`{ font.size = "configuration.nix:42"; }`).
+    /// Файл закреплённых ключей. Его пишет модуль Nix: JSON, где у каждого
+    /// закреплённого ключа строка — место в конфиге
+    /// (`{"font": {"size": "configuration.nix:42"}}`).
     pub fn with_locks(mut self, path: impl Into<PathBuf>) -> Self {
         self.locks = Some(path.into());
         self
@@ -116,11 +117,15 @@ impl Values {
                 });
             }
         };
-        let locks = Doc::parse(text).map_err(|error| Error::Syntax {
+        let locks: Value = serde_json::from_str(&text).map_err(|e| Error::Syntax {
             path: path.clone(),
-            error,
+            error: SyntaxError {
+                line: e.line(),
+                column: e.column(),
+                message: format!("не JSON: {e}"),
+            },
         })?;
-        Ok(lock_of(locks.value(), &key))
+        Ok(lock_of(&locks, &key))
     }
 
     /// Строки для `configuration.nix`:
@@ -491,12 +496,9 @@ mod tests {
     #[test]
     fn locked_keys_are_read_only() {
         let tmp = TempDir::new();
-        let locks = tmp.0.join("mercurius.locks.nix");
-        fs::write(
-            &locks,
-            "{ font.size = \"configuration.nix:42\"; colors = { }; }",
-        )
-        .unwrap();
+        let locks = tmp.0.join("mercurius.locks.json");
+        let json = r#"{"font": {"size": "configuration.nix:42"}, "colors": {}}"#;
+        fs::write(&locks, json).unwrap();
         let values = Values::in_dir("mercurius", &tmp.0)
             .unwrap()
             .with_locks(&locks);

@@ -12,7 +12,7 @@ cleanup() {
   rm -rf "$tmp"
 }
 trap cleanup EXIT
-mkdir -p "$tmp/flake/modules/security/usbguard" "$tmp/flake/private" "$tmp/bin"
+mkdir -p "$tmp/flake/modules/security/usbguard" "$tmp/flake/private" "$tmp/flake/sal" "$tmp/bin"
 cat > "$tmp/flake/flake.nix" <<'EOF'
 { outputs = _: {}; }
 EOF
@@ -28,8 +28,11 @@ cat > "$tmp/flake/.gitignore" <<'EOF'
 /hardware-configuration.nix
 /modules/security/usbguard/allowed.rules
 /private/
+/sal/
 EOF
 printf 'private config\n' > "$tmp/flake/configuration.nix"
+printf '{ font.size = 14; }\n' > "$tmp/flake/sal/mercurius.nix"
+printf 'half-written\n' > "$tmp/flake/sal/.mercurius.nix.42.tmp"
 printf 'private hardware\n' > "$tmp/flake/hardware-configuration.nix"
 printf 'private usb\n' > "$tmp/flake/modules/security/usbguard/allowed.rules"
 printf 'private secret\n' > "$tmp/flake/private/secret"
@@ -62,6 +65,7 @@ for arg in "$@"; do
 done
 [[ -f $snapshot/flake.nix && -f $snapshot/configuration.nix && -f $snapshot/hardware-configuration.nix && -f $snapshot/modules/security/usbguard/allowed.rules ]]
 [[ ! -e $snapshot/.git && ! -e $snapshot/private/secret ]]
+[[ -f $snapshot/sal/mercurius.nix && ! -e $snapshot/sal/.mercurius.nix.42.tmp ]]
 [[ -f $snapshot/public.txt ]]
 printf '%s\n' "$snapshot" > "$SNAPSHOT_REPORT"
 [[ ${REBUILD_FAIL:-0} != 1 ]]

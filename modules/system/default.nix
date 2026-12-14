@@ -11,6 +11,7 @@
     ./users.nix
     ./diag
     ./rebuild
+    ./sal
     ./space
     ./today
     ./news

@@ -106,6 +106,14 @@
         custom.apps.games.enable = true;
         custom.apps.votv.enable = true;
       };
+      # Соль: значения из tests/sal подмешиваются в тему Mercurius ниже строк
+      # конфига, а закреплённые ключи помнят, где заданы.
+      salSystem = mkSystem {
+        imports = [ ./configuration.example.nix ];
+        custom.sal.source = ./tests/sal;
+        custom.mercurius.enable = true;
+        custom.mercurius.settings.font.size = 14;
+      };
       scriptNames = [ "bash-theme" "desktop-env" "diag" "luks-header-backup" "rebuild" "secureboot-backup" "space-report" "today" "votv" "vpn" ];
       scripts =
         let
@@ -209,6 +217,23 @@
           assert !(builtins.elem "br.com.wiselabs.simplexity" apps.config.services.flatpak.packages);
           assert !(nixpkgs.lib.hasInfix "eza" (apps.config.environment.shellAliases.ls or ""));
           pkgs.runCommand "alchemist-apps-eval" { } "touch $out";
+        sal-nix =
+          let
+            inherit (nixpkgs) lib;
+            cfg = salSystem.config;
+            sal = import ./modules/system/sal/lib.nix { inherit lib; };
+            theme = cfg.custom.mercurius.settings;
+            locks = builtins.fromJSON cfg.environment.etc."sal/mercurius.locks.json".text;
+            bad = builtins.tryEval (builtins.deepSeq (sal.read ./tests/sal "bad") null);
+          in
+          assert theme.colors.accent == "#7aa2f7";
+          assert theme.font.size == 14;
+          assert !theme.motion.default.enabled;
+          assert lib.hasPrefix "flake.nix:" locks.font.size;
+          assert !(locks ? colors || locks ? motion);
+          assert !bad.success;
+          assert cfg.environment.sessionVariables.SAL_DIR == "/etc/nixos/sal";
+          pkgs.runCommand "alchemist-sal-eval" { } "touch $out";
         vm = import ./tests/vm.nix { inherit inputs pkgs; };
       };
 

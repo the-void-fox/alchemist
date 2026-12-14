@@ -1,0 +1,118 @@
+# Соль на стороне Nix: прочитать файл значений программы, проверить, что в
+# нём одни данные, и подмешать их в её settings ниже строк, написанных руками.
+# Устройство — crates/sal/DESIGN.md.
+{ lib }:
+
+let
+  # Выше умолчаний модулей (mkDefault — 1000, умолчание опции — 1500), ниже
+  # строк конфига (100). Строка руками закрепляет ключ.
+  priority = 900;
+
+  # Путь без /nix/store/<хэш>-source/: «configuration.nix».
+  relative =
+    path:
+    let
+      inStore = builtins.match "/nix/store/[^/]+/(.*)" (toString path);
+    in
+    if inStore == null then toString path else builtins.head inStore;
+
+  # Только данные: наборы, строки без ссылок на /nix/store, числа, true,
+  # false, null, списки. Иначе — ошибка с файлом и ключом. Набор с ключом
+  # _type система модулей прочла бы как mkForce или mkIf: его тоже нельзя.
+  valid =
+    file: key: value:
+    let
+      fail = why: throw "${file}, «${key}»: ${why}";
+      at = name: if key == "" then name else "${key}.${name}";
+    in
+    if builtins.isAttrs value then
+      if value ? _type then
+        fail "ключ _type нельзя: так пишутся mkForce и mkIf"
+      else
+        builtins.all (name: valid file (at name) value.${name}) (builtins.attrNames value)
+    else if builtins.isList value then
+      builtins.all (valid file "${key}[]") value
+    else if builtins.isString value then
+      !(builtins.hasContext value) || fail "строка ссылается на /nix/store"
+    else if builtins.isFunction value then
+      fail "функции нельзя, только данные"
+    else if builtins.isPath value then
+      fail "пути нельзя, только данные"
+    else
+      true;
+in
+rec {
+  inherit priority;
+
+  # Значения программы из папки Соли; {} — если файла нет.
+  read =
+    dir: name:
+    let
+      file = "${dir}/${name}.nix";
+      value = import file;
+      where = "sal/${name}.nix";
+    in
+    if dir == null || !builtins.pathExists file then
+      { }
+    else if !(builtins.isAttrs value) then
+      throw "${where}: файл должен быть набором { … }"
+    else
+      assert valid where "" value;
+      value;
+
+  # Приоритет — на каждый лист: стоящий на всём наборе, он проиграл бы
+  # целиком первой же строке руками.
+  layer = lib.mapAttrsRecursive (_: lib.mkOverride priority);
+
+  # Модуль, который кладёт значения Соли в custom.<программа>.settings.
+  # _file — чтобы ошибки в значениях указывали на файл Соли.
+  module =
+    name:
+    { config, ... }:
+    {
+      _file = "sal/${name}.nix";
+      config = lib.setAttrByPath [ "custom" name "settings" ] (
+        layer (config.custom.sal.values.${name} or { })
+      );
+    };
+
+  # Закреплённое: листья settings, заданные с приоритетом выше Соли, и где
+  # они заданы — { font.size = "configuration.nix:42"; }. У опции settings
+  # умолчание должно быть пустым: свои умолчания модуль задаёт mkDefault.
+  locks =
+    option:
+    let
+      place =
+        file: pos: if pos == null then relative file else "${relative pos.file}:${toString pos.line}";
+      walk =
+        file: pos: value:
+        let
+          type = value._type or null;
+        in
+        if type == "override" then
+          (if value.priority < priority then walk file pos value.content else null)
+        else if type == "if" then
+          (if value.condition then walk file pos value.content else null)
+        else if type == "merge" then
+          merge (map (walk file pos) value.contents)
+        else if type == "order" then
+          walk file pos value.content
+        else if builtins.isAttrs value && !(lib.isDerivation value) then
+          let
+            inner = lib.filterAttrs (_: found: found != null) (
+              lib.mapAttrs (name: walk file (builtins.unsafeGetAttrPos name value)) value
+            );
+          in
+          if inner == { } then null else inner
+        else
+          place file pos;
+      merge =
+        found:
+        let
+          sets = builtins.filter builtins.isAttrs found;
+        in
+        if sets == [ ] then null else lib.foldl' lib.recursiveUpdate { } sets;
+      found = merge (map (def: walk def.file null def.value) option.definitionsWithLocations);
+    in
+    if found == null then { } else found;
+}
