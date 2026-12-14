@@ -95,7 +95,7 @@ impl Alchemist {
             return FilterResult::Intercept(());
         }
         // Ввод взяло дополнение (обзор): клавиши — ему, кроме его же
-        // сочетаний (Mod+O закрывает обзор, Alt+Tab листает дальше). Нажатые
+        // сочетаний (Mod+Tab закрывает обзор, Alt+Tab листает дальше). Нажатые
         // при нём не отпускаются потом в окне, которое их не видело.
         if let Some(plugin) = self.input_grab() {
             self.stop_repeat(None);

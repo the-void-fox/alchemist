@@ -496,6 +496,35 @@ impl Core for Alchemist {
         out
     }
 
+    fn tab_bars(&mut self, ws: WorkspaceId) -> Vec<alchemist_api::TabBar> {
+        if ws.0 >= self.workspaces.len() {
+            return Vec::new();
+        }
+        self.with_workspace(ws.0, |w, env| {
+            w.arrange(env);
+            w.tab_bars()
+        })
+    }
+
+    fn lift_window(&mut self, id: WindowId) -> bool {
+        Alchemist::lift_window(self, id)
+    }
+
+    fn unlift_window(&mut self, id: WindowId) {
+        Alchemist::unlift_window(self, id);
+    }
+
+    fn drop_hint(&mut self, ws: WorkspaceId, at: Point) -> Option<alchemist_api::Hint> {
+        if ws.0 >= self.workspaces.len() {
+            return None;
+        }
+        self.with_workspace(ws.0, |w, env| w.drop_hint(at, env))
+    }
+
+    fn drop_window(&mut self, id: WindowId, ws: WorkspaceId, at: Point, corner: Point) {
+        self.drop_window_at(id, ws.0, at, corner);
+    }
+
     fn activate_window(&mut self, id: WindowId) {
         Alchemist::activate_window(self, id);
     }

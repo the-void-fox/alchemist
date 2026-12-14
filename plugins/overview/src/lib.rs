@@ -5,16 +5,19 @@
 //! Пока он открыт, клавиатура и мышь — его:
 //! - щелчок по окну — фокус ему, обзор закрывается; по столу — открыть стол;
 //!   мимо столов или правой кнопкой — закрыть;
-//! - окно тащат левой кнопкой на другой стол — оно переезжает туда, хоть на
-//!   другой монитор;
+//! - окно тащат левой кнопкой, как Mod+мышью: в колонку, вкладкой, между
+//!   окнами, на другой стол, хоть на другом мониторе; подсказка показывает,
+//!   куда оно встанет;
 //! - средняя кнопка по окну — закрыть окно;
 //! - колесо, Up и Down (k, j, Page_Up, Page_Down) — соседний стол
 //!   посередине; цифры — стол с этим номером; Escape и Return — закрыть,
 //!   открыв стол, который посередине.
 //!
 //! Видны столы с окнами, открытый и первый пустой после них — туда можно
-//! перенести окно (`show = "all"` — все девять). Открывается и закрывается
-//! плавно: открытый стол уменьшается из себя самого.
+//! перенести окно (`show = "all"` — все девять). Видны и окна за краем стола
+//! (колонки scrolling): не влезают в ширину экрана — стол уменьшен сильнее.
+//! Открывается и закрывается плавно: открытый стол уменьшается из себя
+//! самого.
 
 use std::{
     collections::HashMap,
@@ -105,28 +108,72 @@ struct Scroll {
     pos: Option<Tween>,
 }
 
+/// Ряд обзора: куда встаёт место для окон стола (`rect`) и что из ряда
+/// видно (`clip`: во всю ширину экрана — видны и окна за краем стола).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Row {
+    rect: Rect,
+    clip: Rect,
+}
+
+/// Окно в ряду: видимая часть (по ней ищет мышь) и всё окно.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Thumb {
+    id: WindowId,
+    visible: Rect,
+    full: Rect,
+}
+
 /// Что видно на мониторе в последнем кадре: по этому ищется, куда попала
 /// мышь.
 #[derive(Default)]
 struct Frame {
-    rows: Vec<(WorkspaceId, Rect)>,
-    /// Окна в рядах, на экране, снизу вверх.
-    windows: Vec<(WindowId, WorkspaceId, Rect)>,
+    /// Размер места для окон: в его координатах окна столов.
+    work: Size,
+    rows: Vec<(WorkspaceId, Row)>,
+    /// Окна в рядах, снизу вверх.
+    windows: Vec<Thumb>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Target {
-    Window(WindowId, WorkspaceId, Rect),
+    Window(Thumb),
     Workspace(WorkspaceId),
     Nothing,
 }
 
-/// Нажатая левая кнопка: щелчок или начало переноса.
+/// Нажатая левая кнопка: щелчок или перенос окна.
 struct Press {
+    /// Где нажали.
+    monitor: String,
     from: Point,
+    /// Где курсор сейчас.
+    at_monitor: String,
     at: Point,
     target: Target,
     moved: bool,
+    /// Окно макета вынуто: соседи сдвинулись, бросят — встанет по точке.
+    lifted: bool,
+}
+
+impl Press {
+    /// Окно, которое тащат, и где оно на мониторе курсора.
+    fn dragged(&self) -> Option<(WindowId, Rect)> {
+        let Target::Window(thumb) = self.target else {
+            return None;
+        };
+        if !self.moved {
+            return None;
+        }
+        let r = thumb.full;
+        let rect = Rect::new(
+            self.at.x - (self.from.x - r.x),
+            self.at.y - (self.from.y - r.y),
+            r.w,
+            r.h,
+        );
+        Some((thumb.id, rect))
+    }
 }
 
 struct Open {
@@ -204,6 +251,13 @@ impl Overview {
         let Some(open) = self.open.as_mut() else {
             return;
         };
+        // Закрыли, пока тащили окно, — оно возвращается на место.
+        if let Some(press) = open.press.take()
+            && press.lifted
+            && let Target::Window(thumb) = press.target
+        {
+            core.unlift_window(thumb.id);
+        }
         match window {
             Some(id) => core.activate_window(id),
             None => {
@@ -224,7 +278,6 @@ impl Overview {
         }
         open.closing = true;
         open.zoom.retarget(0.0, Instant::now(), duration);
-        open.press = None;
         open.hover = None;
         core.release_input();
         core.redraw();
@@ -275,13 +328,20 @@ impl Overview {
         let Some(frame) = self.open.as_ref().and_then(|o| o.frames.get(monitor)) else {
             return Target::Nothing;
         };
-        if let Some(&(id, ws, rect)) = frame.windows.iter().rev().find(|(_, _, r)| r.contains(at)) {
-            return Target::Window(id, ws, rect);
+        if let Some(thumb) = frame.windows.iter().rev().find(|t| t.visible.contains(at)) {
+            return Target::Window(*thumb);
         }
-        match frame.rows.iter().find(|(_, r)| r.contains(at)) {
+        match frame.rows.iter().find(|(_, r)| r.clip.contains(at)) {
             Some(&(ws, _)) => Target::Workspace(ws),
             None => Target::Nothing,
         }
+    }
+
+    /// Ряд под точкой монитора и размер места для окон.
+    fn row_at(&self, monitor: &str, at: Point) -> Option<(WorkspaceId, Row, Size)> {
+        let frame = self.open.as_ref()?.frames.get(monitor)?;
+        let &(ws, row) = frame.rows.iter().find(|(_, r)| r.clip.contains(at))?;
+        Some((ws, row, frame.work))
     }
 
     fn release(&mut self, monitor: &str, at: Point, core: &mut dyn Core) {
@@ -289,18 +349,24 @@ impl Overview {
             return;
         };
         if press.moved {
-            // Перенос: окно — на стол под курсором.
-            if let Target::Window(id, from, _) = press.target
-                && let Target::Window(_, to, _) | Target::Workspace(to) = self.target(monitor, at)
-                && to != from
-            {
-                core.move_window(id, to);
+            if let Some((id, rect)) = press.dragged() {
+                match self.row_at(monitor, at) {
+                    // Бросили на стол: макет ставит окно по точке, плавающее
+                    // встаёт туда, где его отпустили.
+                    Some((ws, row, work)) => {
+                        let point = unmap(at, row.rect, work);
+                        let corner = unmap(rect.loc(), row.rect, work);
+                        core.drop_window(id, ws, point, corner);
+                    }
+                    None if press.lifted => core.unlift_window(id),
+                    None => {}
+                }
             }
             core.redraw();
             return;
         }
         match press.target {
-            Target::Window(id, ..) => self.close(Some(id), core),
+            Target::Window(thumb) => self.close(Some(thumb.id), core),
             Target::Workspace(ws) => {
                 if let Some(scroll) = self.open.as_mut().and_then(|o| o.monitors.get_mut(monitor)) {
                     scroll.selected = ws;
@@ -310,36 +376,112 @@ impl Overview {
             Target::Nothing => self.close(None, core),
         }
     }
+
+    fn motion(&mut self, monitor: &str, at: Point, core: &mut dyn Core) {
+        let hover = match self.target(monitor, at) {
+            Target::Window(thumb) => Some(thumb.id),
+            _ => None,
+        };
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        let mut lift = None;
+        if let Some(press) = &mut open.press {
+            press.at_monitor = monitor.to_owned();
+            press.at = at;
+            let far = press.at_monitor != press.monitor
+                || (at.x - press.from.x).abs() > DRAG_START
+                || (at.y - press.from.y).abs() > DRAG_START;
+            if far && !press.moved {
+                press.moved = true;
+                if let Target::Window(thumb) = press.target {
+                    lift = Some(thumb.id);
+                }
+            }
+        }
+        let dragging = open.press.as_ref().is_some_and(|p| p.moved);
+        if hover != open.hover || dragging {
+            open.hover = hover;
+            core.redraw();
+        }
+        // Окно макета вынимается, как у Mod+мышью: соседи сдвигаются.
+        if let Some(id) = lift {
+            let lifted = core.lift_window(id);
+            if let Some(press) = self.open.as_mut().and_then(|o| o.press.as_mut()) {
+                press.lifted = lifted;
+            }
+        }
+    }
 }
 
-/// Где стоят столы обзора на мониторе `size`. `work` — место для окон
-/// (в координатах монитора), `scroll` — какой ряд посередине (дробный),
-/// `t` — 0: стол как есть, 1: обзор. При `t = 0` ряд `scroll` — ровно
-/// `work`, поэтому обзор раскрывается из самого стола.
-fn row_rects(
+/// Где окна стола по горизонтали, вместе с самим местом для окон: от и до,
+/// в координатах места.
+fn extent(windows: &[(WindowId, Rect)], width: i32) -> (i32, i32) {
+    windows.iter().fold((0, width), |(lo, hi), (_, r)| {
+        (lo.min(r.x), hi.max(r.x + r.w))
+    })
+}
+
+/// Точку ряда — в координаты места для окон его стола.
+fn unmap(p: Point, rect: Rect, work: Size) -> Point {
+    let x = (p.x - rect.x) as f64 * work.w as f64 / rect.w.max(1) as f64;
+    let y = (p.y - rect.y) as f64 * work.h as f64 / rect.h.max(1) as f64;
+    Point::new(x.round() as i32, y.round() as i32)
+}
+
+/// Ряды обзора на мониторе `size`. `work` — место для окон (в координатах
+/// монитора), `extents` — где у каждого стола окна по горизонтали
+/// (`extent`), `scroll` — какой ряд посередине (дробный), `t` — 0: стол как
+/// есть, 1: обзор. При `t = 0` ряд `scroll` — ровно `work`, поэтому обзор
+/// раскрывается из самого стола. Стол, чьи окна не влезают в ширину
+/// экрана, уменьшен сильнее и сдвинут так, чтобы видно было все.
+fn layout_rows(
     size: Size,
     work: Rect,
-    rows: usize,
+    extents: &[(i32, i32)],
     scroll: f64,
     t: f64,
     zoom: f64,
     gap: i32,
-) -> Vec<Rect> {
-    let z = 1.0 - (1.0 - zoom) * t;
-    let (w, h) = (work.w as f64 * z, work.h as f64 * z);
+) -> Vec<Row> {
     let lerp = |a: f64, b: f64| a + (b - a) * t;
-    let cx = lerp(work.x as f64 + work.w as f64 / 2.0, size.w as f64 / 2.0);
-    let cy = lerp(work.y as f64 + work.h as f64 / 2.0, size.h as f64 / 2.0);
-    let step = h + gap as f64 * t;
-    (0..rows)
-        .map(|k| {
+    let (sw, sh) = (size.w as f64, size.h as f64);
+    let (ww, wh) = (work.w as f64, work.h as f64);
+    let step = wh * (1.0 - (1.0 - zoom) * t) + gap as f64 * t;
+    let cy = lerp(work.y as f64 + wh / 2.0, sh / 2.0);
+    let margin = gap as f64;
+    let room = (sw - 2.0 * margin).max(1.0);
+    // Видно: сначала только стол, в обзоре — во всю ширину экрана.
+    let clip_x = lerp(work.x as f64, 0.0);
+    let clip_w = lerp(ww, sw);
+    extents
+        .iter()
+        .enumerate()
+        .map(|(k, &(lo, hi))| {
+            let s = zoom.min(room / (hi - lo).max(1) as f64);
+            // Стол посередине, но окна за его краем не уходят с экрана.
+            let x0 = (sw - ww * s) / 2.0;
+            let left = x0 + lo as f64 * s;
+            let right = x0 + hi as f64 * s;
+            let shift = if left < margin {
+                margin - left
+            } else if right > sw - margin {
+                sw - margin - right
+            } else {
+                0.0
+            };
+            let cx = lerp(work.x as f64 + ww / 2.0, x0 + shift + ww * s / 2.0);
+            let z = 1.0 - (1.0 - s) * t;
+            let (w, h) = (ww * z, wh * z);
             let y = cy + (k as f64 - scroll) * step;
-            Rect::new(
+            let rect = Rect::new(
                 (cx - w / 2.0).round() as i32,
                 (y - h / 2.0).round() as i32,
                 w.round() as i32,
                 h.round() as i32,
-            )
+            );
+            let clip = Rect::new(clip_x.round() as i32, rect.y, clip_w.round() as i32, rect.h);
+            Row { rect, clip }
         })
         .collect()
 }
@@ -391,6 +533,11 @@ impl Extension for Overview {
         let size = core.monitor_size(monitor)?;
         let rows = self.rows(monitor, core);
         let work = core.workspace_area(*rows.first()?)?;
+        // Окна столов — в координатах места для окон, от его угла.
+        let local = Rect::new(0, 0, work.w, work.h);
+        let placed: Vec<Vec<(WindowId, Rect)>> =
+            rows.iter().map(|&ws| core.window_rects(ws)).collect();
+        let extents: Vec<(i32, i32)> = placed.iter().map(|p| extent(p, work.w)).collect();
         let config = self.config.clone();
         let open = self.open.as_mut()?;
         let scroll = open.monitors.entry(monitor.to_owned()).or_insert(Scroll {
@@ -412,15 +559,18 @@ impl Extension for Overview {
         let s = pos.value(now);
         let animating = !open.zoom.done(now) || !pos.done(now);
 
-        let rects = row_rects(size, work, rows.len(), s, t, config.zoom, config.gap);
+        let layout = layout_rows(size, work, &extents, s, t, config.zoom, config.gap);
         let mut elements = vec![Element::Solid {
             rect: Rect::new(0, 0, size.w, size.h),
             color: config.backdrop.faded(t as f32),
         }];
-        let mut frame = Frame::default();
+        let mut frame = Frame {
+            work: Size::new(work.w, work.h),
+            ..Frame::default()
+        };
         let screen = Rect::new(0, 0, size.w, size.h);
-        for (k, (&ws, &rect)) in rows.iter().zip(&rects).enumerate() {
-            if intersect(rect, screen).is_none() {
+        for (k, ((&ws, row), windows)) in rows.iter().zip(&layout).zip(&placed).enumerate() {
+            if intersect(row.clip, screen).is_none() {
                 continue;
             }
             // Соседи проявляются вместе с обзором; тот, что посередине, виден
@@ -428,47 +578,81 @@ impl Extension for Overview {
             let near = (1.0 - (k as f64 - s).abs()).clamp(0.0, 1.0);
             let alpha = t.max(near) as f32;
             elements.push(Element::Solid {
-                rect,
+                rect: row.rect,
                 color: config.card.faded(t as f32),
             });
             elements.push(Element::Workspace {
                 id: ws,
-                rect,
+                rect: row.rect,
+                clip: row.clip,
                 alpha,
             });
-            frame.rows.push((ws, rect));
-            for (id, placed) in core.window_rects(ws) {
-                if let Some(on_screen) = intersect(map_rect(placed, work, rect), rect) {
-                    frame.windows.push((id, ws, on_screen));
+            // Полоски вкладок, как на столе.
+            for bar in core.tab_bars(ws) {
+                for (id, segment) in bar.segments() {
+                    let color = if id == bar.window {
+                        bar.active_color
+                    } else {
+                        bar.color
+                    };
+                    if let Some(rect) = intersect(map_rect(segment, local, row.rect), row.clip) {
+                        elements.push(Element::Solid {
+                            rect,
+                            color: color.faded(alpha),
+                        });
+                    }
+                }
+            }
+            frame.rows.push((ws, *row));
+            for &(id, placed) in windows {
+                let full = map_rect(placed, local, row.rect);
+                if let Some(visible) = intersect(full, row.clip) {
+                    frame.windows.push(Thumb { id, visible, full });
                 }
             }
         }
         if !open.closing {
-            if let Some(&(_, _, rect)) = open
-                .hover
-                .and_then(|id| frame.windows.iter().rev().find(|(w, ..)| *w == id))
-            {
-                elements.extend(ring(rect, config.ring_width, config.ring.faded(t as f32)));
-            }
-            // Окно, которое переносят, — под курсором, поверх всего.
-            if let Some(Press {
-                from,
-                at,
-                target: Target::Window(id, _, rect),
-                moved: true,
-            }) = &open.press
-            {
-                let rect = Rect::new(
-                    rect.x + at.x - from.x,
-                    rect.y + at.y - from.y,
-                    rect.w,
-                    rect.h,
-                );
-                elements.push(Element::Window {
-                    id: *id,
-                    rect,
-                    alpha: 0.85,
-                });
+            match &open.press {
+                // Окно тащат: подсказка, куда встанет, и оно само под
+                // курсором — только на мониторе курсора.
+                Some(press) if press.moved => {
+                    if press.at_monitor == monitor
+                        && let Some((id, rect)) = press.dragged()
+                    {
+                        elements.push(Element::Window {
+                            id,
+                            rect,
+                            alpha: 0.85,
+                        });
+                        // Подсказка — поверх окна, которое тащат: оно её
+                        // закрыло бы.
+                        if press.lifted
+                            && let Some(&(ws, row)) =
+                                frame.rows.iter().find(|(_, r)| r.clip.contains(press.at))
+                            && let Some(hint) =
+                                core.drop_hint(ws, unmap(press.at, row.rect, frame.work))
+                            && let Some(rect) =
+                                intersect(map_rect(hint.rect, local, row.rect), row.clip)
+                        {
+                            elements.push(Element::Solid {
+                                rect,
+                                color: hint.color.faded(t as f32),
+                            });
+                        }
+                    }
+                }
+                _ => {
+                    if let Some(thumb) = open
+                        .hover
+                        .and_then(|id| frame.windows.iter().rev().find(|t| t.id == id))
+                    {
+                        elements.extend(ring(
+                            thumb.visible,
+                            config.ring_width,
+                            config.ring.faded(t as f32),
+                        ));
+                    }
+                }
             }
         }
         open.frames.insert(monitor.to_owned(), frame);
@@ -513,24 +697,7 @@ impl Extension for Overview {
                 }
             },
             Input::Key { .. } => {}
-            Input::Motion { monitor, at } => {
-                let hover = match self.target(monitor, at) {
-                    Target::Window(id, ..) => Some(id),
-                    _ => None,
-                };
-                let Some(open) = self.open.as_mut() else {
-                    return;
-                };
-                if let Some(press) = &mut open.press {
-                    press.at = at;
-                    press.moved |= (at.x - press.from.x).abs() > DRAG_START
-                        || (at.y - press.from.y).abs() > DRAG_START;
-                }
-                if hover != open.hover || open.press.as_ref().is_some_and(|p| p.moved) {
-                    open.hover = hover;
-                    core.redraw();
-                }
-            }
+            Input::Motion { monitor, at } => self.motion(monitor, at, core),
             Input::Button {
                 monitor,
                 at,
@@ -541,17 +708,20 @@ impl Extension for Overview {
                     let target = self.target(monitor, at);
                     if let Some(open) = self.open.as_mut() {
                         open.press = Some(Press {
+                            monitor: monitor.to_owned(),
                             from: at,
+                            at_monitor: monitor.to_owned(),
                             at,
                             target,
                             moved: false,
+                            lifted: false,
                         });
                     }
                 }
                 (Button::Left, false) => self.release(monitor, at, core),
                 (Button::Middle, true) => {
-                    if let Target::Window(id, ..) = self.target(monitor, at) {
-                        core.close_window(id);
+                    if let Target::Window(thumb) = self.target(monitor, at) {
+                        core.close_window(thumb.id);
                     }
                 }
                 (Button::Right, true) => self.close(None, core),
@@ -577,21 +747,54 @@ mod tests {
     const SIZE: Size = Size::new(1920, 1080);
     const WORK: Rect = Rect::new(0, 40, 1920, 1040);
 
+    const FITS: (i32, i32) = (0, 1920);
+
     #[test]
     fn opens_out_of_the_workspace_itself() {
-        let rows = row_rects(SIZE, WORK, 3, 1.0, 0.0, 0.5, 24);
-        assert_eq!(rows[1], WORK);
-        // Соседи — за краем экрана.
-        assert!(rows[0].y + rows[0].h <= WORK.y);
-        assert!(rows[2].y >= WORK.y + WORK.h);
+        let rows = layout_rows(SIZE, WORK, &[FITS; 3], 1.0, 0.0, 0.5, 24);
+        assert_eq!(rows[1].rect, WORK);
+        // Видно только сам стол; соседи — за краем экрана.
+        assert_eq!(rows[1].clip, WORK);
+        assert!(rows[0].rect.y + rows[0].rect.h <= WORK.y);
+        assert!(rows[2].rect.y >= WORK.y + WORK.h);
     }
 
     #[test]
     fn open_overview_centers_the_selected_workspace() {
-        let rows = row_rects(SIZE, WORK, 3, 1.0, 1.0, 0.5, 24);
-        assert_eq!(rows[1], Rect::new(480, 280, 960, 520));
-        assert_eq!(rows[0].y, 280 - 520 - 24);
-        assert_eq!(rows[2].y, 280 + 520 + 24);
+        let rows = layout_rows(SIZE, WORK, &[FITS; 3], 1.0, 1.0, 0.5, 24);
+        assert_eq!(rows[1].rect, Rect::new(480, 280, 960, 520));
+        assert_eq!(rows[1].clip, Rect::new(0, 280, 1920, 520));
+        assert_eq!(rows[0].rect.y, 280 - 520 - 24);
+        assert_eq!(rows[2].rect.y, 280 + 520 + 24);
+    }
+
+    #[test]
+    fn windows_past_the_edge_stay_on_screen() {
+        // Одна колонка за правым краем: стол чуть левее, масштаб тот же.
+        let one = layout_rows(SIZE, WORK, &[(0, 2880)], 0.0, 1.0, 0.5, 24)[0].rect;
+        assert_eq!(one.w, 960);
+        assert_eq!(one.x + 2880 / 2, 1920 - 24);
+        // Три экрана колонок: уменьшен так, чтобы влезли все.
+        let three = layout_rows(SIZE, WORK, &[(0, 5760)], 0.0, 1.0, 0.5, 24)[0];
+        let s = three.rect.w as f64 / 1920.0;
+        assert!(s < 0.5);
+        assert!(three.rect.x >= 24);
+        assert!(three.rect.x as f64 + 5760.0 * s <= 1920.0 - 23.0);
+        // Ряд по-прежнему по вертикали посередине своего места.
+        assert_eq!(three.rect.y + three.rect.h / 2, 540);
+    }
+
+    #[test]
+    fn points_map_back_into_the_workspace() {
+        let row = Rect::new(480, 280, 960, 520);
+        let work = Size::new(1920, 1040);
+        assert_eq!(unmap(Point::new(480, 280), row, work), Point::new(0, 0));
+        assert_eq!(unmap(Point::new(960, 540), row, work), Point::new(960, 520));
+        let windows = [
+            (WindowId(1), Rect::new(-100, 0, 50, 50)),
+            (WindowId(2), Rect::new(1900, 0, 300, 50)),
+        ];
+        assert_eq!(extent(&windows, 1920), (-100, 2200));
     }
 
     #[test]

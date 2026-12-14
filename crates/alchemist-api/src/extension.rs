@@ -11,7 +11,9 @@
 
 use std::time::Duration;
 
-use crate::{Input, Modifiers, Place, Point, Rect, Settings, Size, View, WindowId, WindowInfo};
+use crate::{
+    Hint, Input, Modifiers, Place, Point, Rect, Settings, Size, TabBar, View, WindowId, WindowInfo,
+};
 
 /// Стол ядра: обычный (у монитора их 1–9) или заведённый дополнением.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -131,6 +133,10 @@ pub trait Core {
     fn recent_windows(&self) -> Vec<WindowId> {
         Vec::new()
     }
+    /// Полоски вкладок стола, в координатах `workspace_area`.
+    fn tab_bars(&mut self, _ws: WorkspaceId) -> Vec<TabBar> {
+        Vec::new()
+    }
 
     // ── Что сделать для вида ──
     /// Показать окно и дать ему фокус: его монитор, его стол.
@@ -139,6 +145,25 @@ pub trait Core {
     fn show_workspace(&mut self, _ws: WorkspaceId) {}
     /// Попросить окно закрыться.
     fn close_window(&mut self, _id: WindowId) {}
+
+    // ── Перенос мышью в виде, как Mod+мышью ──
+    /// Вынуть окно из макета, чтобы тащить его: соседи сдвигаются, в
+    /// `window_rects` его больше нет. Плавающее и закрывшее стол не
+    /// вынимаются — `false`.
+    fn lift_window(&mut self, _id: WindowId) -> bool {
+        false
+    }
+    /// Вынутое окно — обратно на его стол (перенос отменили).
+    fn unlift_window(&mut self, _id: WindowId) {}
+    /// Куда макет стола `ws` поставит вынутое окно, если бросить его в `at`
+    /// (координаты `workspace_area`).
+    fn drop_hint(&mut self, _ws: WorkspaceId, _at: Point) -> Option<Hint> {
+        None
+    }
+    /// Бросить окно на стол `ws` в точку `at` (координаты `workspace_area`):
+    /// макет ставит его туда — в колонку, вкладкой, между окнами, как
+    /// Mod+мышью. Плавающее встаёт левым верхним углом в `corner`.
+    fn drop_window(&mut self, _id: WindowId, _ws: WorkspaceId, _at: Point, _corner: Point) {}
     /// Вид поменялся: нарисовать кадр.
     fn redraw(&mut self) {}
 

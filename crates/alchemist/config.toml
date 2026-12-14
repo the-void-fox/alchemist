@@ -210,9 +210,9 @@ height = 270
 # запустить КОМАНДУ, её окно откроется на нём; без имени — scratch),
 # move-to-special [ИМЯ] (окно на спецстол; со спецстола — обратно),
 # move-from-special (окно со спецстола — на открытый стол), overview (обзор
-# столов: щелчок по окну — фокус ему, по столу — открыть его; окно можно
-# перетащить на другой стол; колесо, Up и Down — соседний стол, цифра — стол
-# с номером, Esc — закрыть), switcher [next|prev] [all|monitor|workspace|app]
+# столов: щелчок по окну — фокус ему, по столу — открыть его; окно тащат,
+# как Mod+мышью: в колонку, вкладкой, на другой стол; колесо, Up и Down —
+# соседний стол, цифра — стол с номером, Esc — закрыть), switcher [next|prev] [all|monitor|workspace|app]
 # (переключатель окон, как Alt+Tab: по недавности фокуса; держишь
 # модификатор — листает, отпустил — фокус выбранному). Плагин не собран —
 # его сочетания пропускаются. Сочетание с Mod, которое во вложенном режиме
@@ -235,7 +235,7 @@ height = 270
 "Mod+V" = "float"           # одно окно — плавать или обратно в макет
 "Mod+P" = "pin"             # окно на всех столах; ещё раз — только на этом
 "Mod+Shift+P" = "focus-panel"
-"Mod+O" = "overview"        # обзор столов; ещё раз или Esc — закрыть
+"Mod+Tab" = "overview"      # обзор столов; ещё раз или Esc — закрыть
 "Alt+Tab" = "switcher next" # окна по недавности фокуса; Shift — назад
 "Alt+Shift+Tab" = "switcher prev"
 "Alt+grave" = "switcher next app"   # окна той же программы
@@ -309,7 +309,7 @@ height = 270
 "Mod+Ctrl+Up" = "workspace prev"
 "Mod+Ctrl+Right" = "workspace next"
 "Mod+Ctrl+Left" = "workspace prev"
-"Mod+Tab" = "workspace back"
+"Mod+grave" = "workspace back"   # Mod+` — прошлый стол
 "Mod+Shift+Page_Down" = "move-to-workspace next"
 "Mod+Shift+Page_Up" = "move-to-workspace prev"
 "Mod+WheelScrollDown" = "workspace next"

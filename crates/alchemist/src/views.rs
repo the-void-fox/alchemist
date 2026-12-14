@@ -91,6 +91,17 @@ impl Alchemist {
             })
             .filter(|ws| *ws < self.workspaces.len())
             .collect();
+        // Стол в виде, но не открыт (обзор) — его окнам всё равно нужны
+        // размеры из макета: перенесли окно туда — оно сразу станет таким,
+        // каким будет на столе.
+        let open: HashSet<usize> = self
+            .monitors
+            .iter()
+            .flat_map(|m| std::iter::once(m.workspace()).chain(m.over()))
+            .collect();
+        for &ws in workspaces.iter().filter(|ws| !open.contains(ws)) {
+            self.configure_unshown(ws);
+        }
         self.views.placements = workspaces
             .into_iter()
             .map(|ws| (ws, self.window_rects_of(ws)))
@@ -114,10 +125,12 @@ impl Alchemist {
 
     /// Где макет ставит окна стола `ws`, в координатах места для окон, снизу
     /// вверх. Размер окна, которое выбирает его само, — его нынешний.
+    /// Окно, которое тащат (вынутое), — не здесь: его рисует вид.
     pub fn window_rects_of(&mut self, ws: usize) -> Vec<(WindowId, Rect)> {
         let placements = self.with_workspace(ws, |w, env| w.arrange(env));
         placements
             .into_iter()
+            .filter(|p| !self.workspaces[ws].is_lifted(p.id))
             .filter_map(|p| {
                 let size = p.size.or_else(|| {
                     let g = self.windows.get(&p.id)?.geometry();
@@ -126,6 +139,20 @@ impl Alchemist {
                 Some((p.id, Rect::from_parts(p.loc, size)))
             })
             .collect()
+    }
+
+    /// Отправить окнам неоткрытого стола размеры из его макета, не ставя их
+    /// на экран.
+    fn configure_unshown(&mut self, ws: usize) {
+        let placements = self.with_workspace(ws, |w, env| w.arrange(env));
+        for p in &placements {
+            let Some(window) = self.windows.get(&p.id) else {
+                continue;
+            };
+            let workspace = &self.workspaces[ws];
+            let (cover, request) = (workspace.kind(p.id).cover, workspace.request(p.id));
+            crate::state::configure(window, p, request, false, cover);
+        }
     }
 
     /// Окна, которые видны в виде монитора: им тоже нужны кадры.
@@ -190,9 +217,24 @@ impl Alchemist {
                         rect.h as f64 / g.size.h as f64,
                     );
                     let at = Point::new(rect.x - g.loc.x, rect.y - g.loc.y);
-                    push_scaled(&mut out, renderer, window, at, *rect, zoom, *alpha, scale);
+                    push_scaled(
+                        &mut out,
+                        renderer,
+                        window,
+                        at,
+                        rect.loc(),
+                        *rect,
+                        zoom,
+                        *alpha,
+                        scale,
+                    );
                 }
-                Element::Workspace { id, rect, alpha } => {
+                Element::Workspace {
+                    id,
+                    rect,
+                    clip,
+                    alpha,
+                } => {
                     let (Some(area), Some(origin), Some(placed)) = (
                         self.workspace_area(id.0),
                         origin,
@@ -216,7 +258,17 @@ impl Alchemist {
                         // если бы стол начинался в углу `rect`.
                         let at =
                             Point::new(rect.x + placed.x - g.loc.x, rect.y + placed.y - g.loc.y);
-                        push_scaled(&mut out, renderer, window, at, *rect, zoom, *alpha, scale);
+                        push_scaled(
+                            &mut out,
+                            renderer,
+                            window,
+                            at,
+                            rect.loc(),
+                            *clip,
+                            zoom,
+                            *alpha,
+                            scale,
+                        );
                     }
                 }
             }
@@ -328,22 +380,23 @@ fn logical(p: Point) -> LogicalPoint<f64, Logical> {
 }
 
 /// Окно в `out`: его поверхность — в точке `at` монитора, потом всё
-/// уменьшено в `zoom` раз от угла `clip` и обрезано по `clip`.
+/// уменьшено в `zoom` раз к точке `anchor` и обрезано по `clip`.
 #[allow(clippy::too_many_arguments)]
 fn push_scaled(
     out: &mut Vec<WindowElement>,
     renderer: &mut GlesRenderer,
     window: &Window,
     at: Point,
+    anchor: Point,
     clip: Rect,
     zoom: (f64, f64),
     alpha: f32,
     scale: f64,
 ) {
     let loc = logical(at).to_physical(scale).to_i32_round();
-    let anchor: LogicalPoint<i32, Physical> = logical(clip.loc()).to_physical(scale).to_i32_round();
+    let anchor: LogicalPoint<i32, Physical> = logical(anchor).to_physical(scale).to_i32_round();
     let crop: Rectangle<i32, Physical> = Rectangle::new(
-        anchor,
+        logical(clip.loc()).to_physical(scale).to_i32_round(),
         (
             (clip.w as f64 * scale).round() as i32,
             (clip.h as f64 * scale).round() as i32,

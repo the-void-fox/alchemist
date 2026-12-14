@@ -770,9 +770,9 @@ mod tests {
             binds.len(),
             config.binds.len() + config.modes.values().map(|m| m.len()).sum::<usize>()
         );
-        // Во вложенном режиме Mod — Alt: Mod+Tab совпало с Alt+Tab и
-        // пропущено, остальное работает.
+        // Во вложенном режиме Mod — Alt: Mod+Tab и Mod+` совпали с Alt+Tab
+        // и Alt+` переключателя и пропущены, остальное работает.
         let nested = parse(&config.binds, &config.modes, ALT, &registry()).unwrap();
-        assert_eq!(nested.len(), binds.len() - 1);
+        assert_eq!(nested.len(), binds.len() - 2);
     }
 }

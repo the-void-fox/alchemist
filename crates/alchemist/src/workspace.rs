@@ -76,6 +76,8 @@ struct Lifted {
     rect: Rect,
     /// Сосед в макете до подъёма: бросили мимо окон — встанет рядом с ним.
     before: Option<WindowId>,
+    /// Стояло первым: соседа перед ним не было.
+    first: bool,
 }
 
 /// Шаг, на который команда move двигает плавающее окно: доля монитора.
@@ -494,6 +496,7 @@ impl Workspace {
             return false;
         }
         let order = self.current().windows();
+        let first = order.first() == Some(&id);
         let before = order
             .iter()
             .position(|&w| w == id)
@@ -505,7 +508,12 @@ impl Workspace {
         if self.tiled_focus == Some(id) {
             self.tiled_focus = next.filter(|n| *n != id);
         }
-        self.lifted = Some(Lifted { id, rect, before });
+        self.lifted = Some(Lifted {
+            id,
+            rect,
+            before,
+            first,
+        });
         true
     }
 
@@ -550,6 +558,24 @@ impl Workspace {
             layout.add(info, &ctx);
         }
         self.focus(id);
+    }
+
+    /// Вынутое окно — обратно, рядом с соседом, у которого стояло.
+    pub fn put_back(&mut self, info: &WindowInfo, env: &Env) {
+        let Some(lifted) = self.lifted.take_if(|l| l.id == info.id) else {
+            return;
+        };
+        let ctx = env.ctx(lifted.before.or(self.tiled_focus));
+        let layout = self.current();
+        // Стояло первым — туда же: бросить далеко левее всех окон. Макет, который
+        // по точке не ставит, добавит его рядом с соседом.
+        let far_left = Point::new(lifted.rect.x - 100_000, lifted.rect.y + lifted.rect.h / 2);
+        if !(lifted.first && layout.insert_at(info, far_left, &ctx)) {
+            layout.add(info, &ctx);
+        }
+        if self.focused == Some(info.id) {
+            self.focus(info.id);
+        }
     }
 
     pub fn drag(&mut self, id: WindowId, to: Point, env: &Env) -> bool {

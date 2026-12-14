@@ -34,10 +34,13 @@ pub enum Element {
         alpha: f32,
     },
     /// Стол, как его раскладывает макет: место для окон
-    /// (`Core::workspace_area`) — в `rect`. Что за краем стола, не видно.
+    /// (`Core::workspace_area`) — в `rect`, тем же масштабом и окна за его
+    /// краем. Видно только то, что внутри `clip` (обычно — сам `rect`;
+    /// шире — видны и окна за краем стола, как колонки scrolling).
     Workspace {
         id: WorkspaceId,
         rect: Rect,
+        clip: Rect,
         alpha: f32,
     },
 }

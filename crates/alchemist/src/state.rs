@@ -1456,8 +1456,19 @@ impl Alchemist {
     }
 
     /// Вынуть окно из макета, чтобы тащить мышью (макет сам так не умеет).
+    /// Окно спрятанного стола (его тащат в обзоре) — с того места, где его
+    /// ставит макет.
     pub fn lift_window(&mut self, id: WindowId) -> bool {
-        let (Some(ws), Some(rect)) = (self.workspace_of(id), self.window_rect(id)) else {
+        let Some(ws) = self.workspace_of(id) else {
+            return false;
+        };
+        let rect = self.window_rect(id).or_else(|| {
+            self.window_rects_of(ws)
+                .into_iter()
+                .find(|(w, _)| *w == id)
+                .map(|(_, r)| r)
+        });
+        let Some(rect) = rect else {
             return false;
         };
         let lifted = self.with_workspace(ws, |w, env| w.lift(id, rect, env));
@@ -1587,6 +1598,53 @@ impl Alchemist {
             ws.drag(id, Point::new(at.x - area.x, at.y - area.y), env);
         });
         self.focus_monitor(target, false);
+    }
+
+    /// Окно бросили на стол `to` в точку `at` (координаты места стола) из
+    /// вида дополнения, как Mod+мышью: окно макета макет ставит по точке,
+    /// плавающее встаёт углом в `corner`. Закрывшее стол — просто переезжает.
+    pub fn drop_window_at(&mut self, id: WindowId, to: usize, at: Point, corner: Point) {
+        let Some(from) = self.workspace_of(id) else {
+            return;
+        };
+        if to >= self.workspaces.len() {
+            return;
+        }
+        let info = self.info(id);
+        if self.workspaces[from].is_floating(id) {
+            if to != from {
+                let kind = self.with_workspace(from, |ws, env| ws.remove(id, env));
+                self.with_workspace(to, |ws, env| ws.add(&info, env, kind));
+            }
+            self.with_workspace(to, |ws, env| ws.drag(id, corner, env));
+        } else if self.workspaces[from].is_lifted(id) || self.lift_window(id) {
+            if to != from {
+                self.with_workspace(from, |ws, env| ws.remove(id, env));
+            }
+            self.with_workspace(to, |ws, env| ws.land(&info, at, env));
+        } else if to != from {
+            let kind = self.with_workspace(from, |ws, env| ws.remove(id, env));
+            self.with_workspace(to, |ws, env| ws.adopt(&info, env, kind));
+        }
+        if self.monitors.of_workspace(to).is_none()
+            && let Some(window) = self.windows.get(&id)
+        {
+            self.space.unmap_elem(window);
+        }
+        self.animator.stop_move(id);
+        self.focus_window(self.workspaces[self.active].focused);
+    }
+
+    /// Вынутое окно — обратно на его стол.
+    pub fn unlift_window(&mut self, id: WindowId) {
+        let Some(ws) = self.workspace_of(id) else {
+            return;
+        };
+        if self.workspaces[ws].is_lifted(id) {
+            let info = self.info(id);
+            self.with_workspace(ws, |w, env| w.put_back(&info, env));
+            self.relayout();
+        }
     }
 
     /// Окно под точкой — только на столе монитора, где точка, и если его не
@@ -2028,7 +2086,7 @@ fn inset(r: Rect, margin: i32) -> Rect {
 /// первый configure, всё копится и уйдёт с ним.
 /// Сказать окну, каким быть. `request` — у плавающего окна: какой размер
 /// просить и тянут ли его за край.
-fn configure(
+pub fn configure(
     window: &Window,
     placement: &Placement,
     request: Option<(Option<Size>, bool)>,
