@@ -5,11 +5,11 @@ use std::path::PathBuf;
 
 use anyhow::{Result, bail};
 use mercurius::{
-    dnd::{Chip, DropZone},
-    field::TextInput,
     shell::{PanelSpec, run_panel},
     theme::Theme,
-    widget::{Button, Label, Response, Slider, Ui},
+    ui::Ui,
+    widget::Response,
+    widgets::{Button, Chip, DropZone, Label, Slider, TextInput},
 };
 
 const HELP: &str = "\

@@ -52,7 +52,8 @@ use vello_cpu::kurbo::Point;
 
 use crate::{
     paint::Painter,
-    widget::{Input, Response, Ui},
+    ui::Ui,
+    widget::{Input, Response},
 };
 
 const BTN_LEFT: u32 = 0x110;

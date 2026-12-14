@@ -1,0 +1,721 @@
+//! `Ui` держит виджеты вместе: раскладка (Taffy), мышь, клавиатура и фокус,
+//! анимации, дерево доступности, перетаскивание.
+//!
+//! Модель простая: программа держит `Ui`, виджеты сообщают о нажатиях и
+//! изменениях по своему имени (`id`), программа меняет их через
+//! `Ui::get_mut`.
+//!
+//! Клавиатура: Tab и Shift+Tab ведут фокус по виджетам, которые его берут
+//! (`Widget::focusable`); рамка фокуса видна, пока работают с клавиатуры, и
+//! появляется анимацией `вид.focus`.
+
+use std::time::Duration;
+
+use accesskit::{Action, ActionRequest, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
+use taffy::{
+    AlignItems, AvailableSpace, Dimension, FlexDirection, LengthPercentage, Size, Style, TaffyTree,
+};
+use transmutatio::Tween;
+use vello_cpu::kurbo::{Point, Rect};
+
+use crate::{
+    dnd::Drag,
+    paint::Painter,
+    text::Fonts,
+    theme::Theme,
+    widget::{Clipboard, Cx, DropTarget, Input, Key, KeyName, PasteTarget, Response, Widget},
+};
+
+pub struct Ui {
+    pub theme: Theme,
+    fonts: Fonts,
+    widgets: Vec<Box<dyn Widget>>,
+    rects: Vec<Rect>,
+    size: (f64, f64),
+    hover: Option<usize>,
+    pressed: Option<usize>,
+    /// Раскладка устарела: виджет поменяли или размер другой.
+    stale: bool,
+    pub title: String,
+    /// Виджет попросил начать перетаскивание.
+    drag: Option<Drag>,
+    /// Над каким виджетом держат перетаскиваемое.
+    drop_over: Option<usize>,
+    /// Чей фокус клавиатуры — когда окно его получит.
+    focus: Option<usize>,
+    /// Фокус есть у окна (композитор отдал клавиатуру).
+    has_keyboard: bool,
+    /// Кому сказали, что фокус у него.
+    focused: Option<usize>,
+    /// Рамку фокуса видно: с окном работают с клавиатуры.
+    focus_visible: bool,
+    /// Рамки фокуса: видна (1) или нет (0), у каждого виджета.
+    rings: Vec<Tween>,
+    clipboard: Clipboard,
+    paste_target: Option<usize>,
+}
+
+impl Ui {
+    pub fn new(theme: Theme, title: &str) -> Self {
+        Self {
+            theme,
+            fonts: Fonts::new(),
+            widgets: Vec::new(),
+            rects: Vec::new(),
+            size: (0.0, 0.0),
+            hover: None,
+            pressed: None,
+            stale: true,
+            title: title.into(),
+            drag: None,
+            drop_over: None,
+            focus: None,
+            has_keyboard: false,
+            focused: None,
+            focus_visible: false,
+            rings: Vec::new(),
+            clipboard: Clipboard::default(),
+            paste_target: None,
+        }
+    }
+
+    pub fn push(&mut self, widget: impl Widget) -> &mut Self {
+        self.widgets.push(Box::new(widget));
+        self.rings.push(Tween::new(0.0));
+        self.stale = true;
+        self
+    }
+
+    /// Виджет по имени, чтобы поменять: текст, значение.
+    pub fn get_mut<W: Widget>(&mut self, id: &str) -> Option<&mut W> {
+        self.stale = true;
+        self.widgets
+            .iter_mut()
+            .find(|w| w.id() == id)
+            .and_then(|w| w.as_any_mut().downcast_mut())
+    }
+
+    fn cx(&mut self, now: Duration) -> (Cx<'_>, &mut Vec<Box<dyn Widget>>) {
+        (
+            Cx {
+                theme: &self.theme,
+                fonts: &mut self.fonts,
+                now,
+                drag: &mut self.drag,
+                clipboard: &mut self.clipboard,
+            },
+            &mut self.widgets,
+        )
+    }
+
+    pub fn resize(&mut self, width: f64, height: f64) {
+        if self.size != (width, height) {
+            self.size = (width, height);
+            self.stale = true;
+        }
+    }
+
+    /// Ряд слева направо: отступы и промежутки из темы, по высоте —
+    /// посередине.
+    fn layout(&mut self, now: Duration) {
+        if !self.stale {
+            return;
+        }
+        self.stale = false;
+        let (width, height) = self.size;
+        let shape = self.theme.shape.clone();
+        let (mut cx, widgets) = self.cx(now);
+        let mut tree: TaffyTree<()> = TaffyTree::new();
+        let mut children = Vec::with_capacity(widgets.len());
+        // Выше ряда виджет не бывает: панель задаёт высоту, не он.
+        let inner = (height - 2.0 * shape.padding).max(0.0);
+        for widget in widgets.iter_mut() {
+            let (w, h) = widget.measure(&mut cx);
+            let h = h.min(inner);
+            let style = Style {
+                size: Size {
+                    width: Dimension::length(w as f32),
+                    height: Dimension::length(h as f32),
+                },
+                flex_grow: if widget.grows() { 1.0 } else { 0.0 },
+                flex_shrink: if widget.grows() { 1.0 } else { 0.0 },
+                ..Style::default()
+            };
+            children.push(tree.new_leaf(style).expect("лист раскладки"));
+        }
+        let pad = LengthPercentage::length(shape.padding as f32);
+        let root = tree
+            .new_with_children(
+                Style {
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::CENTER,
+                    gap: Size {
+                        width: LengthPercentage::length(shape.spacing as f32),
+                        height: LengthPercentage::length(0.0),
+                    },
+                    padding: taffy::Rect {
+                        left: pad,
+                        right: pad,
+                        top: pad,
+                        bottom: pad,
+                    },
+                    size: Size {
+                        width: Dimension::length(width as f32),
+                        height: Dimension::length(height as f32),
+                    },
+                    ..Style::default()
+                },
+                &children,
+            )
+            .expect("корень раскладки");
+        let space = Size {
+            width: AvailableSpace::Definite(width as f32),
+            height: AvailableSpace::Definite(height as f32),
+        };
+        if tree.compute_layout(root, space).is_err() {
+            return;
+        }
+        self.rects = children
+            .iter()
+            .map(|&node| {
+                let l = tree.layout(node).expect("посчитано выше");
+                Rect::new(
+                    f64::from(l.location.x),
+                    f64::from(l.location.y),
+                    f64::from(l.location.x + l.size.width),
+                    f64::from(l.location.y + l.size.height),
+                )
+            })
+            .collect();
+    }
+
+    pub fn paint(&mut self, painter: &mut Painter, now: Duration) {
+        self.layout(now);
+        let (w, h) = self.size;
+        let background = self.theme.colors.background;
+        painter.fill(Rect::new(0.0, 0.0, w, h), 0.0, background);
+        let rects = self.rects.clone();
+        let (mut cx, widgets) = self.cx(now);
+        for (widget, rect) in widgets.iter_mut().zip(&rects) {
+            widget.paint(&mut cx, painter, *rect);
+        }
+        let focus = self.theme.colors.focus;
+        let radius = self.theme.shape.radius;
+        for (ring, rect) in self.rings.iter().zip(&rects) {
+            let shown = ring.value(now);
+            if shown > 0.0 {
+                let mut color = focus;
+                color.0[3] = (f64::from(color.0[3]) * shown).round() as u8;
+                painter.stroke(rect.inflate(2.5, 2.5), radius + 2.5, 2.0, color);
+            }
+        }
+    }
+
+    pub fn animating(&mut self, now: Duration) -> bool {
+        let mut any = false;
+        for widget in &mut self.widgets {
+            any |= widget.animating(now);
+        }
+        for ring in &mut self.rings {
+            any |= ring.moving(now);
+        }
+        any
+    }
+
+    fn at(&self, pos: Point) -> Option<usize> {
+        self.rects.iter().position(|r| r.contains(pos))
+    }
+
+    /// Мышь: кому что досталось. Нажатый виджет получает движение и отпускание,
+    /// даже когда курсор ушёл с него (тянуть ползунок).
+    pub fn pointer(&mut self, input: Input, now: Duration) -> Vec<(String, Response)> {
+        self.layout(now);
+        let mut out = Vec::new();
+        // Курсор ушёл с окна. Пока кнопка нажата, так бывает, только если
+        // мышь забрал композитор (началось перетаскивание): нажатие кончилось.
+        if input == Input::Leave {
+            let hover = self.hover.take();
+            let pressed = self.pressed.take();
+            if let Some(i) = hover {
+                self.send(i, Input::Leave, now, &mut out);
+            }
+            if let Some(i) = pressed.filter(|&i| Some(i) != hover) {
+                self.send(i, Input::Leave, now, &mut out);
+            }
+            return out;
+        }
+        let target = match input {
+            Input::Enter(p) | Input::Move(p) | Input::Press(p) | Input::Release(p) => {
+                self.pressed.or_else(|| self.at(p))
+            }
+            Input::Leave => None,
+            Input::Scroll(_) => self.hover,
+        };
+        // Сменился виджет под курсором: старому — Leave, новому — Enter.
+        if !matches!(input, Input::Scroll(_)) && self.pressed.is_none() && target != self.hover {
+            if let Some(old) = self.hover.take() {
+                self.send(old, Input::Leave, now, &mut out);
+            }
+            if let (Some(new), Input::Enter(p) | Input::Move(p) | Input::Press(p)) = (target, input)
+            {
+                self.hover = Some(new);
+                self.send(new, Input::Enter(p), now, &mut out);
+            }
+        }
+        // Нажатие мышью переводит фокус: на виджет, если он его берёт, иначе
+        // фокус ни у кого. Рамку при этом не видно — работают мышью.
+        if let Input::Press(p) = input {
+            let focus = self.at(p).filter(|&i| self.widgets[i].focusable());
+            self.focus_visible = false;
+            self.set_focus(focus, now);
+        }
+        if let Some(i) = target {
+            if !matches!(input, Input::Enter(_) | Input::Leave) {
+                self.send(i, input, now, &mut out);
+            }
+            match input {
+                Input::Press(_) => self.pressed = Some(i),
+                Input::Release(p) => {
+                    self.pressed = None;
+                    if self.at(p) != Some(i) {
+                        self.hover = None;
+                        self.send(i, Input::Leave, now, &mut out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn send(&mut self, i: usize, input: Input, now: Duration, out: &mut Vec<(String, Response)>) {
+        let rect = self.rects.get(i).copied().unwrap_or_default();
+        let (mut cx, widgets) = self.cx(now);
+        let widget = &mut widgets[i];
+        if let Some(response) = widget.input(&mut cx, rect, input) {
+            out.push((widget.id().to_owned(), response));
+        }
+    }
+
+    /// Дерево для экранного диктора и управления без мыши.
+    pub fn access_tree(&mut self, now: Duration) -> TreeUpdate {
+        self.layout(now);
+        let mut root = Node::new(Role::Window);
+        root.set_label(self.title.clone());
+        let mut nodes = Vec::with_capacity(self.widgets.len() + 1);
+        let mut children = Vec::with_capacity(self.widgets.len());
+        for (i, (widget, rect)) in self.widgets.iter().zip(&self.rects).enumerate() {
+            let id = NodeId(i as u64 + 1);
+            children.push(id);
+            let mut node = widget.access(*rect);
+            if widget.focusable() {
+                node.add_action(Action::Focus);
+            }
+            nodes.push((id, node));
+        }
+        root.set_children(children);
+        nodes.push((NodeId(0), root));
+        let mut tree = TreeInfo::new(NodeId(0));
+        tree.toolkit_name = Some("Mercurius".into());
+        tree.toolkit_version = Some(env!("CARGO_PKG_VERSION").into());
+        TreeUpdate {
+            nodes,
+            tree: Some(tree),
+            tree_id: TreeId::ROOT,
+            focus: self.focused.map_or(NodeId(0), |i| NodeId(i as u64 + 1)),
+        }
+    }
+
+    /// Просьба от диктора или клавиатурной навигации: нажать, сдвинуть.
+    pub fn access_action(
+        &mut self,
+        request: &ActionRequest,
+        now: Duration,
+    ) -> Option<(String, Response)> {
+        let i = usize::try_from(request.target_node.0)
+            .ok()?
+            .checked_sub(1)?;
+        if request.action == Action::Focus {
+            if self.widgets.get(i)?.focusable() {
+                self.focus_visible = true;
+                self.set_focus(Some(i), now);
+            }
+            return None;
+        }
+        let (mut cx, widgets) = self.cx(now);
+        let widget = widgets.get_mut(i)?;
+        let response = widget.action(&mut cx, request)?;
+        Some((widget.id().to_owned(), response))
+    }
+
+    /// Фокус клавиатуры — виджету `focus` (или никому).
+    fn set_focus(&mut self, focus: Option<usize>, now: Duration) {
+        self.focus = focus;
+        self.refocus(now);
+    }
+
+    /// Сказать виджетам, у кого теперь фокус, и показать или спрятать рамки.
+    fn refocus(&mut self, now: Duration) {
+        let focused = self.focus.filter(|_| self.has_keyboard);
+        if focused != self.focused {
+            let old = std::mem::replace(&mut self.focused, focused);
+            let (mut cx, widgets) = self.cx(now);
+            if let Some(i) = old {
+                widgets[i].focus(&mut cx, false);
+            }
+            if let Some(i) = focused {
+                widgets[i].focus(&mut cx, true);
+            }
+        }
+        for (i, widget) in self.widgets.iter().enumerate() {
+            let shown = if Some(i) == focused && self.focus_visible {
+                1.0
+            } else {
+                0.0
+            };
+            if self.rings[i].target() != shown {
+                let motion = self.theme.motion(widget.kind(), "focus", widget.id());
+                self.rings[i].go(shown, &motion, now);
+            }
+        }
+    }
+
+    /// Композитор отдал окну клавиатуру или забрал её.
+    pub fn keyboard_focus(&mut self, has: bool, now: Duration) {
+        self.has_keyboard = has;
+        self.refocus(now);
+    }
+
+    /// Следующий (или предыдущий) виджет, который берёт фокус; по кругу.
+    fn move_focus(&mut self, back: bool, now: Duration) {
+        let order: Vec<usize> = (0..self.widgets.len())
+            .filter(|&i| self.widgets[i].focusable())
+            .collect();
+        if order.is_empty() {
+            return;
+        }
+        let at = self.focus.and_then(|f| order.iter().position(|&i| i == f));
+        let next = match (at, back) {
+            (None, false) => 0,
+            (None, true) => order.len() - 1,
+            (Some(at), false) => (at + 1) % order.len(),
+            (Some(at), true) => (at + order.len() - 1) % order.len(),
+        };
+        self.set_focus(Some(order[next]), now);
+    }
+
+    /// Клавиша: Tab и Shift+Tab ведут фокус, остальное — виджету в фокусе.
+    pub fn key(&mut self, key: &Key, now: Duration) -> Vec<(String, Response)> {
+        self.layout(now);
+        self.focus_visible = true;
+        if key.name == KeyName::Tab && !key.mods.ctrl && !key.mods.alt && !key.mods.logo {
+            self.move_focus(key.mods.shift, now);
+            return Vec::new();
+        }
+        self.refocus(now);
+        let Some(i) = self.focused else {
+            return Vec::new();
+        };
+        let rect = self.rects.get(i).copied().unwrap_or_default();
+        let (mut cx, widgets) = self.cx(now);
+        let widget = &mut widgets[i];
+        let response = widget.key(&mut cx, rect, key);
+        let id = widget.id().to_owned();
+        if std::mem::take(&mut self.clipboard.paste) {
+            self.paste_target = Some(i);
+        }
+        self.stale = true;
+        response.map(|r| (id, r)).into_iter().collect()
+    }
+
+    /// Виджет попросил положить текст в буфер обмена.
+    pub fn take_copy(&mut self) -> Option<String> {
+        self.clipboard.copy.take()
+    }
+
+    /// Виджет попросил текст из буфера обмена.
+    pub fn take_paste(&mut self) -> Option<PasteTarget> {
+        self.paste_target.take().map(PasteTarget)
+    }
+
+    /// Текст из буфера обмена дошёл — тому, кто просил.
+    pub fn paste(
+        &mut self,
+        target: PasteTarget,
+        text: &str,
+        now: Duration,
+    ) -> Option<(String, Response)> {
+        let (mut cx, widgets) = self.cx(now);
+        let widget = widgets.get_mut(target.0)?;
+        let response = widget.paste(&mut cx, text)?;
+        let id = widget.id().to_owned();
+        self.stale = true;
+        Some((id, response))
+    }
+
+    /// Виджет попросил начать перетаскивание — забрать просьбу.
+    pub fn take_drag(&mut self) -> Option<Drag> {
+        self.drag.take()
+    }
+
+    /// Над окном держат что-то с типами `mimes`: какой тип возьмёт виджет
+    /// под точкой. `None` — здесь не примут.
+    pub fn drag_motion(&mut self, pos: Point, mimes: &[String], now: Duration) -> Option<String> {
+        self.layout(now);
+        let target = self
+            .at(pos)
+            .filter(|&i| self.widgets[i].accepts(mimes).is_some());
+        if target != self.drop_over {
+            let old = std::mem::replace(&mut self.drop_over, target);
+            let (mut cx, widgets) = self.cx(now);
+            if let Some(i) = old {
+                widgets[i].drag_over(&mut cx, false);
+            }
+            if let Some(i) = target {
+                widgets[i].drag_over(&mut cx, true);
+            }
+        }
+        target.and_then(|i| self.widgets[i].accepts(mimes))
+    }
+
+    /// Перетаскиваемое увели с окна.
+    pub fn drag_leave(&mut self, now: Duration) {
+        if let Some(i) = self.drop_over.take() {
+            let (mut cx, widgets) = self.cx(now);
+            widgets[i].drag_over(&mut cx, false);
+        }
+    }
+
+    /// Отпустили над окном: кому достанутся данные.
+    pub fn drop_target(&mut self, now: Duration) -> Option<DropTarget> {
+        let target = self.drop_over.map(DropTarget);
+        self.drag_leave(now);
+        target
+    }
+
+    /// Данные дошли — виджету, на который их бросили.
+    pub fn drop_data(
+        &mut self,
+        target: DropTarget,
+        mime: &str,
+        data: &[u8],
+        now: Duration,
+    ) -> Option<(String, Response)> {
+        let (mut cx, widgets) = self.cx(now);
+        let widget = widgets.get_mut(target.0)?;
+        let response = widget.drop_data(&mut cx, mime, data)?;
+        let id = widget.id().to_owned();
+        self.stale = true;
+        Some((id, response))
+    }
+
+    /// Размер значка перетаскивания, в логических точках.
+    pub fn drag_icon_size(&mut self, drag: &Drag, now: Duration) -> (f64, f64) {
+        let (mut cx, _) = self.cx(now);
+        crate::dnd::icon_size(&mut cx, drag)
+    }
+
+    /// Нарисовать значок перетаскивания (начатый `Painter::begin` нужного
+    /// размера).
+    pub fn paint_drag_icon(&mut self, painter: &mut Painter, drag: &Drag, now: Duration) {
+        let (mut cx, _) = self.cx(now);
+        crate::dnd::paint_icon(&mut cx, painter, drag);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::widget::Mods;
+    use crate::widgets::{Button, Label, Slider};
+    use accesskit::{Action, ActionRequest, NodeId, Role, TreeId};
+
+    const MS: Duration = Duration::from_millis(1);
+
+    fn key(name: KeyName) -> Key {
+        Key::new(name)
+    }
+
+    #[test]
+    fn tab_walks_focus_and_keys_go_to_the_focused_one() {
+        let mut ui = demo(Theme::default());
+        ui.push(Label::new("l", "не берёт фокус"));
+        // Пока композитор не дал клавиатуру, фокуса нет ни у кого.
+        assert!(ui.key(&key(KeyName::Enter), Duration::ZERO).is_empty());
+        ui.keyboard_focus(true, Duration::ZERO);
+        ui.key(&key(KeyName::Tab), Duration::ZERO);
+        assert!(ui.animating(MS), "рамка фокуса появляется");
+        let out = ui.key(&key(KeyName::Enter), MS);
+        assert_eq!(out, vec![("ok".to_string(), Response::Clicked)]);
+        ui.key(&key(KeyName::Tab), MS);
+        let out = ui.key(&key(KeyName::Right), MS);
+        assert_eq!(out, vec![("volume".to_string(), Response::Changed(0.55))]);
+        let out = ui.key(&key(KeyName::End), MS);
+        assert_eq!(out, vec![("volume".to_string(), Response::Changed(1.0))]);
+        for _ in 0..20 {
+            ui.key(&key(KeyName::Down), MS);
+        }
+        assert_eq!(ui.get_mut::<Slider>("volume").unwrap().value(), 0.0);
+        // Label пропускается, по кругу — снова кнопка.
+        ui.key(&key(KeyName::Tab), MS);
+        assert_eq!(ui.access_tree(MS).focus, NodeId(1));
+        ui.key(&Key::new(KeyName::Tab).with(Mods::SHIFT), MS);
+        assert_eq!(ui.access_tree(MS).focus, NodeId(2));
+        // Окно потеряло клавиатуру — фокус помнится, но клавиши не идут.
+        ui.keyboard_focus(false, 2 * MS);
+        assert_eq!(ui.access_tree(MS).focus, NodeId(0));
+        ui.keyboard_focus(true, 3 * MS);
+        assert_eq!(ui.access_tree(MS).focus, NodeId(2));
+    }
+
+    #[test]
+    fn mouse_moves_focus_without_the_ring() {
+        let mut ui = demo(Theme::default());
+        ui.keyboard_focus(true, Duration::ZERO);
+        let p = center(&mut ui, 1);
+        ui.pointer(Input::Enter(p), Duration::ZERO);
+        ui.pointer(Input::Press(p), Duration::ZERO);
+        ui.pointer(Input::Release(p), Duration::ZERO);
+        let later = Duration::from_secs(1);
+        assert!(!ui.animating(later));
+        assert_eq!(ui.rings[1].target(), 0.0, "мышью — без рамки");
+        assert_eq!(ui.access_tree(later).focus, NodeId(2));
+        let out = ui.key(&key(KeyName::Home), later);
+        assert_eq!(out, vec![("volume".to_string(), Response::Changed(0.0))]);
+        assert_eq!(ui.rings[1].target(), 1.0, "взялись за клавиатуру — рамка");
+    }
+
+    #[test]
+    fn focus_ring_animation_can_be_off_per_kind() {
+        let theme = Theme::parse(Some("[motion.\"button.focus\"]\nenabled = false\n")).unwrap();
+        let mut ui = demo(theme);
+        ui.keyboard_focus(true, Duration::ZERO);
+        ui.key(&key(KeyName::Tab), Duration::ZERO);
+        assert!(!ui.animating(MS), "у кнопок рамка — сразу");
+        ui.key(&key(KeyName::Tab), MS);
+        assert!(
+            ui.animating(2 * MS),
+            "у ползунка — плавно, а кнопкина гаснет сразу"
+        );
+    }
+
+    fn demo(theme: Theme) -> Ui {
+        let mut ui = Ui::new(theme, "test");
+        ui.push(Button::new("ok", "OK"))
+            .push(Slider::new("volume", "Громкость", 0.5));
+        ui.resize(400.0, 40.0);
+        ui
+    }
+
+    fn center(ui: &mut Ui, i: usize) -> Point {
+        ui.layout(Duration::ZERO);
+        ui.rects[i].center()
+    }
+
+    #[test]
+    fn row_layout_gives_slider_the_rest() {
+        let mut ui = demo(Theme::default());
+        ui.layout(Duration::ZERO);
+        let (button, slider) = (ui.rects[0], ui.rects[1]);
+        let shape = &ui.theme.shape;
+        assert_eq!(button.x0, shape.padding);
+        assert_eq!(slider.x0, button.x1 + shape.spacing);
+        assert_eq!(slider.x1, 400.0 - shape.padding);
+        assert!((button.center().y - 20.0).abs() < 0.5, "{button:?}");
+        assert!((slider.center().y - 20.0).abs() < 0.5, "{slider:?}");
+    }
+
+    #[test]
+    fn click_only_when_released_on_the_button() {
+        let mut ui = demo(Theme::default());
+        let p = center(&mut ui, 0);
+        assert!(ui.pointer(Input::Enter(p), Duration::ZERO).is_empty());
+        assert!(ui.pointer(Input::Press(p), MS).is_empty());
+        let out = ui.pointer(Input::Release(p), 2 * MS);
+        assert_eq!(out, vec![("ok".to_string(), Response::Clicked)]);
+
+        ui.pointer(Input::Press(p), 3 * MS);
+        ui.pointer(Input::Move(Point::new(p.x, 100.0)), 4 * MS);
+        let out = ui.pointer(Input::Release(Point::new(p.x, 100.0)), 5 * MS);
+        assert!(out.is_empty(), "ушли с кнопки — не нажатие");
+    }
+
+    #[test]
+    fn slider_drags_past_its_edges_and_scrolls() {
+        let mut ui = demo(Theme::default());
+        let p = center(&mut ui, 1);
+        ui.pointer(Input::Enter(p), Duration::ZERO);
+        let out = ui.pointer(Input::Press(p), MS);
+        assert!(out.is_empty() || matches!(out[0].1, Response::Changed(_)));
+        // Тянем далеко вправо, за край окна: ползунок держит мышь.
+        let out = ui.pointer(Input::Move(Point::new(1000.0, 300.0)), 2 * MS);
+        assert_eq!(out, vec![("volume".to_string(), Response::Changed(1.0))]);
+        ui.pointer(Input::Release(Point::new(1000.0, 300.0)), 3 * MS);
+        // Колесо вниз — тише.
+        let p = center(&mut ui, 1);
+        ui.pointer(Input::Enter(p), 4 * MS);
+        let out = ui.pointer(Input::Scroll(2.0), 5 * MS);
+        let Some((_, Response::Changed(v))) = out.first() else {
+            panic!("колесо ничего не поменяло: {out:?}");
+        };
+        assert!((v - 0.9).abs() < 1e-9);
+    }
+
+    #[test]
+    fn hover_animates_unless_turned_off_for_this_one() {
+        let mut ui = demo(Theme::default());
+        let p = center(&mut ui, 0);
+        ui.pointer(Input::Enter(p), Duration::ZERO);
+        assert!(ui.animating(MS), "по умолчанию наведение плавное");
+
+        let theme = Theme::parse(Some("[motion.\"#ok.hover\"]\nenabled = false\n")).unwrap();
+        let mut ui = demo(theme);
+        let p = center(&mut ui, 0);
+        ui.pointer(Input::Enter(p), Duration::ZERO);
+        assert!(!ui.animating(MS), "у этой кнопки — сразу");
+    }
+
+    #[test]
+    fn access_tree_names_every_widget() {
+        let mut ui = demo(Theme::default());
+        let update = ui.access_tree(Duration::ZERO);
+        let roles: Vec<_> = update.nodes.iter().map(|(_, n)| n.role()).collect();
+        assert_eq!(roles, vec![Role::Button, Role::Slider, Role::Window]);
+        let request = ActionRequest {
+            action: Action::Increment,
+            target_tree: TreeId::ROOT,
+            target_node: NodeId(2),
+            data: None,
+        };
+        let out = ui.access_action(&request, Duration::ZERO);
+        assert_eq!(out, Some(("volume".to_string(), Response::Changed(0.55))));
+    }
+
+    #[test]
+    fn reserved_label_keeps_its_width() {
+        let mut ui = demo(Theme::default());
+        ui.push(Label::new("value", "50%").reserve("100%"));
+        ui.layout(Duration::ZERO);
+        let (slider, label) = (ui.rects[1], ui.rects[2]);
+        ui.get_mut::<Label>("value").unwrap().set_text("5%");
+        ui.layout(Duration::ZERO);
+        assert_eq!((ui.rects[1], ui.rects[2]), (slider, label));
+    }
+
+    #[test]
+    fn paints_something() {
+        let mut ui = demo(Theme::default());
+        ui.push(Label::new("l", "Привет"));
+        let mut painter = Painter::new();
+        painter.begin(400, 40, 1.0);
+        ui.paint(&mut painter, Duration::ZERO);
+        let mut buffer = vec![0; 400 * 40 * 4];
+        painter.finish(&mut buffer);
+        let bg = ui.theme.colors.background.0;
+        let distinct = buffer
+            .chunks_exact(4)
+            .filter(|px| px[3] != 0 && px[..3] != bg[..3])
+            .count();
+        assert!(distinct > 1000, "нарисовано {distinct} пикселей не фона");
+    }
+}

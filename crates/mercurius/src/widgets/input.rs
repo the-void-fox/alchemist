@@ -290,10 +290,7 @@ impl Widget for TextInput {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        theme::Theme,
-        widget::{Mods, Ui},
-    };
+    use crate::{theme::Theme, ui::Ui, widget::Mods};
 
     const T: Duration = Duration::ZERO;
 
