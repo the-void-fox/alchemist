@@ -80,7 +80,7 @@ impl Alchemist {
     /// готов его показать.
     pub fn queue_redraw(&mut self) {
         match &mut self.backend {
-            Some(Backend::Winit(winit)) => winit.queue_redraw(),
+            Some(Backend::Winit(winit)) => winit.queue_redraw(&self.loop_handle),
             Some(Backend::Udev(udev)) => udev.queue_redraw(&self.loop_handle),
             None => {}
         }
@@ -257,7 +257,12 @@ impl Alchemist {
                 continue;
             };
             let (dx, dy) = self.animator.offset(id, now);
-            let (sx, sy) = along(shift_new);
+            // Закреплённое окно со столом не ездит: оно на всех.
+            let (sx, sy) = if self.pinned.contains(&id) {
+                (0.0, 0.0)
+            } else {
+                along(shift_new)
+            };
             let loc = loc.to_f64() + Point::from((dx + sx, dy + sy));
             let (alpha, zoom) = match self.animator.opening(id, now) {
                 Some(p) => (p.clamp(0.0, 1.0), ZOOM_FROM + (1.0 - ZOOM_FROM) * p),

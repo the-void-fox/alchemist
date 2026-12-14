@@ -2,6 +2,12 @@
 //! ленте, а экран — окошко в неё. Новое окно открывается новой колонкой справа
 //! от фокуса. Лента сдвигается ровно настолько, чтобы колонка в фокусе была
 //! видна целиком.
+//!
+//! Команды: `grow ±доля` — шире или уже; `consume` и `expel` — окно в
+//! колонку слева и обратно в свою; `cycle-width` — следующая ширина из
+//! `presets`; `full-width` — колонка на весь экран и обратно; `center` —
+//! колонку в середину экрана; `focus-first` и `focus-last` — к первой и
+//! последней колонке.
 
 use alchemist_api::{
     Command, Ctx, Direction, Edges, Layout, Placement, Plugin, Point, Rect, Response, WindowId,
@@ -11,7 +17,16 @@ use serde::Deserialize;
 
 pub static PLUGIN: Plugin = Plugin::new("scrolling", "Колонки на прокручиваемой ленте, как в niri")
     .with_layout(new)
-    .with_commands(&["grow", "consume", "expel"]);
+    .with_commands(&[
+        "grow",
+        "consume",
+        "expel",
+        "cycle-width",
+        "full-width",
+        "center",
+        "focus-first",
+        "focus-last",
+    ]);
 
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
@@ -22,6 +37,10 @@ struct Config {
     width: f32,
     /// Держать колонку в фокусе посередине экрана.
     center: bool,
+    /// Одна колонка на столе — посередине экрана, а не у левого края.
+    center_single: bool,
+    /// Ширины для `cycle-width`, доли экрана, по возрастанию.
+    presets: Vec<f32>,
 }
 
 impl Default for Config {
@@ -30,6 +49,8 @@ impl Default for Config {
             gap: 8,
             width: 0.5,
             center: false,
+            center_single: false,
+            presets: vec![1.0 / 3.0, 0.5, 2.0 / 3.0, 1.0],
         }
     }
 }
@@ -39,11 +60,21 @@ fn new(settings: &alchemist_api::Settings) -> Result<Box<dyn Layout>, String> {
     if !(0.1..=1.0).contains(&config.width) {
         return Err(format!("width = {}: нужно от 0.1 до 1.0", config.width));
     }
+    if config.presets.is_empty() {
+        return Err("presets: нужна хоть одна ширина".into());
+    }
+    if let Some(bad) = config.presets.iter().find(|w| !(0.1..=1.0).contains(*w)) {
+        return Err(format!("presets: {bad} — нужно от 0.1 до 1.0"));
+    }
+    if config.presets.windows(2).any(|w| w[0] >= w[1]) {
+        return Err("presets: ширины — по возрастанию".into());
+    }
     Ok(Box::new(Scrolling {
         config,
         columns: Vec::new(),
         active: 0,
         offset: 0,
+        centered: None,
     }))
 }
 
@@ -53,6 +84,25 @@ struct Column {
     active: usize,
     /// Доля экрана.
     width: f32,
+    /// Ширина до `full-width`: колонка сейчас на весь экран.
+    restore: Option<f32>,
+}
+
+impl Column {
+    fn new(id: WindowId, width: f32) -> Self {
+        Self {
+            windows: vec![id],
+            active: 0,
+            width,
+            restore: None,
+        }
+    }
+
+    /// Ширину задали заново: `full-width` больше нечего возвращать.
+    fn set_width(&mut self, width: f32) {
+        self.width = width.clamp(0.1, 1.0);
+        self.restore = None;
+    }
 }
 
 struct Scrolling {
@@ -61,6 +111,9 @@ struct Scrolling {
     active: usize,
     /// Насколько лента сдвинута влево.
     offset: i32,
+    /// Колонку поставили в середину командой `center`: её первое окно.
+    /// Пока фокус на ней, лента стоит, как поставили.
+    centered: Option<WindowId>,
 }
 
 impl Scrolling {
@@ -135,14 +188,31 @@ impl Scrolling {
         let id = col.windows.remove(col.active);
         col.active = col.active.min(col.windows.len() - 1);
         self.active += 1;
-        self.columns.insert(
-            self.active,
-            Column {
-                windows: vec![id],
-                active: 0,
-                width,
-            },
-        );
+        self.columns.insert(self.active, Column::new(id, width));
+    }
+
+    /// Следующая ширина из `presets` после нынешней; после последней —
+    /// первая.
+    fn cycle_width(&mut self) {
+        let presets = &self.config.presets;
+        let col = &mut self.columns[self.active];
+        let next = presets
+            .iter()
+            .copied()
+            .find(|&w| w > col.width + 0.01)
+            .unwrap_or(presets[0]);
+        col.set_width(next);
+    }
+
+    fn full_width(&mut self) {
+        let col = &mut self.columns[self.active];
+        match col.restore.take() {
+            Some(width) => col.width = width,
+            None => {
+                col.restore = Some(col.width);
+                col.width = 1.0;
+            }
+        }
     }
 }
 
@@ -154,12 +224,8 @@ impl Layout for Scrolling {
         } else {
             self.active + 1
         };
-        let column = Column {
-            windows: vec![window.id],
-            active: 0,
-            width: self.config.width,
-        };
-        self.columns.insert(at, column);
+        self.columns
+            .insert(at, Column::new(window.id, self.config.width));
         self.active = at;
     }
 
@@ -231,8 +297,28 @@ impl Layout for Scrolling {
                         return Response::Ignored;
                     };
                     let col = &mut self.columns[self.active];
-                    col.width = (col.width + delta).clamp(0.1, 1.0);
+                    col.set_width(col.width + delta);
                     Response::Done
+                }
+                "cycle-width" => {
+                    self.cycle_width();
+                    Response::Done
+                }
+                "full-width" => {
+                    self.full_width();
+                    Response::Done
+                }
+                "center" => {
+                    self.centered = self.columns[self.active].windows.first().copied();
+                    Response::Done
+                }
+                "focus-first" => {
+                    self.active = 0;
+                    self.focused().map_or(Response::Done, Response::Focus)
+                }
+                "focus-last" => {
+                    self.active = last;
+                    self.focused().map_or(Response::Done, Response::Focus)
                 }
                 // Окно в фокусе — в колонку слева, под её окна.
                 "consume" => {
@@ -258,7 +344,8 @@ impl Layout for Scrolling {
         if !(edges.left || edges.right) {
             return false;
         }
-        self.columns[c].width = self.share(ctx.area.w, to.w);
+        let width = self.share(ctx.area.w, to.w);
+        self.columns[c].set_width(width);
         true
     }
 
@@ -271,14 +358,8 @@ impl Layout for Scrolling {
             .iter()
             .position(|&(start, w)| x < start + w / 2)
             .unwrap_or(self.columns.len());
-        self.columns.insert(
-            at,
-            Column {
-                windows: vec![window.id],
-                active: 0,
-                width: self.config.width,
-            },
-        );
+        self.columns
+            .insert(at, Column::new(window.id, self.config.width));
         self.active = at;
         true
     }
@@ -291,8 +372,17 @@ impl Layout for Scrolling {
         let spans = self.spans(area.w);
         let strip = spans.last().map_or(gap, |&(x, w)| x + w + gap);
 
+        let first = self
+            .columns
+            .get(self.active)
+            .and_then(|c| c.windows.first().copied());
+        if self.centered.is_some() && self.centered != first {
+            // Фокус ушёл с колонки, которую ставили в середину.
+            self.centered = None;
+        }
+        let single = self.columns.len() == 1 && self.config.center_single;
         if let Some(&(x, w)) = spans.get(self.active) {
-            if self.config.center {
+            if self.config.center || single || self.centered.is_some() {
                 self.offset = x + w / 2 - area.w / 2;
             } else {
                 if x - gap < self.offset {
@@ -441,6 +531,50 @@ mod tests {
             &ctx(Some(1)),
         );
         assert_eq!(l.windows()[0], WindowId(4));
+    }
+
+    #[test]
+    fn preset_widths_full_width_and_center() {
+        let mut l = layout(2);
+        // 0.5 → следующая ⅔ → 1 → снова ⅓.
+        l.command(&custom("cycle-width", &[]), &ctx(Some(2)));
+        assert_eq!(rect(&mut l, 2, 2).w, 653);
+        l.command(&custom("cycle-width", &[]), &ctx(Some(2)));
+        assert_eq!(rect(&mut l, 2, 2).w, 984);
+        l.command(&custom("cycle-width", &[]), &ctx(Some(2)));
+        assert_eq!(rect(&mut l, 2, 2).w, 323);
+        // На весь экран и обратно к прежней ширине.
+        l.command(&custom("full-width", &[]), &ctx(Some(2)));
+        assert_eq!(rect(&mut l, 2, 2).w, 984);
+        l.command(&custom("full-width", &[]), &ctx(Some(2)));
+        assert_eq!(rect(&mut l, 2, 2).w, 323);
+        // Первую колонку — в середину, хоть слева и останется пусто.
+        l.command(&Command::Focus(Direction::Left), &ctx(Some(2)));
+        l.command(&custom("center", &[]), &ctx(Some(1)));
+        let r = rect(&mut l, 1, 1);
+        assert_eq!(r.x + r.w / 2, 500);
+        // Фокус ушёл — лента снова держит колонку в фокусе у края.
+        l.command(&custom("focus-last", &[]), &ctx(Some(1)));
+        assert_eq!(rect(&mut l, 2, 1).x, 8);
+    }
+
+    #[test]
+    fn single_column_in_the_middle() {
+        let settings = Settings::new(toml::from_str("center-single = true").unwrap());
+        let mut l = (PLUGIN.layout().unwrap())(&settings).unwrap();
+        l.add(&WindowInfo::new(WindowId(1)), &ctx(None));
+        let r = rect(&mut l, 1, 1);
+        assert_eq!(r.x + r.w / 2, 500);
+        l.add(&WindowInfo::new(WindowId(2)), &ctx(Some(1)));
+        assert_eq!(rect(&mut l, 2, 1).x, 8);
+    }
+
+    #[test]
+    fn bad_presets_are_rejected() {
+        for bad in ["presets = []", "presets = [0.5, 0.3]", "presets = [0.05]"] {
+            let settings = Settings::new(toml::from_str(bad).unwrap());
+            assert!((PLUGIN.layout().unwrap())(&settings).is_err(), "{bad}");
+        }
     }
 
     #[test]

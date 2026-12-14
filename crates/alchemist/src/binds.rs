@@ -60,14 +60,29 @@ pub fn modifier(choice: Modifier, nested: bool) -> Mods {
     }
 }
 
+/// Какой стол: по номеру или от открытого.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// Номер с нуля.
+    Number(usize),
+    /// Следующий (`step` = 1) или предыдущий (-1); `occupied` — пропуская
+    /// пустые.
+    Step { step: isize, occupied: bool },
+    /// Открытый до этого.
+    Back,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     Spawn(String),
     Close,
     Quit,
-    /// Номер стола с нуля.
-    Workspace(usize),
-    MoveToWorkspace(usize),
+    Workspace(Target),
+    /// Окно в фокусе — на стол; `follow` — открыть стол следом (нет — как
+    /// в `[workspaces]`).
+    MoveToWorkspace(Target, Option<bool>),
+    /// Окно в фокусе — на всех столах своего монитора; ещё раз — обратно.
+    Pin,
     SetLayout(String),
     NextLayout,
     /// Команда текущему макету.
@@ -196,12 +211,27 @@ fn parse_action(s: &str) -> Result<Action> {
         [] => Ok(()),
         _ => bail!("у «{name}» нет аргументов"),
     };
-    let workspace = || -> Result<usize> {
-        let n: usize = one()?.parse().context("номер стола — число")?;
-        if !(1..=WORKSPACES).contains(&n) {
-            bail!("столы — от 1 до {WORKSPACES}");
-        }
-        Ok(n - 1)
+    let target = |arg: &str| -> Result<Target> {
+        let step = |step, occupied| Target::Step { step, occupied };
+        Ok(match arg {
+            "next" => step(1, false),
+            "prev" => step(-1, false),
+            "next-occupied" => step(1, true),
+            "prev-occupied" => step(-1, true),
+            "back" => Target::Back,
+            n => {
+                let n: usize = n.parse().with_context(|| {
+                    format!(
+                        "стол — номер от 1 до {WORKSPACES} или next, prev, next-occupied, \
+                         prev-occupied, back"
+                    )
+                })?;
+                if !(1..=WORKSPACES).contains(&n) {
+                    bail!("столы — от 1 до {WORKSPACES}");
+                }
+                Target::Number(n - 1)
+            }
+        })
     };
 
     Ok(match name {
@@ -221,8 +251,20 @@ fn parse_action(s: &str) -> Result<Action> {
         "maximize" => none().map(|_| Action::Maximize)?,
         "float" => none().map(|_| Action::Float)?,
         "focus-panel" => none().map(|_| Action::FocusPanel)?,
-        "workspace" => Action::Workspace(workspace()?),
-        "move-to-workspace" => Action::MoveToWorkspace(workspace()?),
+        "pin" => none().map(|_| Action::Pin)?,
+        "workspace" => Action::Workspace(target(one()?)?),
+        "move-to-workspace" => match args.as_slice() {
+            [to] => Action::MoveToWorkspace(target(to)?, None),
+            [to, follow] => {
+                let follow = match follow.as_str() {
+                    "follow" => true,
+                    "stay" => false,
+                    other => bail!("«{other}»: после стола — follow или stay"),
+                };
+                Action::MoveToWorkspace(target(to)?, Some(follow))
+            }
+            _ => bail!("«move-to-workspace» ждёт стол и, если нужно, follow или stay"),
+        },
         "layout" => Action::SetLayout(one()?.into()),
         "focus" => Action::Layout(Command::Focus(one()?.parse().map_err(anyhow::Error::msg)?)),
         "move" => Action::Layout(Command::Move(one()?.parse().map_err(anyhow::Error::msg)?)),
@@ -281,8 +323,34 @@ mod tests {
             parse_action("spawn  foot --server").unwrap(),
             Action::Spawn("foot --server".into())
         );
-        assert_eq!(parse_action("workspace 3").unwrap(), Action::Workspace(2));
+        assert_eq!(
+            parse_action("workspace 3").unwrap(),
+            Action::Workspace(Target::Number(2))
+        );
         assert!(parse_action("workspace 10").is_err());
+        assert!(parse_action("workspace sideways").is_err());
+        assert_eq!(
+            parse_action("workspace prev-occupied").unwrap(),
+            Action::Workspace(Target::Step {
+                step: -1,
+                occupied: true
+            })
+        );
+        assert_eq!(
+            parse_action("move-to-workspace next follow").unwrap(),
+            Action::MoveToWorkspace(
+                Target::Step {
+                    step: 1,
+                    occupied: false
+                },
+                Some(true)
+            )
+        );
+        assert_eq!(
+            parse_action("move-to-workspace back").unwrap(),
+            Action::MoveToWorkspace(Target::Back, None)
+        );
+        assert!(parse_action("move-to-workspace 2 now").is_err());
         assert_eq!(
             parse_action("focus left").unwrap(),
             Action::Layout(Command::Focus(Direction::Left))

@@ -180,6 +180,17 @@ impl Workspace {
         }
     }
 
+    /// Окно пришло без спроса: закреплённое переехало вместе со сменой
+    /// стола. Плавающее встаёт поверх остальных, а фокус ему — только если
+    /// на столе его ни у кого не было.
+    pub fn adopt(&mut self, info: &WindowInfo, env: &Env, kind: Kind) {
+        let focused = self.focused;
+        self.add(info, env, kind);
+        if kind.floating && focused.is_some() {
+            self.focused = focused;
+        }
+    }
+
     /// Окно закрылось или уходит. Возвращает, как оно стояло.
     pub fn remove(&mut self, id: WindowId, env: &Env) -> Kind {
         let kind = self.kind(id);

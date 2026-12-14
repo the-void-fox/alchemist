@@ -174,8 +174,17 @@ pub struct WindowState {
     pub monitor: Option<String>,
     pub workspace: Option<usize>,
     pub floating: bool,
+    /// На всех столах своего монитора.
+    #[serde(default)]
+    pub pinned: bool,
     pub fullscreen: bool,
     pub maximized: bool,
+    /// Где окно и какого размера на самом деле: x, y, ширина, высота в
+    /// общих координатах. Есть только в ответе на `windows` и только у
+    /// показанных окон: в поток событий не попадает, иначе каждое движение
+    /// окна было бы событием.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geometry: Option<[i32; 4]>,
 }
 
 #[derive(Serialize)]
@@ -419,7 +428,17 @@ impl Alchemist {
             }
             Request::Monitors => serde_json::to_value(self.monitor_states())?,
             Request::Workspaces => serde_json::to_value(self.workspace_states())?,
-            Request::Windows => serde_json::to_value(self.window_states())?,
+            Request::Windows => {
+                let mut windows = self.window_states();
+                for w in &mut windows {
+                    w.geometry = self
+                        .windows
+                        .get(&WindowId(w.id))
+                        .and_then(|window| self.window_geometry(window))
+                        .map(|g| [g.loc.x, g.loc.y, g.size.w, g.size.h]);
+                }
+                serde_json::to_value(windows)?
+            }
             Request::Focus => serde_json::to_value(self.focus_state(&self.window_states()))?,
             Request::Events => bail!("events — только первым запросом в соединении"),
             Request::Pointer(_) | Request::Key(_) | Request::Hold { .. } | Request::Type(_)
@@ -611,8 +630,10 @@ impl Alchemist {
                     monitor,
                     workspace,
                     floating,
+                    pinned: self.pinned.contains(&WindowId(id)),
                     fullscreen: cover == Some(Cover::Fullscreen),
                     maximized: cover == Some(Cover::Maximized),
+                    geometry: None,
                 }
             })
             .collect()
@@ -798,13 +819,19 @@ fn window_line(w: &WindowState) -> String {
         "  во весь экран"
     } else if w.maximized {
         "  развёрнуто"
+    } else if w.pinned {
+        "  на всех столах"
     } else if w.floating {
         "  плавает"
     } else {
         ""
     };
+    let geometry = w
+        .geometry
+        .map(|[x, y, width, height]| format!("  {width}×{height} в {x},{y}"))
+        .unwrap_or_default();
     format!(
-        "{:>4}  {place}  {} — {}{kind}",
+        "{:>4}  {place}  {} — {}{kind}{geometry}",
         w.id,
         w.app_id.as_deref().unwrap_or("?"),
         w.title.as_deref().unwrap_or("")

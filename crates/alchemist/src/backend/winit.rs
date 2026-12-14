@@ -1,6 +1,14 @@
 //! Вложенный режим: Alchemist — окно внутри другого композитора. Для
 //! разработки: падение не роняет рабочий стол. Курсор рисует внешний
 //! композитор.
+//!
+//! Кадр рисуется, когда внешний композитор разрешит. Спрятанному окну и
+//! на погасших мониторах он не разрешает вовсе — тогда программы внутри
+//! всё равно получают сигнал рисовать дальше, без отрисовки: иначе они
+//! замерли бы до первого кадра, и вложенный Alchemist нельзя было бы
+//! проверять скриптами, пока экран спит.
+
+use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 use smithay::{
@@ -9,19 +17,30 @@ use smithay::{
         winit::{self, WinitEvent, WinitGraphicsBackend},
     },
     output::{Mode, Output, PhysicalProperties, Subpixel},
-    reexports::calloop::EventLoop,
+    reexports::calloop::{
+        EventLoop, LoopHandle,
+        timer::{TimeoutAction, Timer},
+    },
     utils::{Rectangle, Transform},
     wayland::dmabuf::DmabufGlobal,
 };
-use tracing::warn;
+use tracing::{trace, warn};
 
 use super::{BACKGROUND, Backend};
 use crate::state::Alchemist;
+
+/// Сколько ждать кадра от внешнего композитора, прежде чем дать программам
+/// рисовать дальше без него.
+const HOST_SILENT: Duration = Duration::from_millis(100);
 
 pub struct Winit {
     graphics: WinitGraphicsBackend<GlesRenderer>,
     output: Output,
     _dmabuf_global: DmabufGlobal,
+    /// Сколько кадров нарисовано: таймер сверяет, был ли кадр после заказа.
+    frames: u64,
+    /// Таймер «внешний композитор молчит» уже стоит.
+    waiting: bool,
 }
 
 impl Winit {
@@ -29,9 +48,29 @@ impl Winit {
         self.graphics.renderer()
     }
 
-    /// Окно перерисуется, когда внешний композитор будет готов.
-    pub fn queue_redraw(&mut self) {
+    /// Окно перерисуется, когда внешний композитор будет готов. Не будет
+    /// готов за `HOST_SILENT` — программы получат сигнал рисовать дальше.
+    pub fn queue_redraw(&mut self, handle: &LoopHandle<'static, Alchemist>) {
         self.graphics.window().request_redraw();
+        if self.waiting {
+            return;
+        }
+        self.waiting = true;
+        let frames = self.frames;
+        let _ = handle.insert_source(Timer::from_duration(HOST_SILENT), move |_, _, state| {
+            let output = match &mut state.backend {
+                Some(Backend::Winit(winit)) => {
+                    winit.waiting = false;
+                    (winit.frames == frames).then(|| winit.output.clone())
+                }
+                _ => None,
+            };
+            if let Some(output) = output {
+                trace!("внешний композитор не даёт кадр: программам — без него");
+                state.send_frames(&output);
+            }
+            TimeoutAction::Drop
+        });
     }
 }
 
@@ -68,6 +107,8 @@ pub fn init(event_loop: &mut EventLoop<'static, Alchemist>, state: &mut Alchemis
         graphics,
         output,
         _dmabuf_global: dmabuf_global,
+        frames: 0,
+        waiting: false,
     })));
 
     event_loop
@@ -118,6 +159,7 @@ impl Alchemist {
         let output = match &mut backend {
             Backend::Winit(winit) => {
                 self.draw(winit);
+                winit.frames += 1;
                 Some(winit.output.clone())
             }
             Backend::Udev(_) => None,

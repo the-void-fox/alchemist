@@ -25,6 +25,7 @@ use crate::{
     animation::AnimationConfig,
     idle::IdleConfig,
     ipc::IpcConfig,
+    permissions::PermissionsConfig,
     rules::{RuleConfig, Rules},
     xwayland::XwaylandConfig,
 };
@@ -56,6 +57,10 @@ pub struct Config {
     pub autostart: Vec<String>,
     #[serde(default)]
     pub ipc: IpcConfig,
+    #[serde(default)]
+    pub permissions: PermissionsConfig,
+    #[serde(default)]
+    pub workspaces: WorkspacesConfig,
     pub binds: BTreeMap<String, String>,
     /// Остальные таблицы — настройки плагинов, по имени плагина.
     #[serde(flatten)]
@@ -71,6 +76,20 @@ pub struct LayoutConfig {
     /// Номер стола (строкой, как ключ TOML) → макет.
     #[serde(default)]
     pub workspaces: BTreeMap<String, String>,
+}
+
+/// Как переключаются столы.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct WorkspacesConfig {
+    /// `workspace N` на уже открытом столе N — на стол, открытый до него.
+    pub back_and_forth: bool,
+    /// `workspace next` после последнего стола — на первый, `prev` перед
+    /// первым — на последний.
+    pub wrap: bool,
+    /// Окно, перенесённое на другой стол, уводит за собой: стол
+    /// открывается, фокус — окну.
+    pub follow: bool,
 }
 
 #[derive(Debug, Deserialize)]

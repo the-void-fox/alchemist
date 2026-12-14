@@ -4,7 +4,7 @@ use std::{
     collections::{HashMap, HashSet},
     ffi::OsString,
     process::{Command as Process, Stdio},
-    sync::Arc,
+    sync::{Arc, RwLock},
     time::{Duration, Instant},
 };
 
@@ -41,8 +41,10 @@ use smithay::{
         output::OutputManagerState,
         pointer_constraints::PointerConstraintsState,
         relative_pointer::RelativePointerManagerState,
-        selection::data_device::DataDeviceState,
-        selection::primary_selection::PrimarySelectionState,
+        selection::{
+            data_device::DataDeviceState, ext_data_control,
+            primary_selection::PrimarySelectionState, wlr_data_control,
+        },
         session_lock::SessionLockManagerState,
         shell::xdg::SurfaceCachedState,
         shell::{
@@ -61,13 +63,14 @@ use crate::{
     animation::{AnimationConfig, Animator},
     backend::Backend,
     binds,
-    binds::{Action, Bind, Mods},
-    config::{self, Decorations, InputConfig, PointerConfig},
+    binds::{Action, Bind, Mods, Target},
+    config::{self, Decorations, InputConfig, PointerConfig, WorkspacesConfig},
     handlers::session_lock::{Lock, LockSurfaces},
     idle::{Idle, IdleConfig},
     ipc::{self, Ipc},
     memory::Memory,
     monitors::{Monitor, Monitors},
+    permissions::{self, Identity, PermissionsConfig},
     place::{Edges, Place},
     plugins::{Layouts, Registry},
     rules::Rules,
@@ -79,7 +82,14 @@ use crate::{
 
 /// Таблицы конфига, которые применяются на ходу (`[input]` — кроме мыши и
 /// тачпада).
-const LIVE: [&str; 4] = ["animations", "binds", "input", "rules"];
+const LIVE: [&str; 6] = [
+    "animations",
+    "binds",
+    "input",
+    "permissions",
+    "rules",
+    "workspaces",
+];
 
 /// Сколько ждать отключённый монитор, прежде чем отдать его окна соседу.
 /// Засыпая, мониторы пропадают на секунду-другую и возвращаются: за это
@@ -104,6 +114,8 @@ pub struct Setup {
     pub decorations: Decorations,
     pub idle: IdleConfig,
     pub rules: Rules,
+    pub permissions: PermissionsConfig,
+    pub workspaces: WorkspacesConfig,
     /// Откуда конфиг и таблица, из которой он разобран.
     pub source: config::Source,
     pub table: toml::Table,
@@ -147,6 +159,11 @@ pub struct Alchemist {
     pub idle: Idle,
     pub xdg_activation_state: XdgActivationState,
     pub primary_selection_state: PrimarySelectionState,
+    /// Буфер обмена без фокуса — для менеджеров истории; кому можно,
+    /// решает `permissions`.
+    pub wlr_data_control_state: wlr_data_control::DataControlState,
+    pub ext_data_control_state: ext_data_control::DataControlState,
+    pub permissions: permissions::Shared,
     pub _viewporter_state: ViewporterState,
     pub _pointer_constraints_state: PointerConstraintsState,
     pub _relative_pointer_state: RelativePointerManagerState,
@@ -207,6 +224,10 @@ pub struct Alchemist {
     pub monitors: Monitors,
     /// Фокус окну под курсором.
     focus_follows_mouse: bool,
+    workspace_config: WorkspacesConfig,
+    /// Окна на всех столах своего монитора: стол сменился — окно переехало
+    /// на новый и стоит, где стояло.
+    pub pinned: HashSet<WindowId>,
     /// Стол в фокусе: тот, что на мониторе в фокусе.
     pub active: usize,
     pub animator: Animator,
@@ -237,6 +258,17 @@ impl Alchemist {
         let idle_inhibit_state = IdleInhibitManagerState::new::<Self>(&dh);
         let xdg_activation_state = XdgActivationState::new::<Self>(&dh);
         let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
+        let permissions: permissions::Shared = Arc::new(RwLock::new(setup.permissions));
+        let wlr_data_control_state = wlr_data_control::DataControlState::new::<Self, _>(
+            &dh,
+            Some(&primary_selection_state),
+            permissions::clipboard_filter(permissions.clone()),
+        );
+        let ext_data_control_state = ext_data_control::DataControlState::new::<Self, _>(
+            &dh,
+            Some(&primary_selection_state),
+            permissions::clipboard_filter(permissions.clone()),
+        );
         let viewporter_state = ViewporterState::new::<Self>(&dh);
         let pointer_constraints_state = PointerConstraintsState::new::<Self>(&dh);
         let relative_pointer_state = RelativePointerManagerState::new::<Self>(&dh);
@@ -297,6 +329,9 @@ impl Alchemist {
             idle: Idle::new(setup.idle),
             xdg_activation_state,
             primary_selection_state,
+            wlr_data_control_state,
+            ext_data_control_state,
+            permissions,
             _viewporter_state: viewporter_state,
             _pointer_constraints_state: pointer_constraints_state,
             _relative_pointer_state: relative_pointer_state,
@@ -314,6 +349,8 @@ impl Alchemist {
             departed: HashMap::new(),
             departures: 0,
             focus_follows_mouse,
+            workspace_config: setup.workspaces,
+            pinned: HashSet::new(),
             cycle: setup.layouts.cycle,
             binds: setup.binds,
             modkey: setup.modkey,
@@ -346,11 +383,14 @@ impl Alchemist {
         let handle = event_loop.handle();
         handle
             .insert_source(socket, |stream, _, state| {
-                if let Err(e) = state
-                    .display_handle
-                    .insert_client(stream, Arc::new(ClientState::default()))
-                {
-                    warn!("клиент не подключился: {e}");
+                let dh = &mut state.display_handle;
+                match dh.insert_client(stream, Arc::new(ClientState::default())) {
+                    Ok(client) => {
+                        if let Some(data) = client.get_data::<ClientState>() {
+                            data.identity.learn(&client, dh);
+                        }
+                    }
+                    Err(e) => warn!("клиент не подключился: {e}"),
                 }
             })
             .map_err(|e| anyhow!("сокет Wayland: {e}"))?;
@@ -452,7 +492,12 @@ impl Alchemist {
     fn place_new_window(&mut self, id: WindowId, window: &Window) {
         let info = self.info(id);
         let decision = self.rules.decide(&info);
-        let floating = decision.floating.unwrap_or_else(|| wants_to_float(window));
+        // Закреплённое — всегда плавающее.
+        let pin = decision.pin == Some(true);
+        let floating = pin || decision.floating.unwrap_or_else(|| wants_to_float(window));
+        if pin {
+            self.pinned.insert(id);
+        }
         let remember = decision.remember.unwrap_or(true);
         if !remember {
             self.forgetful.insert(id);
@@ -487,7 +532,15 @@ impl Alchemist {
                 None => m.workspace(),
             })
             .unwrap_or(self.active);
-        debug!(?info, ws = ws + 1, floating, ?cover, ?place, "новое окно");
+        debug!(
+            ?info,
+            ws = ws + 1,
+            floating,
+            pin,
+            ?cover,
+            ?place,
+            "новое окно"
+        );
         // Анимации окна — свои, если так велят правила.
         self.animator.set_window(id, decision.animations);
         let kind = Kind {
@@ -554,8 +607,48 @@ impl Alchemist {
             return;
         };
         let info = self.info(id);
+        // Закреплённое бывает только плавающим: ушло в макет — открепилось.
+        if self.workspaces[ws].is_floating(id) {
+            self.pinned.remove(&id);
+        }
         self.with_workspace(ws, |w, env| w.toggle_floating(&info, env));
         self.focus_window(Some(id));
+    }
+
+    /// Окно в фокусе — на всех столах своего монитора или обратно. Окно из
+    /// макета сначала всплывает: закреплённое бывает только плавающим. Ушло
+    /// обратно в макет (Mod+V) — открепилось само.
+    fn toggle_pin(&mut self) {
+        let ws = self.active;
+        let Some(id) = self.workspaces[ws].focused else {
+            return;
+        };
+        if self.pinned.remove(&id) {
+            debug!(id = id.0, "окно откреплено");
+        } else {
+            if !self.workspaces[ws].is_floating(id) {
+                self.toggle_floating();
+            }
+            self.pinned.insert(id);
+            debug!(id = id.0, "окно закреплено на всех столах");
+        }
+        self.relayout();
+    }
+
+    /// Монитор сменил стол `from` на `to`: закреплённые окна переезжают на
+    /// новый и стоят, где стояли.
+    fn carry_pinned(&mut self, from: usize, to: usize) {
+        let carried: Vec<WindowId> = self.workspaces[from]
+            .windows
+            .iter()
+            .copied()
+            .filter(|id| self.pinned.contains(id))
+            .collect();
+        for id in carried {
+            let info = self.info(id);
+            let kind = self.with_workspace(from, |ws, env| ws.remove(id, env));
+            self.with_workspace(to, |ws, env| ws.adopt(&info, env, kind));
+        }
     }
 
     /// Слои над окнами монитора. Полноэкранное окно закрывает панели (Top);
@@ -624,6 +717,7 @@ impl Alchemist {
         }
         self.animator.forget(id);
         self.forgetful.remove(&id);
+        self.pinned.remove(&id);
         let window = self.windows.remove(&id);
         self.geometries.remove(&id);
         if let Some(window) = &window {
@@ -715,6 +809,10 @@ impl Alchemist {
             Err(e) => warn!("сочетания не применены: {e:#}"),
         }
         self.focus_follows_mouse = config.input.focus_follows_mouse;
+        self.workspace_config = config.workspaces;
+        if let Ok(mut permissions) = self.permissions.write() {
+            *permissions = config.permissions;
+        }
         if keyboard_changed {
             let input = &config.input;
             let xkb = XkbConfig {
@@ -1477,8 +1575,9 @@ impl Alchemist {
             }
             Action::Quit => self.loop_signal.stop(),
             Action::SwitchVt(vt) => self.change_vt(vt),
-            Action::Workspace(index) => self.switch_workspace(index),
-            Action::MoveToWorkspace(index) => self.move_to_workspace(index),
+            Action::Workspace(target) => self.go_to_workspace(target),
+            Action::MoveToWorkspace(target, follow) => self.move_to_workspace(target, follow),
+            Action::Pin => self.toggle_pin(),
             Action::SetLayout(name) => self.set_layout(&name),
             Action::NextLayout => {
                 let current = &self.workspaces[self.active].layout;
@@ -1650,10 +1749,33 @@ impl Alchemist {
         Ok(())
     }
 
+    /// Номер стола `target` на мониторе в фокусе, с нуля.
+    fn workspace_number(&self, target: Target) -> Option<usize> {
+        let monitor = self.monitors.focused()?;
+        let occupied = |ws: usize| !self.workspaces[ws].windows.is_empty();
+        monitor.resolve(target, self.workspace_config.wrap, occupied)
+    }
+
+    fn go_to_workspace(&mut self, target: Target) {
+        let number = match (target, self.monitors.focused()) {
+            // Mod+N на открытом столе N — назад, если так велит конфиг.
+            (Target::Number(n), Some(m)) if n == m.current => self
+                .workspace_config
+                .back_and_forth
+                .then(|| self.workspace_number(Target::Back))
+                .flatten(),
+            _ => self.workspace_number(target),
+        };
+        if let Some(number) = number {
+            self.switch_workspace(number);
+        }
+    }
+
     fn switch_workspace(&mut self, number: usize) {
         let Some((from, to)) = self.monitors.show(number) else {
             return;
         };
+        self.carry_pinned(from, to);
         self.slide(from, to);
         self.hide_workspace(from);
         self.active = to;
@@ -1692,10 +1814,15 @@ impl Alchemist {
         self.animator.switched(&name, leaving, direction, now);
     }
 
-    /// Окно в фокусе — на стол номер `number` (с нуля) того же монитора.
-    fn move_to_workspace(&mut self, number: usize) {
+    /// Окно в фокусе — на стол `target` того же монитора. `follow` — стол
+    /// открывается следом (`None` — как в `[workspaces]`). Закреплённое
+    /// окно, которое так перенесли, открепляется: его место теперь там.
+    fn move_to_workspace(&mut self, target: Target, follow: Option<bool>) {
         let active = self.active;
         let Some(id) = self.workspaces[active].focused else {
+            return;
+        };
+        let Some(number) = self.workspace_number(target) else {
             return;
         };
         let Some(&index) = self
@@ -1708,6 +1835,7 @@ impl Alchemist {
         if index == active {
             return;
         }
+        self.pinned.remove(&id);
         let info = self.info(id);
         let kind = self.with_workspace(active, |ws, env| ws.remove(id, env));
         self.with_workspace(index, |ws, env| ws.add(&info, env, kind));
@@ -1717,7 +1845,12 @@ impl Alchemist {
         {
             self.space.unmap_elem(window);
         }
-        self.focus_window(self.workspaces[active].focused);
+        if follow.unwrap_or(self.workspace_config.follow) {
+            self.switch_workspace(number);
+            self.focus_window(Some(id));
+        } else {
+            self.focus_window(self.workspaces[active].focused);
+        }
     }
 
     fn set_layout(&mut self, name: &str) {
@@ -1838,6 +1971,8 @@ fn wants_to_float(window: &Window) -> bool {
 #[derive(Default)]
 pub struct ClientState {
     pub compositor_state: CompositorClientState,
+    /// Какая программа: для `[permissions]`.
+    pub identity: Identity,
 }
 
 impl ClientData for ClientState {

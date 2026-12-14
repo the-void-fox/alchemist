@@ -9,3 +9,6 @@ license.workspace = true
 [dependencies]
 alchemist-api.workspace = true
 serde.workspace = true
+
+[dev-dependencies]
+toml.workspace = true

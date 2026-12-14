@@ -28,6 +28,9 @@ pub struct RuleConfig {
     pub floating: Option<bool>,
     pub fullscreen: Option<bool>,
     pub maximized: Option<bool>,
+    /// На всех столах своего монитора (картинка в картинке). Окно при этом
+    /// плавает.
+    pub pin: Option<bool>,
     /// Место плавающего окна: отступ от края свободной части монитора
     /// (left или right, top или bottom; нет — посередине) и размер.
     pub left: Option<i32>,
@@ -65,6 +68,7 @@ pub struct Decision {
     pub monitor: Option<String>,
     pub floating: Option<bool>,
     pub cover: Option<Option<Cover>>,
+    pub pin: Option<bool>,
     /// Место, если окно плавает.
     pub fields: Fields,
     pub remember: Option<bool>,
@@ -138,6 +142,9 @@ impl Rules {
             }
             if let Some(floating) = c.floating {
                 decision.floating = Some(floating);
+            }
+            if let Some(pin) = c.pin {
+                decision.pin = Some(pin);
             }
             decision.fields.merge(&c.fields());
             if let Some(remember) = c.remember {

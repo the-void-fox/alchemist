@@ -11,6 +11,7 @@ mod input;
 mod ipc;
 mod memory;
 mod monitors;
+mod permissions;
 mod place;
 mod plugins;
 mod rules;
@@ -158,6 +159,8 @@ fn main() -> Result<()> {
         decorations: config.decorations,
         idle: config.idle,
         rules: rules::Rules::compile(&config.rules)?,
+        permissions: config.permissions,
+        workspaces: config.workspaces,
         source,
         table,
         nested,

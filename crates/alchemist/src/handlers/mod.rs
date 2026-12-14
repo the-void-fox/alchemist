@@ -7,9 +7,9 @@ pub mod session_lock;
 mod xdg_shell;
 
 use smithay::{
-    delegate_cursor_shape, delegate_data_device, delegate_idle_inhibit, delegate_idle_notify,
-    delegate_output, delegate_primary_selection, delegate_seat, delegate_viewporter,
-    delegate_xdg_activation, delegate_xdg_decoration,
+    delegate_cursor_shape, delegate_data_control, delegate_data_device, delegate_ext_data_control,
+    delegate_idle_inhibit, delegate_idle_notify, delegate_output, delegate_primary_selection,
+    delegate_seat, delegate_viewporter, delegate_xdg_activation, delegate_xdg_decoration,
     input::{Seat, SeatHandler, SeatState, pointer::CursorImageStatus},
     reexports::{
         wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode,
@@ -29,9 +29,11 @@ use smithay::{
                 ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
                 set_data_device_focus,
             },
+            ext_data_control,
             primary_selection::{
                 PrimarySelectionHandler, PrimarySelectionState, set_primary_focus,
             },
+            wlr_data_control,
         },
         shell::xdg::{ToplevelSurface, decoration::XdgDecorationHandler},
         tablet_manager::TabletSeatHandler,
@@ -88,6 +90,26 @@ impl PrimarySelectionHandler for Alchemist {
 }
 
 delegate_primary_selection!(Alchemist);
+
+// Буфер обмена без фокуса (data-control): менеджеры истории, wl-copy и
+// wl-paste. Кому из программ глобал виден — решает [permissions] clipboard
+// (permissions.rs). Новый вариант протокола и старый, wlr: программы знают
+// кто какой.
+impl wlr_data_control::DataControlHandler for Alchemist {
+    fn data_control_state(&self) -> &wlr_data_control::DataControlState {
+        &self.wlr_data_control_state
+    }
+}
+
+delegate_data_control!(Alchemist);
+
+impl ext_data_control::DataControlHandler for Alchemist {
+    fn data_control_state(&self) -> &ext_data_control::DataControlState {
+        &self.ext_data_control_state
+    }
+}
+
+delegate_ext_data_control!(Alchemist);
 
 // Обрезка и масштаб буфера (wp_viewporter): нужен satellite и видеоплеерам.
 delegate_viewporter!(Alchemist);

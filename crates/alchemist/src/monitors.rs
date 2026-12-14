@@ -4,6 +4,8 @@
 
 use alchemist_api::{Direction, Rect, WindowId, neighbor};
 
+use crate::binds::Target;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Monitor {
     /// Имя разъёма (DP-3, HDMI-A-1) или «winit».
@@ -16,6 +18,8 @@ pub struct Monitor {
     pub workspaces: Vec<usize>,
     /// Номер открытого стола, с нуля.
     pub current: usize,
+    /// Номер стола, открытого до него.
+    pub previous: Option<usize>,
 }
 
 impl Monitor {
@@ -27,6 +31,40 @@ impl Monitor {
     /// Номер его стола `ws`, с нуля.
     pub fn number_of(&self, ws: usize) -> Option<usize> {
         self.workspaces.iter().position(|&w| w == ws)
+    }
+
+    /// Номер стола `target`, с нуля; `None` — такого нет или это открытый.
+    /// `wrap` — за последним идёт первый; `occupied(ws)` — есть ли на столе
+    /// окна (для `next-occupied` и `prev-occupied`).
+    pub fn resolve(
+        &self,
+        target: Target,
+        wrap: bool,
+        occupied: impl Fn(usize) -> bool,
+    ) -> Option<usize> {
+        let count = self.workspaces.len();
+        match target {
+            Target::Number(n) => (n < count && n != self.current).then_some(n),
+            Target::Back => self.previous.filter(|&n| n < count && n != self.current),
+            Target::Step {
+                step,
+                occupied: skip_empty,
+            } => {
+                let mut n = self.current;
+                for _ in 1..count {
+                    n = match n.checked_add_signed(step) {
+                        Some(next) if next < count => next,
+                        _ if wrap && step > 0 => 0,
+                        _ if wrap => count - 1,
+                        _ => return None,
+                    };
+                    if !skip_empty || occupied(self.workspaces[n]) {
+                        return Some(n);
+                    }
+                }
+                None
+            }
+        }
     }
 }
 
@@ -50,6 +88,7 @@ impl Monitors {
             work: area,
             workspaces,
             current: 0,
+            previous: None,
         });
     }
 
@@ -142,6 +181,7 @@ impl Monitors {
             return None;
         }
         let from = monitor.workspace();
+        monitor.previous = Some(monitor.current);
         monitor.current = number;
         Some((from, monitor.workspace()))
     }
@@ -202,6 +242,29 @@ mod tests {
         assert_eq!(m.get(0).unwrap().workspace(), 1);
         assert_eq!(m.get(1).unwrap().number_of(10), Some(1));
         assert_eq!(m.show(42), None);
+    }
+
+    #[test]
+    fn relative_workspaces() {
+        let mut m = two();
+        let focused = |m: &Monitors| m.focused().unwrap().clone();
+        let step = |step, occupied| Target::Step { step, occupied };
+        let none = |_| false;
+        assert_eq!(focused(&m).resolve(step(1, false), false, none), Some(1));
+        // Перед первым — ничего, или последний, если по кругу.
+        assert_eq!(focused(&m).resolve(step(-1, false), false, none), None);
+        assert_eq!(focused(&m).resolve(step(-1, false), true, none), Some(8));
+        // Пустые пропускаются: окна только на столах 1 и 5.
+        let busy = |ws| ws == 0 || ws == 4;
+        assert_eq!(focused(&m).resolve(step(1, true), false, busy), Some(4));
+        assert_eq!(focused(&m).resolve(step(-1, true), false, busy), None);
+        assert_eq!(focused(&m).resolve(step(-1, true), true, busy), Some(4));
+        // Открытый стол — не цель; прошлого пока нет.
+        assert_eq!(focused(&m).resolve(Target::Number(0), false, none), None);
+        assert_eq!(focused(&m).resolve(Target::Back, false, none), None);
+        m.show(4);
+        m.show(2);
+        assert_eq!(focused(&m).resolve(Target::Back, false, none), Some(4));
     }
 
     #[test]
