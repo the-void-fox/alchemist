@@ -1,0 +1,400 @@
+//! Раскладка: группы — ряды и колонки — вкладываются друг в друга, в них
+//! стоят виджеты, распорки и разделители. Считает Taffy (flexbox).
+//!
+//! Отступы и промежутки по умолчанию берутся из темы (`[shape]`), так что
+//! плотность всех программ меняется в одном месте.
+
+use taffy::{
+    AlignItems, AvailableSpace, Dimension, FlexDirection, LengthPercentage, LengthPercentageAuto,
+    NodeId, Size, Style, TaffyTree,
+};
+use vello_cpu::kurbo::Rect;
+
+use crate::{theme::Shape, widget::Grow};
+
+/// Куда идёт группа.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dir {
+    /// Слева направо.
+    Row,
+    /// Сверху вниз.
+    Column,
+}
+
+/// Как соседи стоят поперёк группы.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Align {
+    Start,
+    Center,
+    End,
+    /// Растянуты на всю ширину колонки (высоту ряда), если сами не задали
+    /// размер.
+    Stretch,
+}
+
+/// Ряд или колонка. Что не задано, берётся из темы.
+#[derive(Clone, Debug)]
+pub struct Group {
+    pub(crate) dir: Dir,
+    gap: Option<f64>,
+    padding: Option<f64>,
+    align: Option<Align>,
+    grow: bool,
+    pub(crate) card: bool,
+    pub(crate) items: Vec<Item>,
+}
+
+impl Group {
+    pub fn row() -> Self {
+        Self::new(Dir::Row)
+    }
+
+    pub fn column() -> Self {
+        Self::new(Dir::Column)
+    }
+
+    fn new(dir: Dir) -> Self {
+        Self {
+            dir,
+            gap: None,
+            padding: None,
+            align: None,
+            grow: false,
+            card: false,
+            items: Vec::new(),
+        }
+    }
+
+    /// Промежуток между соседями. По умолчанию — `spacing` из темы.
+    pub fn gap(mut self, gap: f64) -> Self {
+        self.gap = Some(gap);
+        self
+    }
+
+    /// Отступ внутри по краям. По умолчанию 0, а у корня и карточки —
+    /// `padding` из темы.
+    pub fn padding(mut self, padding: f64) -> Self {
+        self.padding = Some(padding);
+        self
+    }
+
+    /// Как стоят соседи поперёк. По умолчанию в ряду — посередине, в
+    /// колонке — растянуты.
+    pub fn align(mut self, align: Align) -> Self {
+        self.align = Some(align);
+        self
+    }
+
+    /// Забрать свободное место у родителя.
+    pub fn grow(mut self) -> Self {
+        self.grow = true;
+        self
+    }
+
+    /// Карточка: подложка цвета `card` со скруглением и отступом внутри.
+    pub fn card(mut self) -> Self {
+        self.card = true;
+        self
+    }
+
+    /// Те же настройки, без содержимого.
+    pub(crate) fn settings(&self) -> Self {
+        Self {
+            items: Vec::new(),
+            ..self.clone()
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Item {
+    Widget(usize),
+    Group(usize),
+    /// Забирает свободное место: всё после неё — к дальнему краю.
+    Spacer,
+    /// Тонкая линия поперёк группы.
+    Separator,
+}
+
+/// Где что оказалось, в точках окна.
+#[derive(Debug, Default)]
+pub(crate) struct Placed {
+    pub widgets: Vec<Rect>,
+    pub groups: Vec<Rect>,
+    pub separators: Vec<Rect>,
+}
+
+/// Разложить: `groups[0]` — корень размером с окно; `sizes` и `grows` —
+/// по виджетам.
+pub(crate) fn compute(
+    groups: &[Group],
+    sizes: &[(f64, f64)],
+    grows: &[Grow],
+    shape: &Shape,
+    size: (f64, f64),
+) -> Placed {
+    let mut build = Build {
+        groups,
+        sizes,
+        grows,
+        shape,
+        tree: TaffyTree::new(),
+        group_nodes: vec![None; groups.len()],
+        children: vec![Vec::new(); groups.len()],
+        // Больше окна виджет не бывает: панель задаёт высоту, не он.
+        cap: {
+            let pad = 2.0 * groups[0].padding.unwrap_or(shape.padding);
+            ((size.0 - pad).max(0.0), (size.1 - pad).max(0.0))
+        },
+    };
+    let root = build.group(0, Some(size));
+    let mut placed = Placed {
+        widgets: vec![Rect::ZERO; sizes.len()],
+        groups: vec![Rect::ZERO; groups.len()],
+        separators: Vec::new(),
+    };
+    let space = Size {
+        width: AvailableSpace::Definite(size.0 as f32),
+        height: AvailableSpace::Definite(size.1 as f32),
+    };
+    if build.tree.compute_layout(root, space).is_ok() {
+        build.place(0, (0.0, 0.0), &mut placed);
+    }
+    placed
+}
+
+struct Build<'a> {
+    groups: &'a [Group],
+    sizes: &'a [(f64, f64)],
+    grows: &'a [Grow],
+    shape: &'a Shape,
+    tree: TaffyTree<()>,
+    group_nodes: Vec<Option<NodeId>>,
+    /// Узлы содержимого каждой группы, по порядку `items`.
+    children: Vec<Vec<NodeId>>,
+    cap: (f64, f64),
+}
+
+fn len(v: f64) -> LengthPercentage {
+    LengthPercentage::length(v as f32)
+}
+
+impl Build<'_> {
+    fn group(&mut self, g: usize, root: Option<(f64, f64)>) -> NodeId {
+        let groups = self.groups;
+        let group = &groups[g];
+        let mut children = Vec::with_capacity(group.items.len());
+        for item in &group.items {
+            let style = match *item {
+                Item::Widget(i) => {
+                    let (w, h) = self.sizes[i];
+                    let size = (w.min(self.cap.0), h.min(self.cap.1));
+                    leaf(size, self.grows[i], group.dir)
+                }
+                Item::Group(c) => {
+                    children.push(self.group(c, None));
+                    continue;
+                }
+                Item::Spacer => Style {
+                    flex_grow: 1.0,
+                    ..Style::default()
+                },
+                Item::Separator => separator(group.dir),
+            };
+            children.push(self.tree.new_leaf(style).expect("лист раскладки"));
+        }
+        let gap = len(group.gap.unwrap_or(self.shape.spacing));
+        let pad = len(group.padding.unwrap_or(if root.is_some() || group.card {
+            self.shape.padding
+        } else {
+            0.0
+        }));
+        let align = match group.align.unwrap_or(match group.dir {
+            Dir::Row => Align::Center,
+            Dir::Column => Align::Stretch,
+        }) {
+            Align::Start => AlignItems::START,
+            Align::Center => AlignItems::CENTER,
+            Align::End => AlignItems::END,
+            Align::Stretch => AlignItems::STRETCH,
+        };
+        let style = Style {
+            flex_direction: match group.dir {
+                Dir::Row => FlexDirection::Row,
+                Dir::Column => FlexDirection::Column,
+            },
+            align_items: align,
+            gap: Size {
+                width: gap,
+                height: gap,
+            },
+            padding: taffy::Rect {
+                left: pad,
+                right: pad,
+                top: pad,
+                bottom: pad,
+            },
+            flex_grow: if group.grow { 1.0 } else { 0.0 },
+            size: match root {
+                Some((w, h)) => Size {
+                    width: Dimension::length(w as f32),
+                    height: Dimension::length(h as f32),
+                },
+                None => Size::auto(),
+            },
+            ..Style::default()
+        };
+        let node = self
+            .tree
+            .new_with_children(style, &children)
+            .expect("группа раскладки");
+        self.group_nodes[g] = Some(node);
+        self.children[g] = children;
+        node
+    }
+
+    fn rect(&self, node: NodeId, origin: (f64, f64)) -> Rect {
+        let l = self.tree.layout(node).expect("посчитано");
+        let x = origin.0 + f64::from(l.location.x);
+        let y = origin.1 + f64::from(l.location.y);
+        Rect::new(
+            x,
+            y,
+            x + f64::from(l.size.width),
+            y + f64::from(l.size.height),
+        )
+    }
+
+    fn place(&self, g: usize, origin: (f64, f64), out: &mut Placed) {
+        let Some(node) = self.group_nodes[g] else {
+            return;
+        };
+        let rect = self.rect(node, origin);
+        out.groups[g] = rect;
+        let inner = (rect.x0, rect.y0);
+        for (item, &child) in self.groups[g].items.iter().zip(&self.children[g]) {
+            match *item {
+                Item::Widget(i) => out.widgets[i] = self.rect(child, inner),
+                Item::Group(c) => self.place(c, inner, out),
+                Item::Separator => out.separators.push(self.rect(child, inner)),
+                Item::Spacer => {}
+            }
+        }
+    }
+}
+
+/// Виджет: свой размер; если растёт — вдоль группы забирает свободное
+/// место, поперёк — растягивается.
+fn leaf((w, h): (f64, f64), grow: Grow, dir: Dir) -> Style {
+    let (along, across) = match dir {
+        Dir::Row => (grow.x, grow.y),
+        Dir::Column => (grow.y, grow.x),
+    };
+    let mut style = Style {
+        size: Size {
+            width: Dimension::length(w as f32),
+            height: Dimension::length(h as f32),
+        },
+        flex_shrink: 0.0,
+        ..Style::default()
+    };
+    if along {
+        style.flex_grow = 1.0;
+        style.flex_shrink = 1.0;
+    }
+    if across {
+        style.align_self = Some(AlignItems::STRETCH);
+        match dir {
+            Dir::Row => {
+                style.size.height = Dimension::auto();
+                style.min_size.height = LengthPercentageAuto::length(h as f32);
+            }
+            Dir::Column => {
+                style.size.width = Dimension::auto();
+                style.min_size.width = LengthPercentageAuto::length(w as f32);
+            }
+        }
+    }
+    style
+}
+
+/// Разделитель: линия в точку толщиной поперёк группы.
+fn separator(dir: Dir) -> Style {
+    let (width, height) = match dir {
+        Dir::Row => (Dimension::length(1.0), Dimension::auto()),
+        Dir::Column => (Dimension::auto(), Dimension::length(1.0)),
+    };
+    Style {
+        size: Size { width, height },
+        align_self: Some(AlignItems::STRETCH),
+        flex_shrink: 0.0,
+        ..Style::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shape() -> Shape {
+        Shape {
+            radius: 8.0,
+            padding: 6.0,
+            spacing: 8.0,
+        }
+    }
+
+    #[test]
+    fn nested_column_in_a_row() {
+        // Корень-колонка: ряд (кнопка, распорка, кнопка), разделитель,
+        // ползунок, который растягивается поперёк.
+        let mut root = Group::column();
+        root.items = vec![Item::Group(1), Item::Separator, Item::Widget(2)];
+        let mut row = Group::row();
+        row.items = vec![Item::Widget(0), Item::Spacer, Item::Widget(1)];
+        let sizes = [(50.0, 20.0), (60.0, 20.0), (100.0, 16.0)];
+        let grows = [Grow::NONE, Grow::NONE, Grow::X];
+        let placed = compute(&[root, row], &sizes, &grows, &shape(), (300.0, 200.0));
+        let [a, b, slider] = placed.widgets[..] else {
+            panic!()
+        };
+        assert_eq!((a.x0, a.y0), (6.0, 6.0));
+        // Распорка отодвинула вторую кнопку к правому краю.
+        assert_eq!(b.x1, 300.0 - 6.0);
+        // Разделитель — на всю ширину колонки, между рядом и ползунком.
+        let line = placed.separators[0];
+        assert_eq!((line.x0, line.x1, line.height()), (6.0, 294.0, 1.0));
+        assert_eq!(line.y0, a.y1 + 8.0);
+        assert_eq!(slider.y0, line.y1 + 8.0);
+        assert_eq!((slider.x0, slider.x1), (6.0, 294.0));
+    }
+
+    #[test]
+    fn card_has_padding_and_grow_takes_the_rest() {
+        let mut root = Group::column();
+        root.items = vec![Item::Widget(0), Item::Group(1)];
+        let mut card = Group::column().card().grow();
+        card.items = vec![Item::Widget(1)];
+        let sizes = [(40.0, 20.0), (40.0, 30.0)];
+        let grows = [Grow::NONE, Grow::BOTH];
+        let placed = compute(&[root, card], &sizes, &grows, &shape(), (200.0, 200.0));
+        let card = placed.groups[1];
+        assert_eq!((card.y0, card.y1), (6.0 + 20.0 + 8.0, 194.0));
+        let list = placed.widgets[1];
+        assert_eq!(list, card.inset(-6.0));
+    }
+
+    #[test]
+    fn panel_row_caps_tall_widgets() {
+        let mut root = Group::row();
+        root.items = vec![Item::Widget(0)];
+        let placed = compute(
+            &[root],
+            &[(30.0, 50.0)],
+            &[Grow::NONE],
+            &shape(),
+            (300.0, 40.0),
+        );
+        assert_eq!(placed.widgets[0].height(), 28.0);
+    }
+}

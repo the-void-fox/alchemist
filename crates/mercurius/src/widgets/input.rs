@@ -12,7 +12,7 @@ use vello_cpu::kurbo::{Point, Rect};
 use crate::{
     paint::Painter,
     theme::Rgba,
-    widget::{Cx, Input, Key, KeyName, Response, Widget},
+    widget::{Cx, Grow, Input, Key, KeyName, Response, Widget},
 };
 
 pub struct TextInput {
@@ -28,6 +28,7 @@ pub struct TextInput {
     /// Мышь нажата в поле и тянет выделение.
     selecting: bool,
     width: f64,
+    grow: bool,
     /// Насколько текст уехал влево, чтобы курсор был виден.
     scroll: f64,
     hover: Tween,
@@ -46,10 +47,17 @@ impl TextInput {
             focused: false,
             selecting: false,
             width: 220.0,
+            grow: false,
             scroll: 0.0,
             hover: Tween::new(0.0),
             focus: Tween::new(0.0),
         }
+    }
+
+    /// Растягиваться в ширину, если есть место.
+    pub fn grow(mut self) -> Self {
+        self.grow = true;
+        self
     }
 
     pub fn text(&self) -> String {
@@ -113,6 +121,9 @@ impl Widget for TextInput {
     }
     fn id(&self) -> &str {
         &self.id
+    }
+    fn grow(&self) -> Grow {
+        if self.grow { Grow::X } else { Grow::NONE }
     }
     fn measure(&mut self, cx: &mut Cx) -> (f64, f64) {
         self.style(cx);

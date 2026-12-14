@@ -12,14 +12,13 @@
 use std::time::Duration;
 
 use accesskit::{Action, ActionRequest, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
-use taffy::{
-    AlignItems, AvailableSpace, Dimension, FlexDirection, LengthPercentage, Size, Style, TaffyTree,
-};
 use transmutatio::Tween;
 use vello_cpu::kurbo::{Point, Rect};
 
 use crate::{
     dnd::Drag,
+    icons::Icons,
+    layout::{self, Group, Item},
     paint::Painter,
     text::Fonts,
     theme::Theme,
@@ -29,8 +28,15 @@ use crate::{
 pub struct Ui {
     pub theme: Theme,
     fonts: Fonts,
+    icons: Icons,
     widgets: Vec<Box<dyn Widget>>,
     rects: Vec<Rect>,
+    /// Группы: `groups[0]` — корень, размером с окно.
+    groups: Vec<Group>,
+    group_rects: Vec<Rect>,
+    separators: Vec<Rect>,
+    /// Куда идут новые виджеты: группы, которые сейчас строятся.
+    open: Vec<usize>,
     size: (f64, f64),
     hover: Option<usize>,
     pressed: Option<usize>,
@@ -57,11 +63,17 @@ pub struct Ui {
 
 impl Ui {
     pub fn new(theme: Theme, title: &str) -> Self {
+        let icons = Icons::new(&theme.icons.theme);
         Self {
             theme,
             fonts: Fonts::new(),
+            icons,
             widgets: Vec::new(),
             rects: Vec::new(),
+            groups: vec![Group::row()],
+            group_rects: Vec::new(),
+            separators: Vec::new(),
+            open: vec![0],
             size: (0.0, 0.0),
             hover: None,
             pressed: None,
@@ -79,10 +91,57 @@ impl Ui {
         }
     }
 
+    /// Корень — ряд (панель) по умолчанию; для окна — обычно колонка.
+    pub fn root(mut self, group: Group) -> Self {
+        let items = std::mem::take(&mut self.groups[0].items);
+        self.groups[0] = group.settings();
+        self.groups[0].items = items;
+        self.stale = true;
+        self
+    }
+
+    fn add(&mut self, item: Item) {
+        let current = *self.open.last().expect("корень открыт всегда");
+        self.groups[current].items.push(item);
+        self.stale = true;
+    }
+
+    /// Виджет — в группу, которая сейчас строится (сначала это корень).
     pub fn push(&mut self, widget: impl Widget) -> &mut Self {
+        self.add(Item::Widget(self.widgets.len()));
         self.widgets.push(Box::new(widget));
         self.rings.push(Tween::new(0.0));
-        self.stale = true;
+        self
+    }
+
+    /// Группа: всё, что `build` добавит, окажется в ней.
+    pub fn group(&mut self, group: Group, build: impl FnOnce(&mut Self)) -> &mut Self {
+        let g = self.groups.len();
+        self.add(Item::Group(g));
+        self.groups.push(group.settings());
+        self.open.push(g);
+        build(self);
+        self.open.pop();
+        self
+    }
+
+    pub fn row(&mut self, build: impl FnOnce(&mut Self)) -> &mut Self {
+        self.group(Group::row(), build)
+    }
+
+    pub fn column(&mut self, build: impl FnOnce(&mut Self)) -> &mut Self {
+        self.group(Group::column(), build)
+    }
+
+    /// Распорка: забирает свободное место, всё после неё — к дальнему краю.
+    pub fn spacer(&mut self) -> &mut Self {
+        self.add(Item::Spacer);
+        self
+    }
+
+    /// Тонкая линия поперёк группы.
+    pub fn separator(&mut self) -> &mut Self {
+        self.add(Item::Separator);
         self
     }
 
@@ -100,6 +159,7 @@ impl Ui {
             Cx {
                 theme: &self.theme,
                 fonts: &mut self.fonts,
+                icons: &mut self.icons,
                 now,
                 drag: &mut self.drag,
                 clipboard: &mut self.clipboard,
@@ -115,78 +175,21 @@ impl Ui {
         }
     }
 
-    /// Ряд слева направо: отступы и промежутки из темы, по высоте —
-    /// посередине.
+    /// Разложить по группам (см. `layout`), если что-то поменялось.
     fn layout(&mut self, now: Duration) {
         if !self.stale {
             return;
         }
         self.stale = false;
-        let (width, height) = self.size;
         let shape = self.theme.shape.clone();
+        let size = self.size;
         let (mut cx, widgets) = self.cx(now);
-        let mut tree: TaffyTree<()> = TaffyTree::new();
-        let mut children = Vec::with_capacity(widgets.len());
-        // Выше ряда виджет не бывает: панель задаёт высоту, не он.
-        let inner = (height - 2.0 * shape.padding).max(0.0);
-        for widget in widgets.iter_mut() {
-            let (w, h) = widget.measure(&mut cx);
-            let h = h.min(inner);
-            let style = Style {
-                size: Size {
-                    width: Dimension::length(w as f32),
-                    height: Dimension::length(h as f32),
-                },
-                flex_grow: if widget.grows() { 1.0 } else { 0.0 },
-                flex_shrink: if widget.grows() { 1.0 } else { 0.0 },
-                ..Style::default()
-            };
-            children.push(tree.new_leaf(style).expect("лист раскладки"));
-        }
-        let pad = LengthPercentage::length(shape.padding as f32);
-        let root = tree
-            .new_with_children(
-                Style {
-                    flex_direction: FlexDirection::Row,
-                    align_items: AlignItems::CENTER,
-                    gap: Size {
-                        width: LengthPercentage::length(shape.spacing as f32),
-                        height: LengthPercentage::length(0.0),
-                    },
-                    padding: taffy::Rect {
-                        left: pad,
-                        right: pad,
-                        top: pad,
-                        bottom: pad,
-                    },
-                    size: Size {
-                        width: Dimension::length(width as f32),
-                        height: Dimension::length(height as f32),
-                    },
-                    ..Style::default()
-                },
-                &children,
-            )
-            .expect("корень раскладки");
-        let space = Size {
-            width: AvailableSpace::Definite(width as f32),
-            height: AvailableSpace::Definite(height as f32),
-        };
-        if tree.compute_layout(root, space).is_err() {
-            return;
-        }
-        self.rects = children
-            .iter()
-            .map(|&node| {
-                let l = tree.layout(node).expect("посчитано выше");
-                Rect::new(
-                    f64::from(l.location.x),
-                    f64::from(l.location.y),
-                    f64::from(l.location.x + l.size.width),
-                    f64::from(l.location.y + l.size.height),
-                )
-            })
-            .collect();
+        let sizes: Vec<(f64, f64)> = widgets.iter_mut().map(|w| w.measure(&mut cx)).collect();
+        let grows: Vec<_> = widgets.iter().map(|w| w.grow()).collect();
+        let placed = layout::compute(&self.groups, &sizes, &grows, &shape, size);
+        self.rects = placed.widgets;
+        self.group_rects = placed.groups;
+        self.separators = placed.separators;
     }
 
     pub fn paint(&mut self, painter: &mut Painter, now: Duration) {
@@ -194,6 +197,15 @@ impl Ui {
         let (w, h) = self.size;
         let background = self.theme.colors.background;
         painter.fill(Rect::new(0.0, 0.0, w, h), 0.0, background);
+        let c = &self.theme.colors;
+        for (group, rect) in self.groups.iter().zip(&self.group_rects) {
+            if group.card {
+                painter.fill(*rect, self.theme.shape.radius, c.card);
+            }
+        }
+        for line in &self.separators {
+            painter.fill(*line, 0.0, c.separator);
+        }
         let rects = self.rects.clone();
         let (mut cx, widgets) = self.cx(now);
         for (widget, rect) in widgets.iter_mut().zip(&rects) {
@@ -305,13 +317,30 @@ impl Ui {
         let mut nodes = Vec::with_capacity(self.widgets.len() + 1);
         let mut children = Vec::with_capacity(self.widgets.len());
         for (i, (widget, rect)) in self.widgets.iter().zip(&self.rects).enumerate() {
-            let id = NodeId(i as u64 + 1);
+            let id = widget_node(i);
             children.push(id);
             let mut node = widget.access(*rect);
             if widget.focusable() {
                 node.add_action(Action::Focus);
             }
+            let parts = widget.access_children(*rect);
+            if !parts.is_empty() {
+                node.set_children(
+                    (0..parts.len())
+                        .map(|j| part_node(i, j))
+                        .collect::<Vec<_>>(),
+                );
+                if let Some(j) = widget.access_active() {
+                    node.set_active_descendant(part_node(i, j));
+                }
+            }
             nodes.push((id, node));
+            nodes.extend(
+                parts
+                    .into_iter()
+                    .enumerate()
+                    .map(|(j, n)| (part_node(i, j), n)),
+            );
         }
         root.set_children(children);
         nodes.push((NodeId(0), root));
@@ -322,7 +351,7 @@ impl Ui {
             nodes,
             tree: Some(tree),
             tree_id: TreeId::ROOT,
-            focus: self.focused.map_or(NodeId(0), |i| NodeId(i as u64 + 1)),
+            focus: self.focused.map_or(NodeId(0), widget_node),
         }
     }
 
@@ -332,9 +361,14 @@ impl Ui {
         request: &ActionRequest,
         now: Duration,
     ) -> Option<(String, Response)> {
-        let i = usize::try_from(request.target_node.0)
-            .ok()?
-            .checked_sub(1)?;
+        let (i, part) = node_target(request.target_node)?;
+        if let Some(j) = part {
+            let (mut cx, widgets) = self.cx(now);
+            let widget = widgets.get_mut(i)?;
+            let response = widget.child_action(&mut cx, j, request)?;
+            self.stale = true;
+            return Some((self.widgets[i].id().to_owned(), response));
+        }
         if request.action == Action::Focus {
             if self.widgets.get(i)?.focusable() {
                 self.focus_visible = true;
@@ -520,6 +554,28 @@ impl Ui {
     pub fn paint_drag_icon(&mut self, painter: &mut Painter, drag: &Drag, now: Duration) {
         let (mut cx, _) = self.cx(now);
         crate::dnd::paint_icon(&mut cx, painter, drag);
+    }
+}
+
+/// Узлы диктора: 0 — окно, виджет `i` — `i + 1`, часть `j` виджета `i` —
+/// `(i + 1) << 32 | (j + 1)`.
+fn widget_node(i: usize) -> NodeId {
+    NodeId(i as u64 + 1)
+}
+
+fn part_node(i: usize, j: usize) -> NodeId {
+    NodeId(((i as u64 + 1) << 32) | (j as u64 + 1))
+}
+
+/// Чей узел: виджет и, если это его часть, её номер.
+fn node_target(node: NodeId) -> Option<(usize, Option<usize>)> {
+    let high = node.0 >> 32;
+    let low = node.0 & 0xffff_ffff;
+    if high == 0 {
+        Some((usize::try_from(low.checked_sub(1)?).ok()?, None))
+    } else {
+        let i = usize::try_from(high - 1).ok()?;
+        Some((i, Some(usize::try_from(low.checked_sub(1)?).ok()?)))
     }
 }
 

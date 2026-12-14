@@ -16,6 +16,9 @@ accent-text = "#111115"
 focus = "#c9a43a"
 # Выделенный текст в поле ввода.
 selection = "#c9a43a66"
+# Подложка карточки (группы с .card()) и линия-разделитель.
+card = "#17171d"
+separator = "#2a2a34"
 
 [font]
 # Семейство или список, как в CSS: "Inter, sans-serif".
@@ -27,6 +30,14 @@ radius = 8.0
 padding = 6.0
 spacing = 8.0
 
+[icons]
+# Тема значков freedesktop (каталог в /usr/share/icons или
+# ~/.local/share/icons): Adwaita, Papirus, Papirus-Dark… Чего в ней нет —
+# ищется у тем, от которых она наследует, и в hicolor.
+theme = "Adwaita"
+# Размер значка в логических точках.
+size = 16.0
+
 # Анимации — слоями, каждый следующий главнее предыдущего:
 #
 #   default  →  вид ("button")  →  вид.что ("button.hover")  →  "#id"  →  "#id.что"
@@ -36,11 +47,18 @@ spacing = 8.0
 # [x1, y1, x2, y2]), slowdown (замедлить, чтобы разглядеть). Чего в слое нет —
 # берётся из слоя выше.
 #
-# Что анимируется сейчас: button.hover, button.press, slider.hover, slider.move,
-# chip.hover, chip.press, drop.hover (подсветка места, куда бросают),
-# input.hover, input.focus (граница поля) и вид.focus у всего, что берёт
-# фокус: рамка фокуса — button.focus, slider.focus, chip.focus, drop.focus,
-# input.focus.
+# Что анимируется сейчас:
+#   button.hover, button.press          кнопка
+#   slider.hover, slider.move           ползунок
+#   toggle.hover, toggle.move           переключатель
+#   checkbox.hover, checkbox.check      флажок (галочка дорисовывается)
+#   choice.hover, choice.move           выбор (подсветка переезжает)
+#   progress.move                       полоса
+#   list.scroll                         прокрутка списка
+#   input.hover, input.focus            поле ввода (граница)
+#   chip.hover, chip.press, drop.hover  перетаскивание
+# И вид.focus у всего, что берёт фокус, — рамка фокуса: button.focus,
+# toggle.focus, list.focus и так далее.
 [motion.default]
 duration = 140
 curve = "ease-out-cubic"

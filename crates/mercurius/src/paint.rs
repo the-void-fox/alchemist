@@ -4,7 +4,7 @@
 use parley::{Layout, PositionedLayoutItem};
 use vello_cpu::{
     Glyph, Pixmap, PixmapMut, RenderContext, Resources,
-    kurbo::{Affine, Rect, RoundedRect, Shape, Stroke},
+    kurbo::{Affine, BezPath, Cap, Join, Point, Rect, RoundedRect, Shape, Stroke},
 };
 
 use crate::theme::Rgba;
@@ -51,6 +51,49 @@ impl Painter {
         self.ctx.set_stroke(Stroke::new(width));
         let path = RoundedRect::from_rect(rect, radius).to_path(0.1);
         self.ctx.stroke_path(&path);
+    }
+
+    /// Ломаная с круглыми концами: галочка, стрелка.
+    pub fn polyline(&mut self, points: &[Point], width: f64, color: Rgba) {
+        let mut path = BezPath::new();
+        for (i, &p) in points.iter().enumerate() {
+            if i == 0 {
+                path.move_to(p);
+            } else {
+                path.line_to(p);
+            }
+        }
+        self.ctx.set_paint(color.color());
+        self.ctx.set_stroke(
+            Stroke::new(width)
+                .with_caps(Cap::Round)
+                .with_join(Join::Round),
+        );
+        self.ctx.stroke_path(&path);
+    }
+
+    /// Залить готовый путь.
+    pub fn fill_path(&mut self, path: &BezPath, color: Rgba) {
+        self.fill_path_rule(path, color, false);
+    }
+
+    /// Залить путь; `even_odd` — правило «чёт-нечет» (дыры в фигурах SVG).
+    pub fn fill_path_rule(&mut self, path: &BezPath, color: Rgba, even_odd: bool) {
+        self.ctx.set_paint(color.color());
+        if even_odd {
+            self.ctx.set_fill_rule(vello_cpu::peniko::Fill::EvenOdd);
+        }
+        self.ctx.fill_path(path);
+        if even_odd {
+            self.ctx.set_fill_rule(vello_cpu::peniko::Fill::NonZero);
+        }
+    }
+
+    /// Обвести готовый путь.
+    pub fn stroke_path(&mut self, path: &BezPath, stroke: Stroke, color: Rgba) {
+        self.ctx.set_paint(color.color());
+        self.ctx.set_stroke(stroke);
+        self.ctx.stroke_path(path);
     }
 
     /// Рисовать только внутри `rect`: длинный текст не залезет к соседям.

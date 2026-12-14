@@ -19,3 +19,4 @@ taffy = "0.16.1"
 anyhow = "1.0.105"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+usvg = { version = "0.51", default-features = false }

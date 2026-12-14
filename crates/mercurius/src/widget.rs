@@ -16,16 +16,32 @@ use vello_cpu::kurbo::{Point, Rect};
 
 use crate::{
     dnd::Drag,
+    icons::Icons,
     paint::Painter,
     text::Fonts,
     theme::{Rgba, Theme},
 };
+
+/// Куда виджет растягивается, если в группе есть место: `x` — в ширину,
+/// `y` — в высоту.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Grow {
+    pub x: bool,
+    pub y: bool,
+}
+
+impl Grow {
+    pub const NONE: Self = Self { x: false, y: false };
+    pub const X: Self = Self { x: true, y: false };
+    pub const BOTH: Self = Self { x: true, y: true };
+}
 
 /// Что виджету нужно, чтобы считать и рисовать.
 pub struct Cx<'a> {
     pub theme: &'a Theme,
     pub fonts: &'a mut Fonts,
     pub now: Duration,
+    pub icons: &'a mut Icons,
     pub(crate) drag: &'a mut Option<Drag>,
     pub(crate) clipboard: &'a mut Clipboard,
 }
@@ -185,6 +201,12 @@ pub enum Response {
     Submitted(String),
     /// На виджет бросили текст (или список файлов, `text/uri-list`).
     Dropped(String),
+    /// Переключатель или флажок: включён ли теперь.
+    Toggled(bool),
+    /// Выбран пункт: в выборе, в списке.
+    Selected(usize),
+    /// Пункт списка открыли: Enter или двойной щелчок.
+    Activated(usize),
 }
 
 pub trait Widget: Any {
@@ -193,9 +215,9 @@ pub trait Widget: Any {
     fn id(&self) -> &str;
     /// Желаемый размер в логических точках.
     fn measure(&mut self, cx: &mut Cx) -> (f64, f64);
-    /// Забирает свободное место в ряду.
-    fn grows(&self) -> bool {
-        false
+    /// Куда растягивается, если рядом есть место.
+    fn grow(&self) -> Grow {
+        Grow::NONE
     }
     fn paint(&mut self, cx: &mut Cx, painter: &mut Painter, rect: Rect);
     fn input(&mut self, cx: &mut Cx, rect: Rect, input: Input) -> Option<Response>;
@@ -226,6 +248,24 @@ pub trait Widget: Any {
     /// Над виджетом держат то, что он примет (или увели).
     fn drag_over(&mut self, _cx: &mut Cx, _over: bool) {}
     fn drop_data(&mut self, _cx: &mut Cx, _mime: &str, _data: &[u8]) -> Option<Response> {
+        None
+    }
+    /// Части виджета для диктора: пункты выбора, строки списка.
+    fn access_children(&self, _rect: Rect) -> Vec<Node> {
+        Vec::new()
+    }
+    /// Какая часть сейчас активна (выбранная строка) — на неё диктор и
+    /// смотрит, пока фокус у виджета.
+    fn access_active(&self) -> Option<usize> {
+        None
+    }
+    /// Просьба диктора к части виджета.
+    fn child_action(
+        &mut self,
+        _cx: &mut Cx,
+        _child: usize,
+        _request: &ActionRequest,
+    ) -> Option<Response> {
         None
     }
     fn as_any_mut(&mut self) -> &mut dyn Any;

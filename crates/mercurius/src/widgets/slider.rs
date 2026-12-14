@@ -9,7 +9,7 @@ use vello_cpu::kurbo::Rect;
 use crate::{
     paint::Painter,
     theme::Rgba,
-    widget::{Cx, Input, Key, KeyName, Response, Widget, bounds},
+    widget::{Cx, Grow, Input, Key, KeyName, Response, Widget, bounds},
 };
 
 pub struct Slider {
@@ -83,8 +83,8 @@ impl Widget for Slider {
             f64::from(cx.theme.font.size) + cx.theme.shape.padding * 2.0,
         )
     }
-    fn grows(&self) -> bool {
-        true
+    fn grow(&self) -> Grow {
+        Grow::X
     }
     fn paint(&mut self, cx: &mut Cx, painter: &mut Painter, rect: Rect) {
         let c = &cx.theme.colors;

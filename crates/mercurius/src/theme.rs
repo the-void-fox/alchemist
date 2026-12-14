@@ -14,6 +14,7 @@ pub struct Theme {
     pub colors: Colors,
     pub font: Font,
     pub shape: Shape,
+    pub icons: IconTheme,
     /// Анимации по слоям: `default`, вид, вид.что, `#id`, `#id.что`.
     pub motion: BTreeMap<String, MotionConfig>,
 }
@@ -31,6 +32,8 @@ pub struct Colors {
     pub accent_text: Rgba,
     pub focus: Rgba,
     pub selection: Rgba,
+    pub card: Rgba,
+    pub separator: Rgba,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -38,6 +41,15 @@ pub struct Colors {
 pub struct Font {
     pub family: String,
     pub size: f32,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct IconTheme {
+    /// Тема значков freedesktop: Adwaita, Papirus…
+    pub theme: String,
+    /// Размер значка в логических точках.
+    pub size: f64,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -129,6 +141,13 @@ impl Rgba {
     }
 
     /// Между `self` и `other`: `t` = 0 — свой, 1 — чужой.
+    /// Прозрачнее: `t` = 1 — как есть, 0 — совсем не видно.
+    pub fn fade(self, t: f64) -> Self {
+        let mut c = self;
+        c.0[3] = (f64::from(c.0[3]) * t.clamp(0.0, 1.0)).round() as u8;
+        c
+    }
+
     pub fn mix(self, other: Self, t: f64) -> Self {
         let t = t.clamp(0.0, 1.0);
         let mut out = [0; 4];
