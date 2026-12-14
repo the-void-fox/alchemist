@@ -224,6 +224,9 @@ impl Widget for Checkbox {
     fn id(&self) -> &str {
         &self.switch.id
     }
+    fn theme_changed(&mut self) {
+        self.layout = None;
+    }
     fn measure(&mut self, cx: &mut Cx) -> (f64, f64) {
         let side = Self::side(cx);
         let gap = cx.theme.shape.padding;

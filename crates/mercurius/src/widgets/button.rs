@@ -91,6 +91,9 @@ impl Widget for Button {
     fn id(&self) -> &str {
         &self.id
     }
+    fn theme_changed(&mut self) {
+        self.layout = None;
+    }
     fn measure(&mut self, cx: &mut Cx) -> (f64, f64) {
         let pad = cx.theme.shape.padding;
         let (icon, gap, text) = self.content(cx);

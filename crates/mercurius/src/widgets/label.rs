@@ -68,6 +68,9 @@ impl Widget for Label {
     fn id(&self) -> &str {
         &self.id
     }
+    fn theme_changed(&mut self) {
+        self.layout = None;
+    }
     fn measure(&mut self, cx: &mut Cx) -> (f64, f64) {
         let reserved = match &self.reserve {
             Some(widest) => cx.text(widest, Rgba::default()).width(),

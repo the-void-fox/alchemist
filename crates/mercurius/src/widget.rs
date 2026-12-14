@@ -207,6 +207,9 @@ pub enum Response {
     Selected(usize),
     /// Пункт списка открыли: Enter или двойной щелчок.
     Activated(usize),
+    /// Тема поменялась на ходу (файл темы, Соль, новая система). Приходит
+    /// программе с пустым именем: перечитать то, что от темы зависит.
+    ThemeChanged,
 }
 
 pub trait Widget: Any {
@@ -215,6 +218,8 @@ pub trait Widget: Any {
     fn id(&self) -> &str;
     /// Желаемый размер в логических точках.
     fn measure(&mut self, cx: &mut Cx) -> (f64, f64);
+    /// Тема поменялась: забыть то, что свёрстано по старой (текст).
+    fn theme_changed(&mut self) {}
     /// Куда растягивается, если рядом есть место.
     fn grow(&self) -> Grow {
         Grow::NONE

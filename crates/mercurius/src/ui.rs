@@ -21,7 +21,7 @@ use crate::{
     layout::{self, Group, Item},
     paint::Painter,
     text::Fonts,
-    theme::Theme,
+    theme::{Theme, ThemeSource},
     widget::{Clipboard, Cx, DropTarget, Input, Key, KeyName, PasteTarget, Response, Widget},
 };
 
@@ -59,6 +59,8 @@ pub struct Ui {
     rings: Vec<Tween>,
     clipboard: Clipboard,
     paste_target: Option<usize>,
+    /// Откуда тема, чтобы менять её на ходу; забирает shell.
+    source: Option<ThemeSource>,
 }
 
 impl Ui {
@@ -88,7 +90,36 @@ impl Ui {
             rings: Vec::new(),
             clipboard: Clipboard::default(),
             paste_target: None,
+            source: None,
         }
+    }
+
+    /// Менять тему на ходу: когда меняется любой её слой (файл темы,
+    /// выбор в Соли, система после `rebuild switch`), программа
+    /// перерисовывается с новой и получает [`Response::ThemeChanged`].
+    pub fn follow(mut self, source: ThemeSource) -> Self {
+        self.source = Some(source);
+        self
+    }
+
+    pub(crate) fn take_source(&mut self) -> Option<ThemeSource> {
+        self.source.take()
+    }
+
+    /// Новая тема: виджеты верстаются по ней заново. `false` — она та же.
+    pub fn set_theme(&mut self, theme: Theme) -> bool {
+        if theme == self.theme {
+            return false;
+        }
+        if theme.icons.theme != self.theme.icons.theme {
+            self.icons = Icons::new(&theme.icons.theme);
+        }
+        self.theme = theme;
+        for widget in &mut self.widgets {
+            widget.theme_changed();
+        }
+        self.stale = true;
+        true
     }
 
     /// Корень — ряд (панель) по умолчанию; для окна — обычно колонка.
@@ -666,6 +697,26 @@ mod tests {
     fn center(ui: &mut Ui, i: usize) -> Point {
         ui.layout(Duration::ZERO);
         ui.rects[i].center()
+    }
+
+    #[test]
+    fn new_theme_relays_text() {
+        let mut ui = demo(Theme::default());
+        ui.layout(Duration::ZERO);
+        let small = ui.rects[0];
+        assert!(
+            !ui.set_theme(Theme::default()),
+            "та же тема — ничего не делать"
+        );
+        let big = Theme::parse(Some("[font]\nsize = 26.0\n")).unwrap();
+        assert!(ui.set_theme(big));
+        ui.layout(Duration::ZERO);
+        let large = ui.rects[0];
+        // Текст «OK» вдвое крупнее; поля кнопки те же, высоту держит панель.
+        assert!(
+            large.width() > small.width() + 10.0,
+            "{small:?} → {large:?}"
+        );
     }
 
     #[test]

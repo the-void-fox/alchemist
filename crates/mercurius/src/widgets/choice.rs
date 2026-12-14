@@ -102,6 +102,9 @@ impl Widget for Choice {
     fn id(&self) -> &str {
         &self.id
     }
+    fn theme_changed(&mut self) {
+        self.layouts.iter_mut().for_each(|layout| *layout = None);
+    }
     fn measure(&mut self, cx: &mut Cx) -> (f64, f64) {
         self.ensure(cx);
         let pad = cx.theme.shape.padding;

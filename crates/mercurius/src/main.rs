@@ -1,5 +1,5 @@
 //! `mercurius` — программы на Mercurius в одном бинаре, как busybox: одна
-//! копия кода на диске и в памяти. Пока — одна роль, `demo`.
+//! копия кода на диске и в памяти. Пока роли две: `demo` и `gallery`.
 
 use std::path::PathBuf;
 
@@ -7,7 +7,7 @@ use anyhow::{Result, bail};
 use mercurius::{
     layout::Group,
     shell::{PanelSpec, WindowSpec, run_panel, run_window},
-    theme::Theme,
+    theme::{Rgba, ThemeSource},
     ui::Ui,
     widget::Response,
     widgets::{
@@ -30,7 +30,10 @@ mercurius — виджеты для Wayland
 пробел нажимают, стрелки двигают ползунок, Ctrl+C у фишки и Ctrl+V у места
 делают то же, что перетаскивание.
 
-Тема: ~/.config/mercurius/theme.toml (образец — theme.toml в исходниках).";
+Тема складывается из слоёв: встроенная → /etc/xdg/mercurius/theme.toml →
+~/.config/mercurius/theme.toml (или --theme) → выбор из интерфейса (Соль,
+sal/mercurius.nix). Поменяли любой слой — программы перерисуются сами.
+Образец темы — theme.toml в исходниках.";
 
 fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -53,9 +56,10 @@ fn main() -> Result<()> {
             other => bail!("непонятный аргумент «{other}»; см. mercurius --help"),
         }
     }
+    let source = ThemeSource::new(theme);
     match role.as_deref() {
-        Some("demo") => demo(Theme::load(theme)?, bottom),
-        Some("gallery") => gallery(Theme::load(theme)?),
+        Some("demo") => demo(Ui::new(source.load()?, "Mercurius").follow(source), bottom),
+        Some("gallery") => gallery(Ui::new(source.load()?, "Mercurius: виджеты").follow(source)),
         None | Some("-h" | "--help") => {
             println!("{HELP}");
             Ok(())
@@ -64,8 +68,7 @@ fn main() -> Result<()> {
     }
 }
 
-fn demo(theme: Theme, bottom: bool) -> Result<()> {
-    let mut ui = Ui::new(theme, "Mercurius");
+fn demo(mut ui: Ui, bottom: bool) -> Result<()> {
     ui.push(Label::new("title", "☿ Mercurius"))
         .push(Button::new("hello", "Нажми"))
         .push(Label::new("count", "нажато: 0").muted())
@@ -112,8 +115,77 @@ fn demo(theme: Theme, bottom: bool) -> Result<()> {
     )
 }
 
+/// Акценты на выбор в карточке «Вид».
+const ACCENTS: [(&str, &str); 4] = [
+    ("золото", "#c9a43a"),
+    ("лазурь", "#7aa2f7"),
+    ("мята", "#73c991"),
+    ("роза", "#e06c9f"),
+];
+const SIZES: [i64; 4] = [12, 13, 15, 17];
+
+/// Ближайший акцент из набора: свой цвет из конфига подсветит похожий, а
+/// точный покажет надпись рядом.
+fn nearest_accent(color: Rgba) -> usize {
+    let distance = |hex: &str| {
+        let a = Rgba::parse(hex).unwrap_or_default().0;
+        (0..3)
+            .map(|i| (i32::from(a[i]) - i32::from(color.0[i])).pow(2))
+            .sum::<i32>()
+    };
+    (0..ACCENTS.len())
+        .min_by_key(|&i| distance(ACCENTS[i].1))
+        .unwrap_or(0)
+}
+
+fn nearest_size(size: f32) -> usize {
+    (0..SIZES.len())
+        .min_by(|&a, &b| {
+            let off = |i: usize| (SIZES[i] as f32 - size).abs();
+            off(a).total_cmp(&off(b))
+        })
+        .unwrap_or(1)
+}
+
+fn hex(color: Rgba) -> String {
+    let [r, g, b, _] = color.0;
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+fn motion_on(ui: &Ui) -> bool {
+    (ui.theme.motion.get("default"))
+        .and_then(|layer| layer.enabled)
+        .unwrap_or(true)
+}
+
+/// Карточка «Вид» показывает тему, какая она сейчас: после правки в Соли
+/// (здесь, в другой программе, `sal set`) или нового конфига.
+fn show_look(ui: &mut Ui) {
+    let accent = ui.theme.colors.accent;
+    let size = nearest_size(ui.theme.font.size);
+    let motion = motion_on(ui);
+    if let Some(choice) = ui.get_mut::<Choice>("accent")
+        && choice.selected() != nearest_accent(accent)
+    {
+        choice.set_selected(nearest_accent(accent));
+    }
+    if let Some(label) = ui.get_mut::<Label>("accent-hex") {
+        label.set_text(hex(accent));
+    }
+    if let Some(choice) = ui.get_mut::<Choice>("font-size")
+        && choice.selected() != size
+    {
+        choice.set_selected(size);
+    }
+    if let Some(toggle) = ui.get_mut::<Toggle>("motion")
+        && toggle.is_on() != motion
+    {
+        toggle.set(motion);
+    }
+}
+
 /// Окно со всеми виджетами: посмотреть, потрогать, проверить тему.
-fn gallery(theme: Theme) -> Result<()> {
+fn gallery(ui: Ui) -> Result<()> {
     let files = [
         ("Документы", "folder-documents-symbolic", "12 файлов"),
         ("Загрузки", "folder-download-symbolic", "3 файла"),
@@ -131,7 +203,12 @@ fn gallery(theme: Theme) -> Result<()> {
         .map(|(name, icon, detail)| ListItem::new(name).icon(icon).detail(detail))
         .collect();
 
-    let mut ui = Ui::new(theme, "Mercurius: виджеты").root(Group::column().padding(16.0).gap(12.0));
+    let values = sal::Values::open("mercurius").ok();
+    let locked = |key: &str| values.as_ref().and_then(|v| v.locked(key).ok().flatten());
+    let accent = ui.theme.colors.accent;
+    let size = ui.theme.font.size;
+    let mut ui = ui.root(Group::column().padding(16.0).gap(12.0));
+    let motion = motion_on(&ui);
     ui.row(|ui| {
         ui.push(Label::new("title", "☿ Виджеты Mercurius"))
             .spacer()
@@ -189,6 +266,56 @@ fn gallery(theme: Theme) -> Result<()> {
                 .push(Label::new("disk-value", "62%").muted().reserve("100%"));
         });
     });
+    // Вид — общий у всех программ Mercurius: выбор уходит в Соль, и тема
+    // меняется сразу везде. Что задано в конфиге руками, здесь только видно.
+    ui.group(Group::column().card(), |ui| {
+        ui.row(|ui| {
+            ui.push(Label::new("look-title", "Вид у всех программ"))
+                .spacer()
+                .push(Button::new("look-reset", "Как в конфиге"));
+        });
+        ui.row(|ui| {
+            ui.push(Label::new("accent-label", "Акцент")).spacer();
+            match locked("colors.accent") {
+                Some(at) => ui.push(Label::new("accent-locked", &format!("задан в {at}")).muted()),
+                None => ui
+                    .push(
+                        Label::new("accent-hex", &hex(accent))
+                            .muted()
+                            .reserve("#000000"),
+                    )
+                    .push(Choice::new(
+                        "accent",
+                        "Акцент",
+                        &ACCENTS.map(|(name, _)| name),
+                        nearest_accent(accent),
+                    )),
+            };
+        });
+        ui.row(|ui| {
+            ui.push(Label::new("size-label", "Размер текста")).spacer();
+            match locked("font.size") {
+                Some(at) => ui.push(Label::new("size-locked", &format!("задан в {at}")).muted()),
+                None => ui.push(Choice::new(
+                    "font-size",
+                    "Размер текста",
+                    &SIZES
+                        .map(|s| s.to_string())
+                        .iter()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>(),
+                    nearest_size(size),
+                )),
+            };
+        });
+        ui.row(|ui| {
+            ui.push(Label::new("motion-label", "Анимации")).spacer();
+            match locked("motion.default.enabled") {
+                Some(at) => ui.push(Label::new("motion-locked", &format!("заданы в {at}")).muted()),
+                None => ui.push(Toggle::new("motion", "Анимации", motion)),
+            };
+        });
+    });
     ui.group(Group::column().card().grow(), |ui| {
         ui.push(TextInput::new("search", "поиск по файлам").grow())
             .push(List::new("files", "Файлы", all.clone()));
@@ -202,7 +329,31 @@ fn gallery(theme: Theme) -> Result<()> {
                 label.set_text(text);
             }
         };
+        // Выбор — в Соль; тему перечитает слежка за её файлом, как и у
+        // всех остальных программ.
+        let save = |ui: &mut Ui, key: &str, value: sal::Value| {
+            let result = match &values {
+                Some(values) => values.set(key, &value).map_err(|e| e.to_string()),
+                None => Err("Соль недоступна".into()),
+            };
+            if let Err(e) = result
+                && let Some(label) = ui.get_mut::<Label>("status")
+            {
+                label.set_text(format!("не сохранить: {e}"));
+            }
+        };
         match (id, response) {
+            (_, Response::ThemeChanged) => show_look(ui),
+            ("accent", Response::Selected(i)) => save(ui, "colors.accent", ACCENTS[i].1.into()),
+            ("font-size", Response::Selected(i)) => save(ui, "font.size", SIZES[i].into()),
+            ("motion", Response::Toggled(on)) => save(ui, "motion.default.enabled", on.into()),
+            ("look-reset", Response::Clicked) => {
+                if let Some(values) = &values
+                    && let Err(e) = values.forget_all()
+                {
+                    status(ui, format!("не сбросить: {e}"));
+                }
+            }
             ("plain", Response::Clicked) => {
                 clicks += 1;
                 if let Some(label) = ui.get_mut::<Label>("clicks") {
@@ -263,7 +414,7 @@ fn gallery(theme: Theme) -> Result<()> {
             title: "Mercurius: виджеты".into(),
             app_id: "mercurius-gallery".into(),
             width: 560,
-            height: 680,
+            height: 820,
         },
         ui,
         on,

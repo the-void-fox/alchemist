@@ -125,6 +125,11 @@ impl Widget for TextInput {
     fn grow(&self) -> Grow {
         if self.grow { Grow::X } else { Grow::NONE }
     }
+    fn theme_changed(&mut self) {
+        // Шрифт и цвета — заново, при следующей раскладке.
+        self.styled = false;
+        self.placeholder_layout = None;
+    }
     fn measure(&mut self, cx: &mut Cx) -> (f64, f64) {
         self.style(cx);
         (self.width, self.line + cx.theme.shape.padding * 2.0)

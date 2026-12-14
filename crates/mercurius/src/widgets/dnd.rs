@@ -60,6 +60,9 @@ impl Widget for Chip {
     fn id(&self) -> &str {
         &self.id
     }
+    fn theme_changed(&mut self) {
+        self.layout = None;
+    }
     fn measure(&mut self, cx: &mut Cx) -> (f64, f64) {
         let pad = cx.theme.shape.padding;
         let layout = self.ensure(cx);
@@ -188,6 +191,9 @@ impl Widget for DropZone {
     }
     fn id(&self) -> &str {
         &self.id
+    }
+    fn theme_changed(&mut self) {
+        self.layout = None;
     }
     fn measure(&mut self, cx: &mut Cx) -> (f64, f64) {
         let pad = cx.theme.shape.padding;

@@ -1582,6 +1582,7 @@ dependencies = [
  "accesskit_unix",
  "anyhow",
  "parley",
+ "sal",
  "serde",
  "smithay-client-toolkit 0.21.1",
  "taffy",

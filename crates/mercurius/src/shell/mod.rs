@@ -19,7 +19,7 @@ use smithay_client_toolkit::{
     delegate_dispatch2, delegate_registry,
     output::{OutputHandler, OutputState},
     reexports::{
-        calloop::{EventLoop, LoopHandle, channel},
+        calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction, channel, generic::Generic},
         calloop_wayland_source::WaylandSource,
         client::{
             Connection, QueueHandle,
@@ -57,6 +57,7 @@ use vello_cpu::kurbo::Point;
 
 use crate::{
     paint::Painter,
+    theme::ThemeSource,
     ui::Ui,
     widget::{Input, Response},
 };
@@ -158,6 +159,8 @@ struct App {
     /// Ждём от композитора знака, что прошлый кадр показан.
     frame_pending: bool,
     access: accesskit_unix::Adapter,
+    /// Откуда тема, если программа меняет её на ходу (`Ui::follow`).
+    theme: Option<ThemeSource>,
     exit: bool,
 }
 
@@ -171,7 +174,7 @@ pub fn run_window(spec: WindowSpec, ui: Ui, on: OnResponse) -> Result<()> {
     run(Kind::Window(spec), ui, on)
 }
 
-fn run(kind: Kind, ui: Ui, on: OnResponse) -> Result<()> {
+fn run(kind: Kind, mut ui: Ui, on: OnResponse) -> Result<()> {
     let conn = Connection::connect_to_env().context("нет Wayland-дисплея")?;
     let (globals, queue) = registry_queue_init(&conn).context("реестр Wayland")?;
     let qh = queue.handle();
@@ -252,6 +255,23 @@ fn run(kind: Kind, ui: Ui, on: OnResponse) -> Result<()> {
         Deactivation,
     );
 
+    // Тема на ходу: какой-то её слой поменяли — перечитать все.
+    let theme = ui.take_source();
+    for watch in theme.iter().flat_map(ThemeSource::watch) {
+        event_loop
+            .handle()
+            .insert_source(
+                Generic::new(watch, Interest::READ, Mode::Level),
+                |_, watch, app| {
+                    if watch.as_ref().changed().unwrap_or(true) {
+                        app.reload_theme();
+                    }
+                    Ok(PostAction::Continue)
+                },
+            )
+            .map_err(|e| anyhow::anyhow!("цикл событий: {e}"))?;
+    }
+
     let mut panel = App {
         registry: RegistryState::new(&globals),
         seats: SeatState::new(&globals, &qh),
@@ -286,6 +306,7 @@ fn run(kind: Kind, ui: Ui, on: OnResponse) -> Result<()> {
         dirty: true,
         frame_pending: false,
         access,
+        theme,
         exit: false,
     };
 
@@ -301,6 +322,20 @@ fn run(kind: Kind, ui: Ui, on: OnResponse) -> Result<()> {
 impl App {
     fn now(&self) -> std::time::Duration {
         self.start.elapsed()
+    }
+
+    /// Собрать тему из слоёв заново. Сломанная — остаётся прежняя.
+    fn reload_theme(&mut self) {
+        let Some(source) = &self.theme else { return };
+        match source.load() {
+            Ok(theme) => {
+                if self.ui.set_theme(theme) {
+                    (self.on)(&mut self.ui, "", Response::ThemeChanged);
+                    self.dirty = true;
+                }
+            }
+            Err(e) => warn!("тема осталась прежней: {e:#}"),
+        }
     }
 
     fn draw(&mut self, qh: &QueueHandle<Self>) {
