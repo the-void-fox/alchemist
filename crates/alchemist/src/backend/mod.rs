@@ -291,6 +291,23 @@ impl Alchemist {
             _ => (shift * size.0, 0.0),
         };
 
+        // Подсказка, куда встанет окно, которое тащат: поверх окон — само
+        // окно, которое под курсором, иначе закрыло бы её.
+        let hint = self
+            .drop_hint
+            .as_ref()
+            .filter(|(monitor, _)| *monitor == name)
+            .map(|(_, rect)| {
+                let at = Point::<f64, Logical>::from((rect.x as f64, rect.y as f64)) - origin;
+                WindowElement::Solid(SolidColorRenderElement::from_buffer(
+                    &self.hint_buffer,
+                    at.to_physical(scale).to_i32_round(),
+                    scale,
+                    1.0,
+                    Kind::Unspecified,
+                ))
+            });
+        elements.extend(hint);
         for window in self.shown_windows(ws).rev() {
             let (Some(loc), Some(id)) = (
                 self.space.element_location(window),

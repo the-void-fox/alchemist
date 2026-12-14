@@ -240,6 +240,9 @@ pub struct Alchemist {
     /// Полоски вкладок над окнами-вкладками и цвета их отрезков (tabs.rs).
     pub tabs: HashMap<WindowId, crate::tabs::Tabs>,
     pub tab_colors: HashMap<WindowId, SolidColorBuffer>,
+    /// Куда встанет окно, которое тащат: монитор и прямоугольник.
+    pub drop_hint: Option<(String, Rect)>,
+    pub hint_buffer: SolidColorBuffer,
     /// `[layout] default`: макет новых столов дополнений.
     pub default_layout: String,
     /// Стол в фокусе: тот, что на мониторе в фокусе.
@@ -373,6 +376,8 @@ impl Alchemist {
             dims: HashMap::new(),
             tabs: HashMap::new(),
             tab_colors: HashMap::new(),
+            drop_hint: None,
+            hint_buffer: SolidColorBuffer::default(),
             default_layout: setup.layouts.default,
             cycle: setup.layouts.cycle,
             binds: setup.binds,
@@ -1493,6 +1498,7 @@ impl Alchemist {
     /// из макета, макет (того стола, куда бросили) ставит по точке. Зовётся
     /// из захвата мыши: саму мышь здесь не трогать, её замок занят.
     pub fn drop_window(&mut self, id: WindowId, pointer: LogicalPoint<f64, Logical>) {
+        self.clear_drop_hint();
         let Some(target) = self.monitors.at(pointer.x, pointer.y) else {
             return;
         };

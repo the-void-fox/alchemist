@@ -21,7 +21,7 @@ pub use color::Color;
 pub use extension::{Core, Extension, Key, Opened, Overlay, WorkspaceId};
 pub use geometry::{Direction, Edges, Point, Rect, Size};
 pub use layout::{
-    Command, Ctx, Layout, Placement, Response, TabBar, WindowId, WindowInfo, neighbor,
+    Command, Ctx, Hint, Layout, Placement, Response, TabBar, WindowId, WindowInfo, neighbor,
 };
 pub use place::{Anchor, Fields, MIN_SIZE, Place};
 pub use settings::Settings;

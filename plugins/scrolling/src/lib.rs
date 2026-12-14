@@ -10,13 +10,19 @@
 //! колонку в середину экрана; `focus-first` и `focus-last` — к первой и
 //! последней колонке.
 //!
-//! Высота окон в колонке: `grow-height ±доля`, `cycle-height` — следующая
-//! из `height-presets`, `reset-height` — всем поровну; мышью — за верхний
-//! или нижний край окна. `tabbed` — колонка вкладками: видно одно окно,
-//! над ним полоска с отрезком на каждое, focus up и down листают.
+//! Колонка — ячейки одна под другой; ячейка — окно или группа вкладок (видно
+//! одно окно, над ним полоска с отрезком на каждое). Высота ячеек:
+//! `grow-height ±доля`, `cycle-height` — следующая из `height-presets`,
+//! `reset-height` — всем поровну; мышью — за верхний или нижний край окна.
+//! `tabbed` — ячейку в фокусе во вкладки с соседней (вся колонка — одна
+//! группа — снова окна друг под другом); `ungroup` — окно из группы в свою
+//! ячейку. focus up и down идут по окнам колонки, вкладки — по порядку.
+//! Мышью: окно, брошенное на середину окна или на полоску, — вкладка в его
+//! группе; на край окна — ячейка над или под ним; на край колонки — новая
+//! колонка.
 
 use alchemist_api::{
-    Color, Command, Ctx, Direction, Edges, Layout, MIN_SIZE, Placement, Plugin, Point, Rect,
+    Color, Command, Ctx, Direction, Edges, Hint, Layout, MIN_SIZE, Placement, Plugin, Point, Rect,
     Response, TabBar, WindowId, WindowInfo,
 };
 use serde::Deserialize;
@@ -36,6 +42,7 @@ pub static PLUGIN: Plugin = Plugin::new("scrolling", "Колонки на про
         "cycle-height",
         "reset-height",
         "tabbed",
+        "ungroup",
     ]);
 
 #[derive(Deserialize)]
@@ -63,6 +70,8 @@ struct Config {
     tab_bar: i32,
     tab_color: Color,
     tab_active_color: Color,
+    /// Подсказка, куда встанет окно, которое тащат мышью.
+    hint_color: Color,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
@@ -95,6 +104,7 @@ impl Default for Config {
             tab_bar: 6,
             tab_color: Color::rgba(0x5c5f6eff),
             tab_active_color: Color::rgba(0xc8cad4ff),
+            hint_color: Color::rgba(0xc8cad450),
         }
     }
 }
@@ -141,33 +151,53 @@ fn new(settings: &alchemist_api::Settings) -> Result<Box<dyn Layout>, String> {
     }))
 }
 
-/// Доля колонки у одного окна: не меньше и не больше.
+/// Доля колонки у одной ячейки: не меньше и не больше.
 const MIN_SHARE: f32 = 0.1;
 const MAX_SHARE: f32 = 0.9;
+/// Толщина подсказки «встанет между» колонками или ячейками.
+const HINT: i32 = 8;
+
+/// Ячейка колонки: одно окно или группа вкладок.
+struct Cell {
+    windows: Vec<WindowId>,
+    /// Видное окно группы.
+    active: usize,
+    /// Вес высоты: высоты ячеек колонки — пропорционально.
+    weight: f32,
+    /// Вкладками: видно окно `active`, над ним полоска. Не вкладками — в
+    /// ячейке ровно одно окно.
+    tabbed: bool,
+}
+
+impl Cell {
+    fn new(id: WindowId, weight: f32, tabbed: bool) -> Self {
+        Self {
+            windows: vec![id],
+            active: 0,
+            weight,
+            tabbed,
+        }
+    }
+}
 
 struct Column {
     /// Сверху вниз.
-    windows: Vec<WindowId>,
-    /// Вес высоты каждого окна из `windows`: высоты — пропорционально.
-    weights: Vec<f32>,
+    cells: Vec<Cell>,
+    /// Ячейка в фокусе.
     active: usize,
     /// Доля экрана.
     width: f32,
     /// Ширина до `full-width`: колонка сейчас на весь экран.
     restore: Option<f32>,
-    /// Вкладками: видно только окно `active`.
-    tabbed: bool,
 }
 
 impl Column {
     fn new(id: WindowId, width: f32, tabbed: bool) -> Self {
         Self {
-            windows: vec![id],
-            weights: vec![1.0],
+            cells: vec![Cell::new(id, 1.0, tabbed)],
             active: 0,
             width,
             restore: None,
-            tabbed,
         }
     }
 
@@ -177,33 +207,72 @@ impl Column {
         self.restore = None;
     }
 
-    /// Окно в колонку на место `at`: высотой как в среднем у соседей.
-    fn insert(&mut self, at: usize, id: WindowId) {
-        let weight = self.weights.iter().sum::<f32>() / self.weights.len().max(1) as f32;
-        self.windows.insert(at, id);
-        self.weights
-            .insert(at, if weight > 0.0 { weight } else { 1.0 });
+    /// Окна сверху вниз, вкладки — по порядку.
+    fn windows(&self) -> impl Iterator<Item = WindowId> + '_ {
+        self.cells.iter().flat_map(|c| c.windows.iter().copied())
     }
 
-    fn remove(&mut self, at: usize) -> WindowId {
-        self.weights.remove(at);
-        self.windows.remove(at)
+    fn find(&self, id: WindowId) -> Option<(usize, usize)> {
+        self.cells
+            .iter()
+            .enumerate()
+            .find_map(|(k, c)| c.windows.iter().position(|&w| w == id).map(|i| (k, i)))
     }
 
-    fn swap(&mut self, a: usize, b: usize) {
-        self.windows.swap(a, b);
-        self.weights.swap(a, b);
+    fn focused(&self) -> WindowId {
+        let cell = &self.cells[self.active];
+        cell.windows[cell.active]
     }
 
-    /// Высоты окон, вместе ровно `free` пикселей.
+    /// Фокус окну `id` этой колонки.
+    fn focus(&mut self, id: WindowId) {
+        if let Some((k, i)) = self.find(id) {
+            self.active = k;
+            self.cells[k].active = i;
+        }
+    }
+
+    /// Новая ячейка на место `at`, высотой как в среднем у соседей.
+    fn insert_cell(&mut self, at: usize, id: WindowId) {
+        let n = self.cells.len().max(1) as f32;
+        let weight = self.cells.iter().map(|c| c.weight).sum::<f32>() / n;
+        let weight = if weight > 0.0 { weight } else { 1.0 };
+        self.cells.insert(at, Cell::new(id, weight, false));
+    }
+
+    /// Убрать окно. Пустая ячейка уходит; фокус — соседу. `true` — колонка
+    /// опустела.
+    fn remove(&mut self, id: WindowId) -> bool {
+        let Some((k, i)) = self.find(id) else {
+            return false;
+        };
+        let cell = &mut self.cells[k];
+        cell.windows.remove(i);
+        if !cell.windows.is_empty() {
+            if i < cell.active || cell.active == cell.windows.len() {
+                cell.active -= 1;
+            }
+            return false;
+        }
+        self.cells.remove(k);
+        if self.cells.is_empty() {
+            return true;
+        }
+        if k < self.active || self.active == self.cells.len() {
+            self.active -= 1;
+        }
+        false
+    }
+
+    /// Высоты ячеек, вместе ровно `free` пикселей.
     fn heights(&self, free: i32) -> Vec<i32> {
-        let total: f32 = self.weights.iter().sum();
+        let total: f32 = self.cells.iter().map(|c| c.weight).sum();
         let mut sum = 0.0;
         let mut top = 0;
-        self.weights
+        self.cells
             .iter()
-            .map(|w| {
-                sum += w;
+            .map(|c| {
+                sum += c.weight;
                 let bottom = (free as f32 * sum / total).round() as i32;
                 let h = (bottom - top).max(1);
                 top = bottom;
@@ -212,20 +281,111 @@ impl Column {
             .collect()
     }
 
-    /// Какая доля колонки у окна `i`.
-    fn height_share(&self, i: usize) -> f32 {
-        self.weights[i] / self.weights.iter().sum::<f32>()
+    /// Какая доля колонки у ячейки `k`.
+    fn height_share(&self, k: usize) -> f32 {
+        self.cells[k].weight / self.cells.iter().map(|c| c.weight).sum::<f32>()
     }
 
-    /// Окну `i` — долю `share`, остальным — остаток в прежней пропорции.
-    fn set_height_share(&mut self, i: usize, share: f32) {
-        let others: f32 = self.weights.iter().sum::<f32>() - self.weights[i];
+    /// Ячейке `k` — долю `share`, остальным — остаток в прежней пропорции.
+    fn set_height_share(&mut self, k: usize, share: f32) {
+        let others: f32 = self.cells.iter().map(|c| c.weight).sum::<f32>() - self.cells[k].weight;
         if others <= 0.0 {
             return;
         }
         let share = share.clamp(MIN_SHARE, MAX_SHARE);
-        self.weights[i] = share * others / (1.0 - share);
+        self.cells[k].weight = share * others / (1.0 - share);
     }
+
+    /// `tabbed`: ячейку в фокусе — во вкладки с соседней снизу (нет снизу —
+    /// сверху). Вся колонка уже одна группа — снова окно под окном. Одно
+    /// окно — полоска над ним появляется или пропадает.
+    fn toggle_tabs(&mut self) {
+        let focused = self.focused();
+        if self.cells.len() == 1 {
+            let cell = &mut self.cells[0];
+            if cell.windows.len() == 1 {
+                cell.tabbed = !cell.tabbed;
+                return;
+            }
+            let cell = self.cells.remove(0);
+            self.cells = cell
+                .windows
+                .into_iter()
+                .map(|id| Cell::new(id, 1.0, false))
+                .collect();
+            self.focus(focused);
+            return;
+        }
+        let k = self.active;
+        let other = if k + 1 < self.cells.len() {
+            k + 1
+        } else {
+            k - 1
+        };
+        let (upper, lower) = (k.min(other), k.max(other));
+        let lower = self.cells.remove(lower);
+        let cell = &mut self.cells[upper];
+        cell.windows.extend(lower.windows);
+        cell.weight += lower.weight;
+        cell.tabbed = true;
+        self.focus(focused);
+    }
+
+    /// Окно в фокусе — из группы в свою ячейку под ней.
+    fn ungroup(&mut self) {
+        let focused = self.focused();
+        let k = self.active;
+        let cell = &mut self.cells[k];
+        if cell.windows.len() == 1 {
+            cell.tabbed = false;
+            return;
+        }
+        cell.windows.remove(cell.active);
+        cell.active = cell.active.min(cell.windows.len() - 1);
+        self.insert_cell(k + 1, focused);
+        self.active = k + 1;
+    }
+
+    /// Окно в фокусе — выше или ниже. В группе — вкладкой левее или
+    /// правее, с края группы — из неё в свою ячейку. Ячейка с одним окном
+    /// меняется местами с соседней.
+    fn move_vertical(&mut self, up: bool) {
+        let k = self.active;
+        let cell = &mut self.cells[k];
+        if cell.windows.len() > 1 {
+            let i = cell.active;
+            if up && i > 0 {
+                cell.windows.swap(i, i - 1);
+                cell.active -= 1;
+            } else if !up && i + 1 < cell.windows.len() {
+                cell.windows.swap(i, i + 1);
+                cell.active += 1;
+            } else {
+                let id = cell.windows.remove(i);
+                cell.active = cell.active.min(cell.windows.len() - 1);
+                let at = if up { k } else { k + 1 };
+                self.insert_cell(at, id);
+                self.active = at;
+            }
+        } else if up && k > 0 {
+            self.cells.swap(k, k - 1);
+            self.active -= 1;
+        } else if !up && k + 1 < self.cells.len() {
+            self.cells.swap(k, k + 1);
+            self.active += 1;
+        }
+    }
+}
+
+/// Куда встанет брошенное окно.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Drop {
+    /// Новой колонкой на место `.0`.
+    Column(usize),
+    /// Новой ячейкой в колонку `col` на место `at`.
+    Cell { col: usize, at: usize },
+    /// Вкладкой в ячейку `cell` колонки `col`.
+    Tab { col: usize, cell: usize },
 }
 
 struct Scrolling {
@@ -242,23 +402,21 @@ struct Scrolling {
 }
 
 impl Scrolling {
-    fn find(&self, id: WindowId) -> Option<(usize, usize)> {
-        self.columns
-            .iter()
-            .enumerate()
-            .find_map(|(c, col)| col.windows.iter().position(|&w| w == id).map(|w| (c, w)))
+    fn find(&self, id: WindowId) -> Option<usize> {
+        self.columns.iter().position(|c| c.find(id).is_some())
     }
 
     fn focused(&self) -> Option<WindowId> {
-        let col = self.columns.get(self.active)?;
-        col.windows.get(col.active).copied()
+        self.columns.get(self.active).map(Column::focused)
     }
 
     /// Фокус мог уйти мимо макета (клик мышью), сверяемся с ядром.
     fn sync(&mut self, focused: Option<WindowId>) {
-        if let Some((c, w)) = focused.and_then(|id| self.find(id)) {
+        if let Some(id) = focused
+            && let Some(c) = self.find(id)
+        {
             self.active = c;
-            self.columns[c].active = w;
+            self.columns[c].focus(id);
         }
     }
 
@@ -288,29 +446,56 @@ impl Scrolling {
         spans
     }
 
+    /// Ячейки колонки по высоте: верх и высота, от верха стола.
+    fn rows(&self, col: &Column, area_h: i32) -> Vec<(i32, i32)> {
+        let gap = self.config.gap;
+        let mut y = gap;
+        col.heights(self.free_height(col, area_h))
+            .into_iter()
+            .map(|h| {
+                let row = (y, h);
+                y += h + gap;
+                row
+            })
+            .collect()
+    }
+
+    /// Окно в фокусе — из его ячейки. Колонка опустела — её нет.
+    fn take_focused(&mut self) -> WindowId {
+        let col = &mut self.columns[self.active];
+        let id = col.focused();
+        if col.remove(id) {
+            self.columns.remove(self.active);
+        }
+        id
+    }
+
     fn consume(&mut self) {
         if self.active == 0 {
             return;
         }
-        let col = &mut self.columns[self.active];
-        let id = col.remove(col.active);
-        col.active = col.active.min(col.windows.len().saturating_sub(1));
-        if col.windows.is_empty() {
-            self.columns.remove(self.active);
-        }
+        // Колонка слева — на active - 1, опустела эта или нет.
+        let id = self.take_focused();
         self.active -= 1;
         let target = &mut self.columns[self.active];
-        target.insert(target.windows.len(), id);
-        target.active = target.windows.len() - 1;
+        // Колонка — одна группа вкладок: окно — ещё одной вкладкой.
+        if let [cell] = target.cells.as_mut_slice()
+            && cell.tabbed
+        {
+            cell.windows.push(id);
+            cell.active = cell.windows.len() - 1;
+            return;
+        }
+        let at = target.cells.len();
+        target.insert_cell(at, id);
+        target.active = at;
     }
 
     fn expel(&mut self) {
-        let col = &mut self.columns[self.active];
-        if col.windows.len() < 2 {
+        if self.columns[self.active].windows().count() < 2 {
             return;
         }
-        let id = col.remove(col.active);
-        col.active = col.active.min(col.windows.len() - 1);
+        let id = self.take_focused();
         self.active += 1;
         let column = self.new_column(id);
         self.columns.insert(self.active, column);
@@ -322,36 +507,6 @@ impl Scrolling {
             self.config.width,
             self.config.column_display == Display::Tabbed,
         )
-    }
-
-    /// Следующая высота окна в фокусе из `height-presets`.
-    fn cycle_height(&mut self) {
-        let presets = &self.config.height_presets;
-        let col = &mut self.columns[self.active];
-        let now = col.height_share(col.active);
-        let next = presets
-            .iter()
-            .copied()
-            .find(|&h| h > now + 0.01)
-            .unwrap_or(presets[0]);
-        col.set_height_share(col.active, next);
-    }
-
-    /// Место под окна колонки по высоте: без зазоров и полоски вкладок.
-    fn free_height(&self, col: &Column, area_h: i32) -> i32 {
-        let gap = self.config.gap;
-        let n = col.windows.len() as i32;
-        (area_h - gap * (n + 1)).max(n)
-    }
-
-    /// Сверху колонки вкладками — полоска, под ней окно.
-    fn tab_top(&self) -> i32 {
-        let bar = self.config.tab_bar;
-        if bar == 0 {
-            0
-        } else {
-            bar + (self.config.gap / 2).max(2)
-        }
     }
 
     /// Следующая ширина из `presets` после нынешней; после последней —
@@ -377,6 +532,113 @@ impl Scrolling {
             }
         }
     }
+
+    /// Следующая высота ячейки в фокусе из `height-presets`.
+    fn cycle_height(&mut self) {
+        let presets = &self.config.height_presets;
+        let col = &mut self.columns[self.active];
+        let now = col.height_share(col.active);
+        let next = presets
+            .iter()
+            .copied()
+            .find(|&h| h > now + 0.01)
+            .unwrap_or(presets[0]);
+        col.set_height_share(col.active, next);
+    }
+
+    /// Место под ячейки колонки по высоте: без зазоров.
+    fn free_height(&self, col: &Column, area_h: i32) -> i32 {
+        let gap = self.config.gap;
+        let n = col.cells.len() as i32;
+        (area_h - gap * (n + 1)).max(n)
+    }
+
+    /// Сверху ячейки вкладками — полоска, под ней окно.
+    fn tab_top(&self) -> i32 {
+        let bar = self.config.tab_bar;
+        if bar == 0 {
+            0
+        } else {
+            bar + (self.config.gap / 2).max(2)
+        }
+    }
+
+    /// Окно бросили в `at` (координаты `area`). Край колонки (пятая часть
+    /// ширины) — новая колонка рядом. Середина колонки: край ячейки
+    /// (четверть высоты) — новая ячейка над или под ней, середина ячейки
+    /// или её полоска — вкладкой в неё.
+    fn drop_at(&self, at: Point, area: Rect) -> Drop {
+        let x = at.x - area.x + self.offset;
+        let y = at.y - area.y;
+        let spans = self.spans(area.w);
+        let Some(c) = spans.iter().position(|&(s, w)| x >= s && x < s + w) else {
+            // В зазоре или за краем ленты — между колонками.
+            let at = spans
+                .iter()
+                .position(|&(s, w)| x < s + w / 2)
+                .unwrap_or(spans.len());
+            return Drop::Column(at);
+        };
+        let (s, w) = spans[c];
+        let rel = (x - s) as f32 / w as f32;
+        if rel < 0.2 {
+            return Drop::Column(c);
+        }
+        if rel > 0.8 {
+            return Drop::Column(c + 1);
+        }
+        let col = &self.columns[c];
+        let rows = self.rows(col, area.h);
+        let Some(k) = rows.iter().position(|&(t, h)| y >= t && y < t + h) else {
+            let at = rows.iter().position(|&(t, _)| y < t).unwrap_or(rows.len());
+            return Drop::Cell { col: c, at };
+        };
+        let (t, h) = rows[k];
+        let on_bar = col.cells[k].tabbed && y < t + self.tab_top();
+        let rel = (y - t) as f32 / h as f32;
+        if on_bar || (0.25..=0.75).contains(&rel) {
+            Drop::Tab { col: c, cell: k }
+        } else if rel < 0.25 {
+            Drop::Cell { col: c, at: k }
+        } else {
+            Drop::Cell { col: c, at: k + 1 }
+        }
+    }
+
+    /// Где подсказать `drop`: полоска в зазоре или сама ячейка.
+    fn hint_rect(&self, drop: Drop, area: Rect) -> Rect {
+        let gap = self.config.gap;
+        let spans = self.spans(area.w);
+        let left = |x: i32| area.x + x - self.offset;
+        // Посередине зазора перед `x` (или у края, если зазора нет).
+        let between = |edge: i32| edge - (gap + HINT) / 2;
+        match drop {
+            Drop::Column(i) => {
+                let edge = spans
+                    .get(i)
+                    .map_or_else(|| spans.last().map_or(gap, |&(s, w)| s + w + gap), |s| s.0);
+                Rect::new(
+                    left(between(edge)),
+                    area.y + gap,
+                    HINT,
+                    (area.h - 2 * gap).max(1),
+                )
+            }
+            Drop::Cell { col, at } => {
+                let (s, w) = spans[col];
+                let rows = self.rows(&self.columns[col], area.h);
+                let edge = rows
+                    .get(at)
+                    .map_or_else(|| rows.last().map_or(gap, |&(t, h)| t + h + gap), |r| r.0);
+                Rect::new(left(s), area.y + between(edge), w, HINT)
+            }
+            Drop::Tab { col, cell } => {
+                let (s, w) = spans[col];
+                let (t, h) = self.rows(&self.columns[col], area.h)[cell];
+                Rect::new(left(s), area.y + t, w, h)
+            }
+        }
+    }
 }
 
 impl Layout for Scrolling {
@@ -393,19 +655,15 @@ impl Layout for Scrolling {
     }
 
     fn remove(&mut self, id: WindowId, _ctx: &Ctx) -> Option<WindowId> {
-        let Some((c, w)) = self.find(id) else {
+        let Some(c) = self.find(id) else {
             return self.focused();
         };
-        let col = &mut self.columns[c];
-        col.remove(w);
-        if col.windows.is_empty() {
+        if self.columns[c].remove(id) {
             self.columns.remove(c);
             // Закрыли колонку в фокусе — фокус переходит на соседа слева.
             if c < self.active || (c == self.active && self.active > 0) {
                 self.active -= 1;
             }
-        } else if w < col.active || col.active == col.windows.len() {
-            col.active -= 1;
         }
         self.focused()
     }
@@ -422,17 +680,25 @@ impl Layout for Scrolling {
         let last = self.columns.len() - 1;
         match command {
             Command::Focus(dir) => {
-                let col = &mut self.columns[self.active];
                 match dir {
                     Direction::Left => self.active = self.active.saturating_sub(1),
                     Direction::Right => self.active = (self.active + 1).min(last),
-                    Direction::Up => col.active = col.active.saturating_sub(1),
-                    Direction::Down => col.active = (col.active + 1).min(col.windows.len() - 1),
+                    // Вверх и вниз — по окнам колонки, вкладки по порядку.
+                    Direction::Up | Direction::Down => {
+                        let col = &mut self.columns[self.active];
+                        let order: Vec<WindowId> = col.windows().collect();
+                        let now = order.iter().position(|&w| w == col.focused()).unwrap_or(0);
+                        let next = if *dir == Direction::Up {
+                            now.saturating_sub(1)
+                        } else {
+                            (now + 1).min(order.len() - 1)
+                        };
+                        col.focus(order[next]);
+                    }
                 }
                 self.focused().map_or(Response::Done, Response::Focus)
             }
             Command::Move(dir) => {
-                let col = &mut self.columns[self.active];
                 match dir {
                     Direction::Left if self.active > 0 => {
                         self.columns.swap(self.active, self.active - 1);
@@ -442,13 +708,8 @@ impl Layout for Scrolling {
                         self.columns.swap(self.active, self.active + 1);
                         self.active += 1;
                     }
-                    Direction::Up if col.active > 0 => {
-                        col.swap(col.active, col.active - 1);
-                        col.active -= 1;
-                    }
-                    Direction::Down if col.active + 1 < col.windows.len() => {
-                        col.swap(col.active, col.active + 1);
-                        col.active += 1;
+                    Direction::Up | Direction::Down => {
+                        self.columns[self.active].move_vertical(*dir == Direction::Up);
                     }
                     _ => {}
                 }
@@ -479,7 +740,7 @@ impl Layout for Scrolling {
                     Response::Done
                 }
                 "center" => {
-                    self.centered = self.columns[self.active].windows.first().copied();
+                    self.centered = self.columns[self.active].windows().next();
                     Response::Done
                 }
                 "focus-first" => {
@@ -514,13 +775,17 @@ impl Layout for Scrolling {
                     Response::Done
                 }
                 "reset-height" => {
-                    let col = &mut self.columns[self.active];
-                    col.weights.fill(1.0);
+                    for cell in &mut self.columns[self.active].cells {
+                        cell.weight = 1.0;
+                    }
                     Response::Done
                 }
                 "tabbed" => {
-                    let col = &mut self.columns[self.active];
-                    col.tabbed = !col.tabbed;
+                    self.columns[self.active].toggle_tabs();
+                    Response::Done
+                }
+                "ungroup" => {
+                    self.columns[self.active].ungroup();
                     Response::Done
                 }
                 _ => Response::Ignored,
@@ -529,9 +794,9 @@ impl Layout for Scrolling {
     }
 
     /// Ширину колонки меняют левый и правый края. Верхний и нижний —
-    /// границу с соседом в колонке: сосед уступает, остальные стоят.
+    /// границу с соседней ячейкой: соседка уступает, остальные стоят.
     fn resize(&mut self, id: WindowId, edges: Edges, to: Rect, ctx: &Ctx) -> bool {
-        let Some((c, w)) = self.find(id) else {
+        let Some(c) = self.find(id) else {
             return false;
         };
         let mut done = false;
@@ -541,41 +806,65 @@ impl Layout for Scrolling {
             done = true;
         }
         let free = self.free_height(&self.columns[c], ctx.area.h);
+        let top = self.tab_top();
         let col = &mut self.columns[c];
-        // Пара окон по обе стороны границы и тянут ли верхнее.
+        let Some((k, _)) = col.find(id) else {
+            return done;
+        };
+        // Окно вкладкой ниже своей ячейки на полоску.
+        let bar = if col.cells[k].tabbed { top } else { 0 };
+        // Пара ячеек по обе стороны границы и тянут ли верхнюю.
         let pair = match (edges.top, edges.bottom) {
-            _ if col.tabbed => None,
-            (_, true) if w + 1 < col.windows.len() => Some((w, w + 1, true)),
-            (true, _) if w > 0 => Some((w - 1, w, false)),
+            (_, true) if k + 1 < col.cells.len() => Some((k, k + 1, true)),
+            (true, _) if k > 0 => Some((k - 1, k, false)),
             _ => None,
         };
         if let Some((a, b, upper)) = pair {
             let heights = col.heights(free);
             let both = heights[a] + heights[b];
-            let want =
-                to.h.clamp(MIN_SIZE.min(both / 2), (both - MIN_SIZE).max(both / 2));
+            let want = (to.h + bar).clamp(MIN_SIZE.min(both / 2), (both - MIN_SIZE).max(both / 2));
             let upper_h = if upper { want } else { both - want };
-            let weight = col.weights[a] + col.weights[b];
-            col.weights[a] = weight * upper_h as f32 / both.max(1) as f32;
-            col.weights[b] = weight - col.weights[a];
+            let weight = col.cells[a].weight + col.cells[b].weight;
+            col.cells[a].weight = weight * upper_h as f32 / both.max(1) as f32;
+            col.cells[b].weight = weight - col.cells[a].weight;
             done = true;
         }
         done
     }
 
-    /// Бросили на левую половину колонки — новая колонка перед ней, на
-    /// правую — после. Левее всех или правее всех — в начало или в конец.
     fn insert_at(&mut self, window: &WindowInfo, at: Point, ctx: &Ctx) -> bool {
-        let x = at.x - ctx.area.x + self.offset;
-        let at = self
-            .spans(ctx.area.w)
-            .iter()
-            .position(|&(start, w)| x < start + w / 2)
-            .unwrap_or(self.columns.len());
-        let column = self.new_column(window.id);
-        self.columns.insert(at, column);
-        self.active = at;
+        let id = window.id;
+        match self.drop_at(at, ctx.area) {
+            Drop::Column(i) => {
+                let column = self.new_column(id);
+                self.columns.insert(i, column);
+                self.active = i;
+            }
+            Drop::Cell { col, at } => {
+                let column = &mut self.columns[col];
+                column.insert_cell(at, id);
+                column.active = at;
+                self.active = col;
+            }
+            Drop::Tab { col, cell } => {
+                let column = &mut self.columns[col];
+                let target = &mut column.cells[cell];
+                target.windows.push(id);
+                target.active = target.windows.len() - 1;
+                target.tabbed = true;
+                column.active = cell;
+                self.active = col;
+            }
+        }
         true
+    }
+
+    fn drop_hint(&mut self, at: Point, ctx: &Ctx) -> Option<Hint> {
+        let drop = self.drop_at(at, ctx.area);
+        Some(Hint {
+            rect: self.hint_rect(drop, ctx.area),
+            color: self.config.hint_color,
+        })
     }
 
     fn arrange(&mut self, ctx: &Ctx) -> Vec<Placement> {
@@ -589,7 +878,7 @@ impl Layout for Scrolling {
         let first = self
             .columns
             .get(self.active)
-            .and_then(|c| c.windows.first().copied());
+            .and_then(|c| c.windows().next());
         if self.centered.is_some() && self.centered != first {
             // Фокус ушёл с колонки, которую ставили в середину.
             self.centered = None;
@@ -611,32 +900,29 @@ impl Layout for Scrolling {
 
         let mut out = Vec::new();
         let mut bars = Vec::new();
+        let top = self.tab_top();
         for (col, &(x, w)) in self.columns.iter().zip(&spans) {
             let x = area.x + x - self.offset;
-            if col.tabbed {
-                let id = col.windows[col.active];
-                let top = self.tab_top();
-                let h = (area.h - 2 * gap - top).max(1);
-                out.push(Placement::tiled(id, Rect::new(x, area.y + gap + top, w, h)));
+            for (cell, (y, h)) in col.cells.iter().zip(self.rows(col, area.h)) {
+                let y = area.y + y;
+                if !cell.tabbed {
+                    out.push(Placement::tiled(cell.windows[0], Rect::new(x, y, w, h)));
+                    continue;
+                }
+                let id = cell.windows[cell.active];
+                out.push(Placement::tiled(
+                    id,
+                    Rect::new(x, y + top, w, (h - top).max(1)),
+                ));
                 if self.config.tab_bar > 0 {
                     bars.push(TabBar {
                         window: id,
-                        rect: Rect::new(x, area.y + gap, w, self.config.tab_bar),
-                        tabs: col.windows.clone(),
+                        rect: Rect::new(x, y, w, self.config.tab_bar),
+                        tabs: cell.windows.clone(),
                         color: self.config.tab_color,
                         active_color: self.config.tab_active_color,
                     });
                 }
-                continue;
-            }
-            let mut y = gap;
-            for (&id, h) in col
-                .windows
-                .iter()
-                .zip(col.heights(self.free_height(col, area.h)))
-            {
-                out.push(Placement::tiled(id, Rect::new(x, area.y + y, w, h)));
-                y += h + gap;
             }
         }
         self.bars = bars;
@@ -648,10 +934,7 @@ impl Layout for Scrolling {
     }
 
     fn windows(&self) -> Vec<WindowId> {
-        self.columns
-            .iter()
-            .flat_map(|c| c.windows.iter().copied())
-            .collect()
+        self.columns.iter().flat_map(Column::windows).collect()
     }
 }
 
@@ -760,7 +1043,7 @@ mod tests {
             &c
         ));
         // Между колонками 1 и 2: левее середины второй.
-        l.insert_at(&WindowInfo::new(WindowId(3)), Point::new(620, 100), &c);
+        l.insert_at(&WindowInfo::new(WindowId(3)), Point::new(520, 100), &c);
         assert_eq!(l.windows(), vec![WindowId(1), WindowId(3), WindowId(2)]);
         l.insert_at(
             &WindowInfo::new(WindowId(4)),
@@ -922,41 +1205,115 @@ mod tests {
         assert!(!l.resize(WindowId(1), top, from, &c));
     }
 
+    fn ids(l: &mut Box<dyn Layout>, focused: u64) -> Vec<u64> {
+        l.arrange(&ctx(Some(focused)))
+            .iter()
+            .map(|p| p.id.0)
+            .collect()
+    }
+
     #[test]
-    fn tabbed_column_shows_one_window_and_a_bar() {
+    fn tabs_and_cells_mix_in_a_column() {
+        // [1][2][3] → Mod+W на 3 (снизу никого) — вкладкой к 2: [1][2 3].
         let mut l = column3();
         l.command(&custom("tabbed", &[]), &ctx(Some(3)));
-        let shown = l.arrange(&ctx(Some(3)));
-        assert_eq!(shown.len(), 1);
+        assert_eq!(ids(&mut l, 3), [1, 3]);
+        // 600 − 3 зазора = 576; у группы вес двух окон.
+        assert_eq!(rect(&mut l, 3, 1), Rect::new(8, 8, 488, 192));
         // Полоска 6 и отступ 4 под ней.
-        assert_eq!(rect(&mut l, 3, 3), Rect::new(8, 18, 488, 574));
+        assert_eq!(rect(&mut l, 3, 3), Rect::new(8, 218, 488, 374));
         let bars = l.tab_bars();
         assert_eq!(bars.len(), 1);
         assert_eq!(bars[0].window, WindowId(3));
-        assert_eq!(bars[0].rect, Rect::new(8, 8, 488, 6));
-        assert_eq!(bars[0].tabs, vec![WindowId(1), WindowId(2), WindowId(3)]);
+        assert_eq!(bars[0].rect, Rect::new(8, 208, 488, 6));
+        assert_eq!(bars[0].tabs, vec![WindowId(2), WindowId(3)]);
 
-        // Вверх — предыдущая вкладка.
-        assert_eq!(
-            l.command(&Command::Focus(Direction::Up), &ctx(Some(3))),
-            Response::Focus(WindowId(2))
-        );
-        let shown = l.arrange(&ctx(Some(2)));
-        assert_eq!(
-            shown.iter().map(|p| p.id).collect::<Vec<_>>(),
-            [WindowId(2)]
-        );
-        assert_eq!(l.tab_bars()[0].window, WindowId(2));
-        // Высоту вкладки мышью не меняют.
+        // Вверх — по окнам колонки: вкладка 2, потом окно 1.
+        let up = Command::Focus(Direction::Up);
+        assert_eq!(l.command(&up, &ctx(Some(3))), Response::Focus(WindowId(2)));
+        assert_eq!(ids(&mut l, 2), [1, 2]);
+        assert_eq!(l.command(&up, &ctx(Some(2))), Response::Focus(WindowId(1)));
+
+        // Группа внизу — ещё раз Mod+W: вся колонка вкладками.
+        l.command(&custom("tabbed", &[]), &ctx(Some(2)));
+        assert_eq!(ids(&mut l, 2), [2]);
+        assert_eq!(rect(&mut l, 2, 2), Rect::new(8, 18, 488, 574));
+        assert_eq!(l.tab_bars()[0].tabs.len(), 3);
+        // И ещё раз — снова окно под окном, поровну.
+        l.command(&custom("tabbed", &[]), &ctx(Some(2)));
+        assert_eq!(heights(&mut l, 2), vec![189, 190, 189]);
+        assert!(l.tab_bars().is_empty());
+    }
+
+    #[test]
+    fn ungroup_and_move_out_of_a_group() {
+        let mut l = column3();
+        // Mod+W на 1 — вкладкой с соседом снизу: [1 2][3].
+        l.command(&custom("tabbed", &[]), &ctx(Some(1)));
+        assert_eq!(ids(&mut l, 1), [1, 3]);
+        // 1 — из группы в свою ячейку под ней: [2][1][3].
+        l.command(&custom("ungroup", &[]), &ctx(Some(1)));
+        assert_eq!(l.windows(), [2, 1, 3].map(WindowId));
+        // Окно-ячейка меняется местами с соседней.
+        l.command(&Command::Move(Direction::Up), &ctx(Some(1)));
+        assert_eq!(l.windows(), [1, 2, 3].map(WindowId));
+        // В группе — вкладкой левее; с края группы — из неё вверх.
+        l.command(&custom("tabbed", &[]), &ctx(Some(3)));
+        assert_eq!(l.windows(), [1, 2, 3].map(WindowId));
+        l.command(&Command::Move(Direction::Up), &ctx(Some(3)));
+        assert_eq!(ids(&mut l, 3), [1, 3]);
+        assert_eq!(l.tab_bars()[0].tabs, [3, 2].map(WindowId));
+        l.command(&Command::Move(Direction::Up), &ctx(Some(3)));
+        assert_eq!(ids(&mut l, 3), [1, 3, 2]);
+        assert_eq!(l.tab_bars()[0].tabs, [WindowId(2)]);
+    }
+
+    #[test]
+    fn mouse_moves_a_group_border_and_tab_height_is_its_cell() {
+        let mut l = column3();
+        l.command(&custom("tabbed", &[]), &ctx(Some(3)));
         let top = Edges {
             top: true,
             ..Edges::default()
         };
-        assert!(!l.resize(WindowId(2), top, Rect::new(8, 0, 492, 600), &ctx(Some(2))));
+        let from = rect(&mut l, 3, 3);
+        assert!(l.resize(
+            WindowId(3),
+            top,
+            top.apply(from, Point::new(0, -30)),
+            &ctx(Some(3))
+        ));
+        assert_eq!(rect(&mut l, 3, 1).h, 162);
+        assert_eq!(rect(&mut l, 3, 3), Rect::new(8, 188, 488, 404));
+    }
 
-        l.command(&custom("tabbed", &[]), &ctx(Some(2)));
-        assert_eq!(l.arrange(&ctx(Some(2))).len(), 3);
-        assert!(l.tab_bars().is_empty());
+    #[test]
+    fn dropped_window_joins_a_group_a_column_or_a_new_column() {
+        let mut l = layout(2);
+        let c = ctx(Some(2));
+        // У левого края второй колонки — новая колонка между: подсказка в
+        // зазоре.
+        let hint = l.drop_hint(Point::new(520, 100), &c).unwrap();
+        assert_eq!(hint.rect, Rect::new(496, 8, 8, 584));
+        // Середина окна 2 — вкладкой к нему; подсказка — вся его ячейка.
+        let hint = l.drop_hint(Point::new(750, 300), &c).unwrap();
+        assert_eq!(hint.rect, Rect::new(504, 8, 488, 584));
+        l.insert_at(&WindowInfo::new(WindowId(3)), Point::new(750, 300), &c);
+        assert_eq!(ids(&mut l, 3), [1, 3]);
+        assert_eq!(l.tab_bars()[0].tabs, [2, 3].map(WindowId));
+        // Верх ячейки (не полоска) — новая ячейка над ней.
+        l.insert_at(&WindowInfo::new(WindowId(4)), Point::new(750, 20), &c);
+        assert_eq!(l.windows(), [1, 4, 2, 3].map(WindowId));
+        // Низ окна 1 — ячейка под ним.
+        l.insert_at(&WindowInfo::new(WindowId(5)), Point::new(250, 590), &c);
+        assert_eq!(l.windows(), [1, 5, 4, 2, 3].map(WindowId));
+        // На полоску группы — ещё одна вкладка.
+        ids(&mut l, 5);
+        let bar = l.tab_bars()[0].rect;
+        let on_bar = Point::new(bar.x + 200, bar.y + 2);
+        l.insert_at(&WindowInfo::new(WindowId(6)), on_bar, &ctx(Some(5)));
+        ids(&mut l, 6);
+        assert_eq!(l.tab_bars()[0].tabs, [2, 3, 6].map(WindowId));
     }
 
     #[test]

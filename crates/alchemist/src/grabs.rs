@@ -51,6 +51,7 @@ impl PointerGrab<Alchemist> for WindowGrab {
         match self.drag {
             Drag::Move(from) => {
                 data.drag_window(self.id, Point::new(from.x + delta.x, from.y + delta.y));
+                data.update_drop_hint(self.id, event.location);
             }
             Drag::Resize(edges, from) => data.resize_window(self.id, edges, from, delta),
         }

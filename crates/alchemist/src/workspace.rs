@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 
 use alchemist_api::{
-    Anchor, Command, Ctx, Direction, Edges, Layout, MIN_SIZE, Place, Placement, Point, Rect,
+    Anchor, Command, Ctx, Direction, Edges, Hint, Layout, MIN_SIZE, Place, Placement, Point, Rect,
     Response, Size, TabBar, WindowId, WindowInfo, neighbor,
 };
 
@@ -600,6 +600,16 @@ impl Workspace {
             placements.push(Placement::tiled(lifted.id, lifted.rect));
         }
         placements
+    }
+
+    /// Куда макет поставит окно, брошенное в `at`. Стол закрыт окном во
+    /// весь экран — подсказки нет.
+    pub fn drop_hint(&mut self, at: Point, env: &Env) -> Option<Hint> {
+        if self.cover.is_some() {
+            return None;
+        }
+        let ctx = env.ctx(self.tiled_focus);
+        self.current().drop_hint(at, &ctx)
     }
 
     /// Полоски вкладок макета после `arrange`. Окно во весь экран или
