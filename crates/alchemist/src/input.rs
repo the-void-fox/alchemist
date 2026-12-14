@@ -344,6 +344,17 @@ impl Alchemist {
             return;
         }
         let Some(window) = self.window_under(location) else {
+            // Щелчок мимо спецстола, по затемнённому столу, прячет спецстол.
+            if let Some(index) = self.monitors.at(location.x, location.y)
+                && let Some(special) = self.monitors.get(index).and_then(|m| m.special)
+                && self.workspace_area(special).is_some_and(|r| {
+                    let (x, y) = (location.x as i32, location.y as i32);
+                    x < r.x || y < r.y || x >= r.x + r.w || y >= r.y + r.h
+                })
+            {
+                self.hide_special(index);
+                return;
+            }
             if let Some((_, _, layer)) =
                 self.layer_surface_under(location, self.layers_below_at(location))
             {

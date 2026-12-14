@@ -92,6 +92,9 @@ duration = 180
 [animations.workspace]   # смена стола
 duration = 300
 
+[animations.special]     # спецстол появляется и прячется
+duration = 200
+
 # Бездействие: секунды без мыши и клавиатуры, 0 — никогда. Видео и звонки
 # могут запретить и то и другое. Свой swayidle тоже работает.
 [idle]
@@ -126,6 +129,16 @@ back-and-forth = false   # Mod+N на открытом столе N — на п�
 wrap = false             # workspace next после последнего — на первый
 follow = false           # move-to-workspace открывает стол следом за окном
 
+# Спецстолы: столы с именем («музыка», «заметки») поверх открытого стола
+# монитора. Свои у всех мониторов: позвали на другом — спецстол переезжает
+# туда. Открытый стол под ним затемнён; щелчок по нему прячет спецстол.
+[special]
+layout = "tiling"          # макет спецстолов: одно окно — на весь спецстол
+margin = 48                # отступ от краёв, видно стол под спецстолом
+dim = 0.4                  # затемнение стола под ним, от 0 до 1
+hide-on-switch = true      # сменили стол — спецстол прячется
+hide-when-empty = true     # последнее окно ушло — спецстол прячется
+
 # X11-программы (Steam, старые игры) — через xwayland-satellite: он
 # запустится сам, когда первая из них откроется. Пакет Nix знает, где он;
 # собранный без Nix Alchemist ищет его в PATH. Нет satellite — нет X11.
@@ -145,6 +158,7 @@ enable = true
 #   fullscreen = true     — весь монитор
 #   maximized = true      — всё место без панелей
 #   pin = true            — на всех столах своего монитора (окно плавает)
+#   special = "ИМЯ"       — на спецстол, не показывая его
 #   left или right = N,   — где плавать: отступ от края свободной части
 #   top или bottom = N      монитора (нет — посередине)
 #   width = N, height = N — размер плавающего окна
@@ -181,6 +195,10 @@ height = 270
 # Сочетание = действие. Действия ядра: spawn КОМАНДА (через sh -c), close,
 # quit, lock, screen-off, fullscreen, maximize, float, pin (окно на всех
 # столах), focus-panel (клавиатура панелям по очереди, потом снова окну),
+# special [ИМЯ [КОМАНДА]] (показать спецстол или спрятать; пустой — запустить
+# КОМАНДУ, её окно откроется на нём; без имени — scratch), move-to-special
+# [ИМЯ] (окно на спецстол; со спецстола — обратно), move-from-special (окно
+# со спецстола — на открытый стол),
 # layout ИМЯ, layout-next, focus и move со стороной (left, right, up, down),
 # workspace СТОЛ и move-to-workspace СТОЛ. СТОЛ — номер 1–9, next, prev,
 # next-occupied и prev-occupied (пропуская пустые) или back (прошлый);
@@ -270,8 +288,13 @@ height = 270
 "Mod+Tab" = "workspace back"
 "Mod+Shift+Page_Down" = "move-to-workspace next"
 "Mod+Shift+Page_Up" = "move-to-workspace prev"
-"Mod+Ctrl+Shift+Down" = "move-to-workspace next"
-"Mod+Ctrl+Shift+Up" = "move-to-workspace prev"
+
+"Mod+S" = "special"                         # спецстол scratch
+"Mod+Ctrl+Shift+Up" = "move-to-special"     # окно туда
+"Mod+Ctrl+Shift+Down" = "move-from-special" # и обратно
+# Программа по сочетанию: своё окно на своём спецстоле. Нет окна —
+# запустится, есть — покажется или спрячется.
+# "Mod+Alt+M" = "special music amberol"
 
 # Настройки плагина — таблица с его именем. Здесь — значения по умолчанию;
 # раскомментируйте в своём конфиге то, что хотите поменять.

@@ -60,6 +60,9 @@ pub fn modifier(choice: Modifier, nested: bool) -> Mods {
     }
 }
 
+/// Имя спецстола, если в действии его не назвали.
+pub const SPECIAL: &str = "scratch";
+
 /// Какой стол: по номеру или от открытого.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
@@ -83,6 +86,18 @@ pub enum Action {
     MoveToWorkspace(Target, Option<bool>),
     /// Окно в фокусе — на всех столах своего монитора; ещё раз — обратно.
     Pin,
+    /// Показать спецстол на мониторе в фокусе или спрятать. Спецстол
+    /// пуст — запустить `command`: окно откроется на нём.
+    Special {
+        name: String,
+        command: Option<String>,
+    },
+    /// Окно в фокусе — на спецстол, не показывая его; окно со спецстола —
+    /// обратно на открытый стол монитора.
+    MoveToSpecial(String),
+    /// Окно со спецстола — на открытый стол монитора; не со спецстола —
+    /// ничего.
+    MoveFromSpecial,
     SetLayout(String),
     NextLayout,
     /// Команда текущему макету.
@@ -252,6 +267,25 @@ fn parse_action(s: &str) -> Result<Action> {
         "float" => none().map(|_| Action::Float)?,
         "focus-panel" => none().map(|_| Action::FocusPanel)?,
         "pin" => none().map(|_| Action::Pin)?,
+        "special" => {
+            // Имя, а после него — команда целиком, как у spawn.
+            let rest = s.trim_start()["special".len()..].trim();
+            let (name, command) = match rest.split_once(char::is_whitespace) {
+                Some((name, command)) => (name, Some(command.trim().to_string())),
+                None if rest.is_empty() => (SPECIAL, None),
+                None => (rest, None),
+            };
+            Action::Special {
+                name: name.into(),
+                command,
+            }
+        }
+        "move-from-special" => none().map(|_| Action::MoveFromSpecial)?,
+        "move-to-special" => match args.as_slice() {
+            [] => Action::MoveToSpecial(SPECIAL.into()),
+            [name] => Action::MoveToSpecial(name.clone()),
+            _ => bail!("«move-to-special» ждёт имя спецстола или ничего"),
+        },
         "workspace" => Action::Workspace(target(one()?)?),
         "move-to-workspace" => match args.as_slice() {
             [to] => Action::MoveToWorkspace(target(to)?, None),
@@ -351,6 +385,25 @@ mod tests {
             Action::MoveToWorkspace(Target::Back, None)
         );
         assert!(parse_action("move-to-workspace 2 now").is_err());
+        assert_eq!(
+            parse_action("special").unwrap(),
+            Action::Special {
+                name: SPECIAL.into(),
+                command: None
+            }
+        );
+        assert_eq!(
+            parse_action("special music  amberol --new-window").unwrap(),
+            Action::Special {
+                name: "music".into(),
+                command: Some("amberol --new-window".into())
+            }
+        );
+        assert_eq!(
+            parse_action("move-to-special notes").unwrap(),
+            Action::MoveToSpecial("notes".into())
+        );
+        assert!(parse_action("move-to-special a b").is_err());
         assert_eq!(
             parse_action("focus left").unwrap(),
             Action::Layout(Command::Focus(Direction::Left))

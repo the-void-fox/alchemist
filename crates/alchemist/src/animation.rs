@@ -23,8 +23,8 @@ pub use transmutatio::{Animation, Curve, Motion, MotionConfig, Named};
 pub const ZOOM_FROM: f64 = 0.92;
 
 /// Виды анимаций: окно едет на новое место, появляется, закрывается;
-/// монитор сменяет стол.
-pub const KINDS: [&str; 4] = ["move", "open", "close", "workspace"];
+/// монитор сменяет стол, показывает спецстол или прячет.
+pub const KINDS: [&str; 5] = ["move", "open", "close", "workspace", "special"];
 /// Что можно поменять одному окну в `[[rules]]`.
 pub const WINDOW_KINDS: [&str; 3] = ["move", "open", "close"];
 
@@ -131,6 +131,26 @@ pub struct Switch {
     pub anim: Animation,
 }
 
+/// Спецстол на мониторе появляется или прячется: окна и затемнение под
+/// ними тают вместе.
+pub struct Veil {
+    /// Спецстол: его закрывающиеся окна тают и после того, как он спрятан.
+    pub workspace: usize,
+    /// Спрятанного спецстола окна и где они стояли; у появляющегося пусто:
+    /// его окна на местах.
+    pub leaving: Vec<(Window, Point<i32, Logical>)>,
+    pub showing: bool,
+    pub anim: Animation,
+}
+
+impl Veil {
+    /// Насколько спецстол виден: 0 — совсем, 1 — целиком.
+    pub fn shown(&self, now: Duration) -> f64 {
+        let p = self.anim.progress(now).clamp(0.0, 1.0);
+        if self.showing { p } else { 1.0 - p }
+    }
+}
+
 impl Switch {
     /// Сдвиг нового стола и старого, в долях размера монитора.
     pub fn shifts(&self, now: Duration) -> (f64, f64) {
@@ -151,6 +171,8 @@ pub struct Animator {
     pub closing: Vec<Closing>,
     /// По имени монитора.
     pub switches: HashMap<String, Switch>,
+    /// Спецстолы, которые появляются или прячутся, по имени монитора.
+    pub veils: HashMap<String, Veil>,
     /// Снимки окон, которые убрали картинку, но ещё не закрылись.
     pub snapshots: HashMap<WindowId, Snapshot>,
 }
@@ -269,6 +291,33 @@ impl Animator {
         }
     }
 
+    /// Монитор показал спецстол (`leaving` пусто) или спрятал.
+    pub fn veiled(
+        &mut self,
+        monitor: &str,
+        workspace: usize,
+        showing: bool,
+        leaving: Vec<(Window, Point<i32, Logical>)>,
+        now: Duration,
+    ) {
+        match self.motion("special", None).start(now) {
+            Some(anim) => {
+                self.veils.insert(
+                    monitor.to_owned(),
+                    Veil {
+                        workspace,
+                        leaving,
+                        showing,
+                        anim,
+                    },
+                );
+            }
+            None => {
+                self.veils.remove(monitor);
+            }
+        }
+    }
+
     /// Окна больше нет: всё, что о нём помнили, — не нужно.
     pub fn forget(&mut self, id: WindowId) {
         self.windows.remove(&id);
@@ -284,6 +333,7 @@ impl Animator {
         self.opening.retain(|_, a| !a.done(now));
         self.closing.retain(|c| !c.anim.done(now));
         self.switches.retain(|_, s| !s.anim.done(now));
+        self.veils.retain(|_, v| !v.anim.done(now));
     }
 
     /// Что-то ещё движется: нужен следующий кадр.
@@ -291,7 +341,8 @@ impl Animator {
         !(self.moves.is_empty()
             && self.opening.is_empty()
             && self.closing.is_empty()
-            && self.switches.is_empty())
+            && self.switches.is_empty()
+            && self.veils.is_empty())
     }
 }
 

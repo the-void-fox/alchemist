@@ -43,6 +43,8 @@ const RESERVED: &[&str] = &[
 
 /// Макеты из таблицы [layout], сверенные с загруженными плагинами.
 pub struct Layouts {
+    /// `[layout] default`, сверенный с загруженными макетами.
+    pub default: String,
     /// Порядок для layout-next.
     pub cycle: Vec<String>,
     /// Макет каждого стола, с нуля.
@@ -177,7 +179,7 @@ impl Registry {
             cycle = available.iter().map(|s| s.to_string()).collect();
         }
 
-        let mut workspaces = vec![default; WORKSPACES];
+        let mut workspaces = vec![default.clone(); WORKSPACES];
         for (key, name) in &config.workspaces {
             let n = key
                 .parse::<usize>()
@@ -194,6 +196,10 @@ impl Registry {
                 );
             }
         }
-        Ok(Layouts { cycle, workspaces })
+        Ok(Layouts {
+            default,
+            cycle,
+            workspaces,
+        })
     }
 }

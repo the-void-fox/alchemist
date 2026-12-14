@@ -31,6 +31,8 @@ pub struct RuleConfig {
     /// На всех столах своего монитора (картинка в картинке). Окно при этом
     /// плавает.
     pub pin: Option<bool>,
+    /// Открыть на спецстоле с этим именем (спецстол не показывается).
+    pub special: Option<String>,
     /// Место плавающего окна: отступ от края свободной части монитора
     /// (left или right, top или bottom; нет — посередине) и размер.
     pub left: Option<i32>,
@@ -69,6 +71,7 @@ pub struct Decision {
     pub floating: Option<bool>,
     pub cover: Option<Option<Cover>>,
     pub pin: Option<bool>,
+    pub special: Option<String>,
     /// Место, если окно плавает.
     pub fields: Fields,
     pub remember: Option<bool>,
@@ -145,6 +148,9 @@ impl Rules {
             }
             if let Some(pin) = c.pin {
                 decision.pin = Some(pin);
+            }
+            if let Some(special) = &c.special {
+                decision.special = Some(special.clone());
             }
             decision.fields.merge(&c.fields());
             if let Some(remember) = c.remember {

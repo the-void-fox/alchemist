@@ -20,12 +20,20 @@ pub struct Monitor {
     pub current: usize,
     /// Номер стола, открытого до него.
     pub previous: Option<usize>,
+    /// Спецстол поверх открытого: индекс в общем списке столов ядра.
+    pub special: Option<usize>,
 }
 
 impl Monitor {
     /// Стол, который он показывает.
     pub fn workspace(&self) -> usize {
         self.workspaces[self.current]
+    }
+
+    /// Верхний стол: спецстол, если показан, иначе открытый. С ним
+    /// работают фокус и мышь.
+    pub fn top(&self) -> usize {
+        self.special.unwrap_or_else(|| self.workspace())
     }
 
     /// Номер его стола `ws`, с нуля.
@@ -89,6 +97,7 @@ impl Monitors {
             workspaces,
             current: 0,
             previous: None,
+            special: None,
         });
     }
 
@@ -154,14 +163,26 @@ impl Monitors {
         }
     }
 
-    /// Монитор, который показывает стол `ws`.
+    /// Монитор, который показывает стол `ws` — открытым или спецстолом.
     pub fn of_workspace(&self, ws: usize) -> Option<usize> {
-        self.list.iter().position(|m| m.workspace() == ws)
+        self.list
+            .iter()
+            .position(|m| m.workspace() == ws || m.special == Some(ws))
     }
 
-    /// Монитор, чей это стол, — виден стол сейчас или нет.
+    /// Монитор, чей это стол, — виден стол сейчас или нет. Спецстол ничей,
+    /// пока его не показали.
     pub fn owner(&self, ws: usize) -> Option<usize> {
-        self.list.iter().position(|m| m.workspaces.contains(&ws))
+        self.list
+            .iter()
+            .position(|m| m.workspaces.contains(&ws) || m.special == Some(ws))
+    }
+
+    /// Показать на мониторе `index` спецстол (или убрать: `None`).
+    /// Возвращает спецстол, который был там до этого.
+    pub fn set_special(&mut self, index: usize, special: Option<usize>) -> Option<usize> {
+        let monitor = self.list.get_mut(index)?;
+        std::mem::replace(&mut monitor.special, special)
     }
 
     /// Монитор под точкой.
@@ -242,6 +263,21 @@ mod tests {
         assert_eq!(m.get(0).unwrap().workspace(), 1);
         assert_eq!(m.get(1).unwrap().number_of(10), Some(1));
         assert_eq!(m.show(42), None);
+    }
+
+    #[test]
+    fn special_workspace_lies_on_top() {
+        let mut m = two();
+        assert_eq!(m.set_special(1, Some(20)), None);
+        let monitor = m.get(1).unwrap();
+        assert_eq!(monitor.top(), 20);
+        assert_eq!(monitor.workspace(), 9);
+        assert_eq!(m.of_workspace(20), Some(1));
+        assert_eq!(m.owner(20), Some(1));
+        assert_eq!(m.owner(21), None);
+        assert_eq!(m.set_special(1, None), Some(20));
+        assert_eq!(m.of_workspace(20), None);
+        assert_eq!(m.get(1).unwrap().top(), 9);
     }
 
     #[test]

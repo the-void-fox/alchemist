@@ -22,6 +22,7 @@ use smithay::{
             Bind, Color32F, Frame, ImportDma, Offscreen, Renderer,
             element::{
                 AsRenderElements, Kind,
+                solid::SolidColorRenderElement,
                 surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
                 texture::{TextureBuffer, TextureRenderElement},
                 utils::RescaleRenderElement,
@@ -59,6 +60,8 @@ render_elements! {
     // Панели и фон: без анимаций.
     Layer = WaylandSurfaceRenderElement<GlesRenderer>,
     Snapshot = RescaleRenderElement<TextureRenderElement<GlesTexture>>,
+    // Затемнение обычного стола под спецстолом.
+    Dim = SolidColorRenderElement,
 }
 
 pub enum Backend {
@@ -192,10 +195,67 @@ impl Alchemist {
         let size = (area.w as f64, area.h as f64);
         let origin = Point::<f64, Logical>::from((area.x as f64, area.y as f64));
         let mut elements = Vec::new();
+        let name = output.name();
+
+        // Спецстол — поверх всего, под ним затемнение. Появляется и
+        // прячется вместе с ним.
+        let special = self.monitors.by_name(&name).and_then(|m| m.special);
+        let veil = self.animator.veils.get(&name);
+        let shown = veil.map_or(1.0, |v| v.shown(now));
+        let veil_zoom = ZOOM_FROM + (1.0 - ZOOM_FROM) * shown;
+        if let Some(special) = special {
+            for window in self.shown_windows(special).rev() {
+                let (Some(loc), Some(id)) = (
+                    self.space.element_location(window),
+                    Alchemist::window_id(window),
+                ) else {
+                    continue;
+                };
+                let (dx, dy) = self.animator.offset(id, now);
+                let loc = loc.to_f64() + Point::from((dx, dy));
+                let (alpha, zoom) = match self.animator.opening(id, now) {
+                    Some(p) => (p.clamp(0.0, 1.0), ZOOM_FROM + (1.0 - ZOOM_FROM) * p),
+                    None => (1.0, 1.0),
+                };
+                push_window(
+                    &mut elements,
+                    renderer,
+                    window,
+                    loc - origin,
+                    scale,
+                    alpha * shown,
+                    zoom * veil_zoom,
+                );
+            }
+            self.push_closing(&mut elements, special, origin, scale, now);
+        }
+        if let Some(veil) = veil.filter(|v| !v.showing) {
+            self.push_closing(&mut elements, veil.workspace, origin, scale, now);
+            for (window, loc) in veil.leaving.iter().rev() {
+                push_window(
+                    &mut elements,
+                    renderer,
+                    window,
+                    loc.to_f64() - origin,
+                    scale,
+                    shown,
+                    veil_zoom,
+                );
+            }
+        }
+        let dimmed = special.is_some() || veil.is_some_and(|v| !v.showing);
+        if dimmed && let Some(dim) = self.dims.get(&name) {
+            elements.push(WindowElement::Dim(SolidColorRenderElement::from_buffer(
+                dim,
+                (0, 0),
+                scale,
+                shown as f32,
+                Kind::Unspecified,
+            )));
+        }
 
         // Плавающие окна соседних мониторов, заехавшие сюда, и окно, которое
         // тащат через границу: их видно на обоих мониторах.
-        let name = output.name();
         if let Some(index) = self.monitors.iter().position(|m| m.name == name) {
             for window in self.spilled(index).into_iter().rev() {
                 let (Some(loc), Some(id)) = (
@@ -219,27 +279,7 @@ impl Alchemist {
         }
 
         // Закрывающиеся — поверх всего.
-        for closing in self.animator.closing.iter().filter(|c| c.workspace == ws) {
-            let p = closing.anim.progress(now);
-            let rect = closing.snapshot.rect.to_f64();
-            let loc = (rect.loc - origin).to_physical(scale);
-            let alpha = (1.0 - p).clamp(0.0, 1.0) as f32;
-            let element = TextureRenderElement::from_texture_buffer(
-                loc,
-                &closing.snapshot.buffer,
-                Some(alpha),
-                None,
-                Some(closing.snapshot.rect.size),
-                Kind::Unspecified,
-            );
-            let center = (rect.loc + rect.size.downscale(2.0).to_point() - origin)
-                .to_physical(scale)
-                .to_i32_round();
-            let zoom = 1.0 - (1.0 - ZOOM_FROM) * p;
-            elements.push(WindowElement::Snapshot(RescaleRenderElement::from_element(
-                element, center, zoom,
-            )));
-        }
+        self.push_closing(&mut elements, ws, origin, scale, now);
 
         // Смена стола: новый въезжает, старый уезжает.
         let switch = self.animator.switches.get(&output.name());
@@ -295,6 +335,38 @@ impl Alchemist {
             }
         }
         elements
+    }
+
+    /// Снимки закрывающихся окон стола `ws`: тают и уменьшаются.
+    fn push_closing(
+        &self,
+        elements: &mut Vec<WindowElement>,
+        ws: usize,
+        origin: Point<f64, Logical>,
+        scale: f64,
+        now: Duration,
+    ) {
+        for closing in self.animator.closing.iter().filter(|c| c.workspace == ws) {
+            let p = closing.anim.progress(now);
+            let rect = closing.snapshot.rect.to_f64();
+            let loc = (rect.loc - origin).to_physical(scale);
+            let alpha = (1.0 - p).clamp(0.0, 1.0) as f32;
+            let element = TextureRenderElement::from_texture_buffer(
+                loc,
+                &closing.snapshot.buffer,
+                Some(alpha),
+                None,
+                Some(closing.snapshot.rect.size),
+                Kind::Unspecified,
+            );
+            let center = (rect.loc + rect.size.downscale(2.0).to_point() - origin)
+                .to_physical(scale)
+                .to_i32_round();
+            let zoom = 1.0 - (1.0 - ZOOM_FROM) * p;
+            elements.push(WindowElement::Snapshot(RescaleRenderElement::from_element(
+                element, center, zoom,
+            )));
+        }
     }
 
     /// Нарисованы кадры для всех мониторов, а анимация ещё идёт: нужен
@@ -359,7 +431,14 @@ impl Alchemist {
         ) else {
             return;
         };
-        for window in self.shown_windows(ws) {
+        let special = self
+            .monitors
+            .by_name(&output.name())
+            .and_then(|m| m.special);
+        let shown = self
+            .shown_windows(ws)
+            .chain(special.into_iter().flat_map(|s| self.shown_windows(s)));
+        for window in shown {
             let visible = self
                 .window_bbox(window)
                 .is_some_and(|g| g.overlaps(geometry));

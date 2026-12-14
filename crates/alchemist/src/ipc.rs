@@ -147,6 +147,9 @@ pub struct MonitorState {
     pub focused: bool,
     /// Стол на экране, с 1.
     pub workspace: usize,
+    /// Спецстол поверх него.
+    #[serde(default)]
+    pub special: Option<String>,
     pub x: i32,
     pub y: i32,
     pub width: i32,
@@ -177,6 +180,9 @@ pub struct WindowState {
     /// На всех столах своего монитора.
     #[serde(default)]
     pub pinned: bool,
+    /// Спецстол, на котором окно (тогда `workspace` нет).
+    #[serde(default)]
+    pub special: Option<String>,
     pub fullscreen: bool,
     pub maximized: bool,
     /// Где окно и какого размера на самом деле: x, y, ширина, высота в
@@ -571,6 +577,10 @@ impl Alchemist {
                 name: m.name.clone(),
                 focused: focused == Some(i),
                 workspace: m.current + 1,
+                special: m
+                    .special
+                    .and_then(|s| self.special_name(s))
+                    .map(str::to_owned),
                 x: m.area.x,
                 y: m.area.y,
                 width: m.area.w,
@@ -616,13 +626,20 @@ impl Alchemist {
             .into_iter()
             .map(|(id, ws, floating, cover)| {
                 let info = self.info(WindowId(id));
-                let (monitor, workspace) = ws
-                    .and_then(|ws| {
-                        // И скрытый сейчас стол — на своём мониторе.
-                        let monitor = self.monitors.get(self.monitors.owner(ws)?)?;
-                        Some((monitor.name.clone(), monitor.number_of(ws)? + 1))
-                    })
-                    .unzip();
+                // И скрытый сейчас стол — на своём мониторе. Спецстол без
+                // номера, и монитор у него — пока он показан.
+                let monitor = ws
+                    .and_then(|ws| self.monitors.get(self.monitors.owner(ws)?))
+                    .map(|m| {
+                        (
+                            m.name.clone(),
+                            ws.and_then(|ws| m.number_of(ws)).map(|n| n + 1),
+                        )
+                    });
+                let (monitor, workspace) = match monitor {
+                    Some((name, number)) => (Some(name), number),
+                    None => (None, None),
+                };
                 WindowState {
                     id,
                     app_id: info.app_id,
@@ -631,6 +648,7 @@ impl Alchemist {
                     workspace,
                     floating,
                     pinned: self.pinned.contains(&WindowId(id)),
+                    special: ws.and_then(|ws| self.special_name(ws)).map(str::to_owned),
                     fullscreen: cover == Some(Cover::Fullscreen),
                     maximized: cover == Some(Cover::Maximized),
                     geometry: None,
@@ -798,9 +816,13 @@ fn ask(args: &[String]) -> Result<()> {
         Request::Monitors => {
             for m in serde_json::from_value::<Vec<MonitorState>>(value)? {
                 let mark = if m.focused { "  в фокусе" } else { "" };
+                let special = m
+                    .special
+                    .map(|s| format!(" + спецстол {s}"))
+                    .unwrap_or_default();
                 writeln!(
                     stdout,
-                    "{}  {}×{} в {},{}  стол {}{mark}",
+                    "{}  {}×{} в {},{}  стол {}{special}{mark}",
                     m.name, m.width, m.height, m.x, m.y, m.workspace
                 )?;
             }
@@ -811,8 +833,10 @@ fn ask(args: &[String]) -> Result<()> {
 }
 
 fn window_line(w: &WindowState) -> String {
-    let place = match (&w.monitor, w.workspace) {
-        (Some(monitor), Some(ws)) => format!("{monitor}:{ws}"),
+    let place = match (&w.monitor, w.workspace, &w.special) {
+        (Some(monitor), Some(ws), _) => format!("{monitor}:{ws}"),
+        (Some(monitor), None, Some(special)) => format!("{monitor}:{special}"),
+        (None, _, Some(special)) => format!("спрятан:{special}"),
         _ => "—".into(),
     };
     let kind = if w.fullscreen {

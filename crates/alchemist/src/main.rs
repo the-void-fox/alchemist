@@ -161,6 +161,7 @@ fn main() -> Result<()> {
         rules: rules::Rules::compile(&config.rules)?,
         permissions: config.permissions,
         workspaces: config.workspaces,
+        special: config.special,
         source,
         table,
         nested,
