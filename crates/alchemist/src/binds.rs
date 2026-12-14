@@ -82,6 +82,9 @@ pub enum Action {
     Maximize,
     /// Окно в фокусе — плавать поверх макета; ещё раз — обратно в макет.
     Float,
+    /// Клавиатура — следующей панели, которая её берёт; после последней —
+    /// обратно окну.
+    FocusPanel,
     /// Перейти на виртуальную консоль. В конфиге его нет: Ctrl+Alt+F1…F12
     /// работают всегда, чтобы из сеанса можно было уйти, что бы ни случилось.
     SwitchVt(i32),
@@ -217,6 +220,7 @@ fn parse_action(s: &str) -> Result<Action> {
         "fullscreen" => none().map(|_| Action::Fullscreen)?,
         "maximize" => none().map(|_| Action::Maximize)?,
         "float" => none().map(|_| Action::Float)?,
+        "focus-panel" => none().map(|_| Action::FocusPanel)?,
         "workspace" => Action::Workspace(workspace()?),
         "move-to-workspace" => Action::MoveToWorkspace(workspace()?),
         "layout" => Action::SetLayout(one()?.into()),

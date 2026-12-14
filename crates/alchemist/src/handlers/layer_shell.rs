@@ -195,6 +195,38 @@ impl Alchemist {
         }
     }
 
+    /// Клавиатура — следующей панели монитора в фокусе, которая берёт её по
+    /// требованию (сверху вниз, слева направо); после последней — обратно
+    /// окну. Так до панелей доходят без мыши.
+    pub fn focus_next_panel(&mut self) {
+        if self.exclusive_layer.is_some() || self.is_locked() {
+            return;
+        }
+        let Some(output) = self.focused_output() else {
+            return;
+        };
+        let mut panels: Vec<((i32, i32), WlSurface)> = {
+            let map = layer_map_for_output(&output);
+            map.layers()
+                .filter(|l| l.can_receive_keyboard_focus() && !l.bbox().is_empty())
+                .filter_map(|l| {
+                    let at = map.layer_geometry(l)?.loc;
+                    Some(((at.y, at.x), l.wl_surface().clone()))
+                })
+                .collect()
+        };
+        panels.sort_by_key(|(at, _)| *at);
+        let current = self.seat.get_keyboard().and_then(|k| k.current_focus());
+        let next = match current.and_then(|c| panels.iter().position(|(_, p)| *p == c)) {
+            Some(i) => panels.get(i + 1),
+            None => panels.first(),
+        };
+        match next.map(|(_, p)| p.clone()) {
+            Some(surface) => self.set_keyboard(Some(surface)),
+            None => self.focus_window(self.workspaces[self.active].focused),
+        }
+    }
+
     /// Монитор отключили: его панели закрываются, клиенты откроют их заново.
     pub fn close_layers(&mut self, output: &Output) {
         let layers: Vec<LayerSurface> = layer_map_for_output(output).layers().cloned().collect();

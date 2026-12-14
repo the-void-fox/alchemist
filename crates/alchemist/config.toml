@@ -126,7 +126,8 @@ enable = true
 # floating = true
 
 # Сочетание = действие. Действия ядра: spawn КОМАНДА (через sh -c), close,
-# quit, lock, screen-off, fullscreen, maximize, float, workspace N,
+# quit, lock, screen-off, fullscreen, maximize, float, focus-panel (клавиатура
+# панелям по очереди, потом снова окну), workspace N,
 # move-to-workspace N, layout ИМЯ, layout-next, focus и move со стороной
 # (left, right, up, down). Плавающее окно ядро ведёт само: focus — к
 # ближайшему окну, move — сдвиг, center — в середину. Остальное — команды макетов:
@@ -142,6 +143,7 @@ enable = true
 "Mod+Shift+F" = "fullscreen"
 "Mod+M" = "maximize"
 "Mod+Shift+T" = "float"
+"Mod+P" = "focus-panel"
 
 "Mod+Space" = "layout-next"
 "Mod+S" = "layout scrolling"

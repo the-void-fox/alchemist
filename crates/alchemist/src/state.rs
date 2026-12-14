@@ -1057,6 +1057,7 @@ impl Alchemist {
             Action::Fullscreen => self.toggle_cover(Cover::Fullscreen),
             Action::Maximize => self.toggle_cover(Cover::Maximized),
             Action::Float => self.toggle_floating(),
+            Action::FocusPanel => self.focus_next_panel(),
             Action::ScreenOff => self.screen_off_now(),
         }
     }
