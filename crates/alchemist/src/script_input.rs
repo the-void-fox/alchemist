@@ -77,6 +77,9 @@ impl Alchemist {
                 self.on_button(button.code(), ButtonState::Released, time);
             }
             Pointer::Scroll(steps) => {
+                if self.wheel_bind(Axis::Vertical, steps * 120.0) {
+                    return Ok(());
+                }
                 let frame = AxisFrame::new(time)
                     .source(AxisSource::Wheel)
                     .value(Axis::Vertical, steps * 15.0)

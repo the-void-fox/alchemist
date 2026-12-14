@@ -6,7 +6,7 @@ use smithay::{
         KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
     },
     input::{
-        keyboard::{FilterResult, Keycode, keysyms, xkb},
+        keyboard::Keycode,
         pointer::{
             AxisFrame, ButtonEvent, CursorIcon, CursorImageStatus, Focus, GrabStartData,
             MotionEvent,
@@ -19,7 +19,7 @@ use tracing::debug;
 use alchemist_api::Edges;
 
 use crate::{
-    binds::{Action, Mods},
+    binds::Mods,
     grabs::{Drag, WindowGrab},
     state::Alchemist,
 };
@@ -40,6 +40,21 @@ impl Alchemist {
         };
         if wakes {
             self.activity();
+        }
+        // Колесо с модификаторами — может, сочетание: тогда программе его
+        // не видеть. Прокрутка тачпада сочетаний не вызывает.
+        if let InputEvent::PointerAxis { event } = &event
+            && matches!(event.source(), AxisSource::Wheel | AxisSource::WheelTilt)
+        {
+            let mut taken = false;
+            for axis in [Axis::Vertical, Axis::Horizontal] {
+                if let Some(v120) = event.amount_v120(axis) {
+                    taken |= self.wheel_bind(axis, v120);
+                }
+            }
+            if taken {
+                return;
+            }
         }
         match event {
             InputEvent::Keyboard { event } => {
@@ -100,7 +115,11 @@ impl Alchemist {
     pub fn on_button(&mut self, button: u32, state: ButtonState, time: u32) {
         let serial = SERIAL_COUNTER.next_serial();
         let pointer = self.seat.get_pointer().unwrap();
-        if state == ButtonState::Pressed && !pointer.is_grabbed() {
+        let pressed = state == ButtonState::Pressed;
+        if self.button_bind(button, pressed, pointer.is_grabbed()) {
+            return;
+        }
+        if pressed && !pointer.is_grabbed() {
             self.on_press(button, serial);
         }
         pointer.button(
@@ -136,53 +155,12 @@ impl Alchemist {
     pub fn on_key(&mut self, keycode: Keycode, state: KeyState, time: u32) {
         let keyboard = self.seat.get_keyboard().unwrap();
         let serial = SERIAL_COUNTER.next_serial();
-        let action = keyboard.input(self, keycode, state, serial, time, |data, mods, keysym| {
-            if state == KeyState::Released {
-                return if data.suppressed.remove(&keycode) {
-                    FilterResult::Intercept(None)
-                } else {
-                    FilterResult::Forward
-                };
-            }
-            // Ctrl+Alt+F1…F12: xkb сам превращает их в XF86Switch_VT_N.
-            let modified = keysym.modified_sym().raw();
-            if (keysyms::KEY_XF86Switch_VT_1..=keysyms::KEY_XF86Switch_VT_12).contains(&modified) {
-                data.suppressed.insert(keycode);
-                let vt = (modified - keysyms::KEY_XF86Switch_VT_1 + 1) as i32;
-                return FilterResult::Intercept(Some(Action::SwitchVt(vt)));
-            }
-            // Под блокировкой сочетаний нет: всё — блокировщику.
-            if data.is_locked() {
-                return FilterResult::Forward;
-            }
-            // Латинское значение клавиши: сочетания работают и в русской раскладке.
-            let sym = keysym.raw_latin_sym_or_raw_current_sym();
-            let mods = Mods::from(mods);
-            if let Some(bind) = data
-                .binds
-                .iter()
-                .find(|b| Some(b.key) == sym && b.mods == mods)
-            {
-                data.suppressed.insert(keycode);
-                return FilterResult::Intercept(Some(bind.action.clone()));
-            }
-            // Не сочетание: может, клавиша нужна дополнению (Esc прячет
-            // спецстол). Пока клавиатуру держит лаунчер — ему.
-            if data.exclusive_layer.is_none()
-                && let Some(sym) = sym
-            {
-                let name = xkb::keysym_get_name(sym);
-                let modifiers = mods != Mods::default();
-                if let Some(action) = data.ext_key(&name, modifiers) {
-                    data.suppressed.insert(keycode);
-                    return FilterResult::Intercept(Some(action));
-                }
-            }
-            FilterResult::Forward
+        // Сочетания — в shortcuts.rs; действия — когда клавиатура отпущена.
+        let mut todo = Vec::new();
+        keyboard.input(self, keycode, state, serial, time, |data, mods, keysym| {
+            data.filter_key(keycode, state, Mods::from(mods), &keysym, &mut todo)
         });
-        if let Some(Some(action)) = action {
-            self.run(action);
-        }
+        self.run_all(todo);
     }
 
     /// Нажатие кнопки мыши: фокус окну под курсором; с Mod левая кнопка

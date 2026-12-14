@@ -8,8 +8,9 @@ mod xdg_shell;
 
 use smithay::{
     delegate_cursor_shape, delegate_data_control, delegate_data_device, delegate_ext_data_control,
-    delegate_idle_inhibit, delegate_idle_notify, delegate_output, delegate_primary_selection,
-    delegate_seat, delegate_viewporter, delegate_xdg_activation, delegate_xdg_decoration,
+    delegate_idle_inhibit, delegate_idle_notify, delegate_keyboard_shortcuts_inhibit,
+    delegate_output, delegate_primary_selection, delegate_seat, delegate_viewporter,
+    delegate_xdg_activation, delegate_xdg_decoration,
     input::{Seat, SeatHandler, SeatState, pointer::CursorImageStatus},
     reexports::{
         wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode,
@@ -22,6 +23,10 @@ use smithay::{
     wayland::{
         idle_inhibit::IdleInhibitHandler,
         idle_notify::{IdleNotifierHandler, IdleNotifierState},
+        keyboard_shortcuts_inhibit::{
+            KeyboardShortcutsInhibitHandler, KeyboardShortcutsInhibitState,
+            KeyboardShortcutsInhibitor,
+        },
         output::OutputHandler,
         selection::{
             SelectionHandler,
@@ -43,7 +48,12 @@ use smithay::{
     },
 };
 
-use crate::{config::Decorations, state::Alchemist};
+use tracing::info;
+
+use crate::{
+    config::Decorations,
+    state::{Alchemist, ClientState},
+};
 
 impl SeatHandler for Alchemist {
     type KeyboardFocus = WlSurface;
@@ -110,6 +120,41 @@ impl ext_data_control::DataControlHandler for Alchemist {
 }
 
 delegate_ext_data_control!(Alchemist);
+
+// Программа забирает сочетания себе, пока её окно в фокусе: виртуальные
+// машины, удалённый рабочий стол. Кому можно — [permissions]
+// inhibit-shortcuts; вернуть сочетания — действие shortcuts-inhibit.
+impl KeyboardShortcutsInhibitHandler for Alchemist {
+    fn keyboard_shortcuts_inhibit_state(&mut self) -> &mut KeyboardShortcutsInhibitState {
+        &mut self.keyboard_shortcuts_inhibit_state
+    }
+
+    fn new_inhibitor(&mut self, inhibitor: KeyboardShortcutsInhibitor) {
+        let client = inhibitor.wl_surface().client();
+        let executable = client
+            .as_ref()
+            .and_then(|c| c.get_data::<ClientState>())
+            .and_then(|state| state.identity.executable());
+        let allowed = self
+            .permissions
+            .read()
+            .is_ok_and(|p| p.inhibit_shortcuts.allows(executable));
+        if allowed {
+            info!(
+                ?executable,
+                "программа забрала сочетания себе, пока она в фокусе"
+            );
+            inhibitor.activate();
+        } else {
+            info!(
+                ?executable,
+                "забрать сочетания не дано: [permissions] inhibit-shortcuts"
+            );
+        }
+    }
+}
+
+delegate_keyboard_shortcuts_inhibit!(Alchemist);
 
 // Обрезка и масштаб буфера (wp_viewporter): нужен satellite и видеоплеерам.
 delegate_viewporter!(Alchemist);

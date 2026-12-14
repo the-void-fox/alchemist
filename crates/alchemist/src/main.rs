@@ -18,6 +18,7 @@ mod screencopy;
 #[cfg(feature = "script-input")]
 mod script_input;
 mod session;
+mod shortcuts;
 mod signals;
 mod state;
 mod tabs;
@@ -130,7 +131,7 @@ fn main() -> Result<()> {
     // Внутри другого композитора Super занят им: Mod по умолчанию — Alt.
     let nested = env::var_os("WAYLAND_DISPLAY").is_some() || env::var_os("DISPLAY").is_some();
     let modkey = binds::modifier(config.input.modifier, nested);
-    let binds = binds::parse(&config.binds, modkey, &registry)?;
+    let binds = binds::parse(&config.binds, &config.modes, modkey, &registry)?;
     rules::Rules::check_keys(&config.rules, &plugins::rule_keys());
 
     if args.check {

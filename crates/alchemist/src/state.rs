@@ -41,6 +41,7 @@ use smithay::{
         dmabuf::DmabufState,
         idle_inhibit::IdleInhibitManagerState,
         idle_notify::IdleNotifierState,
+        keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState,
         output::OutputManagerState,
         pointer_constraints::PointerConstraintsState,
         relative_pointer::RelativePointerManagerState,
@@ -66,7 +67,7 @@ use crate::{
     animation::{AnimationConfig, Animator},
     backend::Backend,
     binds,
-    binds::{Action, Bind, Mods, Target},
+    binds::{Action, Binds, Mods, Target},
     config::{self, Decorations, InputConfig, PointerConfig, WorkspacesConfig},
     handlers::session_lock::{Lock, LockSurfaces},
     ipc::{self, Ipc},
@@ -82,10 +83,11 @@ use crate::{
 
 /// Таблицы конфига, которые применяются на ходу (`[input]` — кроме мыши и
 /// тачпада).
-const LIVE: [&str; 6] = [
+const LIVE: [&str; 7] = [
     "animations",
     "binds",
     "input",
+    "modes",
     "permissions",
     "rules",
     "workspaces",
@@ -106,7 +108,7 @@ pub const WORKSPACES: usize = 9;
 pub struct Setup {
     pub registry: Registry,
     pub layouts: Layouts,
-    pub binds: Vec<Bind>,
+    pub binds: Binds,
     /// Что значит «Mod».
     pub modkey: Mods,
     pub input: InputConfig,
@@ -170,6 +172,8 @@ pub struct Alchemist {
     pub wlr_data_control_state: wlr_data_control::DataControlState,
     pub ext_data_control_state: ext_data_control::DataControlState,
     pub permissions: permissions::Shared,
+    /// Программа в фокусе может забрать сочетания себе (shortcuts.rs).
+    pub keyboard_shortcuts_inhibit_state: KeyboardShortcutsInhibitState,
     pub _viewporter_state: ViewporterState,
     pub _pointer_constraints_state: PointerConstraintsState,
     pub _relative_pointer_state: RelativePointerManagerState,
@@ -191,11 +195,15 @@ pub struct Alchemist {
 
     pub registry: Registry,
     pub cycle: Vec<String>,
-    pub binds: Vec<Bind>,
+    pub binds: Binds,
     pub modkey: Mods,
+    /// Режим клавиш из `[modes]`; `None` — обычные сочетания.
+    pub mode: Option<String>,
     /// Клавиши, чьё нажатие ушло в сочетание: их отпускание клиенту тоже не
     /// нужно, он не видел нажатия.
     pub suppressed: HashSet<Keycode>,
+    /// Зажатые сочетания: на отпускание, повтор, одиночный модификатор.
+    pub held: crate::shortcuts::Held,
 
     pub windows: HashMap<WindowId, Window>,
     /// Геометрия окна при последней раскладке: изменилась — раскладываем заново.
@@ -286,6 +294,7 @@ impl Alchemist {
             Some(&primary_selection_state),
             permissions::clipboard_filter(permissions.clone()),
         );
+        let keyboard_shortcuts_inhibit_state = KeyboardShortcutsInhibitState::new::<Self>(&dh);
         let viewporter_state = ViewporterState::new::<Self>(&dh);
         let pointer_constraints_state = PointerConstraintsState::new::<Self>(&dh);
         let relative_pointer_state = RelativePointerManagerState::new::<Self>(&dh);
@@ -351,6 +360,7 @@ impl Alchemist {
             wlr_data_control_state,
             ext_data_control_state,
             permissions,
+            keyboard_shortcuts_inhibit_state,
             _viewporter_state: viewporter_state,
             _pointer_constraints_state: pointer_constraints_state,
             _relative_pointer_state: relative_pointer_state,
@@ -382,7 +392,12 @@ impl Alchemist {
             cycle: setup.layouts.cycle,
             binds: setup.binds,
             modkey: setup.modkey,
+            mode: None,
             suppressed: HashSet::new(),
+            held: crate::shortcuts::Held {
+                repeat_info: (setup.input.repeat_delay, setup.input.repeat_rate),
+                ..Default::default()
+            },
             windows: HashMap::new(),
             geometries: HashMap::new(),
             rules: setup.rules,
@@ -799,8 +814,16 @@ impl Alchemist {
             Err(e) => warn!("правила не применены: {e:#}"),
         }
         let modkey = binds::modifier(config.input.modifier, self.nested);
-        match binds::parse(&config.binds, modkey, &self.registry) {
-            Ok(binds) => (self.binds, self.modkey) = (binds, modkey),
+        match binds::parse(&config.binds, &config.modes, modkey, &self.registry) {
+            Ok(binds) => {
+                (self.binds, self.modkey) = (binds, modkey);
+                // Режима, в котором были, больше нет — обычные сочетания.
+                if let Some(mode) = &self.mode
+                    && !self.binds.modes.contains_key(mode)
+                {
+                    self.set_mode(None);
+                }
+            }
             Err(e) => warn!("сочетания не применены: {e:#}"),
         }
         self.focus_follows_mouse = config.input.focus_follows_mouse;
@@ -838,6 +861,7 @@ impl Alchemist {
                 warn!("раскладка из [input] не применена: {e:?}");
             }
             keyboard.change_repeat_info(input.repeat_rate, input.repeat_delay);
+            self.held.repeat_info = (input.repeat_delay, input.repeat_rate);
         }
         if later.is_empty() {
             info!("конфиг применён");
@@ -1650,6 +1674,8 @@ impl Alchemist {
             Action::Float => self.toggle_floating(),
             Action::FocusPanel => self.focus_next_panel(),
             Action::ScreenOff => self.screen_off_now(),
+            Action::Mode(mode) => self.set_mode(mode),
+            Action::ShortcutsInhibit => self.toggle_shortcuts_inhibit(),
         }
     }
 

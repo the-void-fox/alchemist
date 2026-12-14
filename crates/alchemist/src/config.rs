@@ -58,7 +58,10 @@ pub struct Config {
     pub permissions: PermissionsConfig,
     #[serde(default)]
     pub workspaces: WorkspacesConfig,
-    pub binds: BTreeMap<String, String>,
+    pub binds: crate::binds::Table,
+    /// Режимы клавиш: в режиме вместо `[binds]` работают его сочетания.
+    #[serde(default)]
+    pub modes: BTreeMap<String, crate::binds::Table>,
     /// Остальные таблицы — настройки плагинов, по имени плагина.
     #[serde(flatten)]
     pub plugin_settings: toml::Table,

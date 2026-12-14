@@ -112,6 +112,11 @@ input = false
 # список — только программам с такими именами исполняемых файлов. Отказ
 # виден в журнале (RUST_LOG=debug): «буфер обмена без фокуса не дан».
 clipboard = ["wl-copy", "wl-paste"]
+# Забрать сочетания себе, пока окно в фокусе (keyboard-shortcuts-inhibit):
+# виртуальные машины, удалённый рабочий стол. Вернуть их — shortcuts-inhibit
+# (Mod+Shift+Escape); Ctrl+Alt+F1…F12 и сочетания с allow-inhibit = false
+# работают всегда. Так же: true, false или список имён.
+inhibit-shortcuts = true
 
 # Как переключаются столы.
 [workspaces]
@@ -175,8 +180,23 @@ bottom = 16
 width = 480
 height = 270
 
-# Сочетание = действие. Действия ядра: spawn КОМАНДА (через sh -c), close,
+# Сочетание = действие, список действий по очереди (["mode", "close"]) или
+# таблица { action = …, флаги }: release = true — на отпускание; repeat =
+# true — повторять, пока зажато (как буквы: repeat-delay и repeat-rate из
+# [input]); locked = true — и под блокировкой; pass = true — нажатие
+# получает и программа; allow-inhibit = false — даже когда программа
+# забрала сочетания себе (виртуальная машина; [permissions]
+# inhibit-shortcuts). Кроме клавиш: кнопки мыши MouseLeft, MouseRight,
+# MouseMiddle, MouseBack, MouseForward (Mod+MouseLeft и Mod+MouseRight —
+# вместо перетаскивания и размера); колесо WheelScrollUp, WheelScrollDown,
+# WheelScrollLeft, WheelScrollRight — на каждый щелчок (прокрутка тачпада
+# сочетаний не вызывает); один модификатор («Super», «Mod») — нажать и
+# отпустить, ничего не нажав между.
+#
+# Действия ядра: spawn КОМАНДА (через sh -c), close,
 # quit, screen-off, fullscreen, maximize, float, focus-panel (клавиатура панелям по очереди, потом снова окну),
+# mode [ИМЯ] (режим из [modes]; без имени или default — обычные сочетания),
+# shortcuts-inhibit (вернуть сочетания у программы в фокусе или снова отдать),
 
 # layout ИМЯ, layout-next, focus и move со стороной (left, right, up, down),
 # workspace СТОЛ и move-to-workspace СТОЛ. СТОЛ — номер 1–9, next, prev,
@@ -202,7 +222,8 @@ height = 270
 "Mod+Return" = "spawn ${TERMINAL:-foot}"
 "Mod+Q" = "close"
 "Mod+Shift+E" = "quit"
-"Mod+Escape" = "lock"
+"Mod+Escape" = { action = "lock", allow-inhibit = false }
+"Mod+Shift+Escape" = { action = "shortcuts-inhibit", allow-inhibit = false }
 "Mod+F" = "maximize"        # в scrolling — колонку на всю ширину, как в niri
 "Mod+Shift+F" = "fullscreen"
 "Mod+V" = "float"           # одно окно — плавать или обратно в макет
@@ -234,8 +255,9 @@ height = 270
 "Mod+Shift+J" = "move down"
 
 # Команды макетов.
-"Mod+Equal" = "grow +0.1"   # scrolling: шире колонка; tiling: больше доля; плавающее — больше
-"Mod+Minus" = "grow -0.1"
+# Зажатые — повторяются.
+"Mod+Equal" = { action = "grow +0.1", repeat = true }   # scrolling: шире колонка; tiling: больше доля; плавающее — больше
+"Mod+Minus" = { action = "grow -0.1", repeat = true }
 "Mod+Comma" = "consume"     # scrolling: окно в колонку слева
 "Mod+Period" = "expel"      # scrolling: окно в свою колонку
 "Mod+R" = "cycle-width"     # scrolling: следующая ширина из presets
@@ -243,8 +265,8 @@ height = 270
 "Mod+Home" = "focus-first"  # scrolling: к первой колонке
 "Mod+End" = "focus-last"    # scrolling: к последней
 "Mod+C" = "center"          # scrolling: колонку в середину; плавающее — в центр
-"Mod+Shift+Equal" = "grow-height +0.1"  # scrolling: окно в колонке выше
-"Mod+Shift+Minus" = "grow-height -0.1"  # и ниже
+"Mod+Shift+Equal" = { action = "grow-height +0.1", repeat = true }  # scrolling: окно в колонке выше
+"Mod+Shift+Minus" = { action = "grow-height -0.1", repeat = true }  # и ниже
 "Mod+Shift+R" = "cycle-height"          # scrolling: следующая высота из height-presets
 "Mod+Ctrl+R" = "reset-height"           # scrolling: окнам колонки — поровну
 "Mod+W" = "tabbed"                      # scrolling: ячейку во вкладки с соседней;
@@ -279,6 +301,12 @@ height = 270
 "Mod+Tab" = "workspace back"
 "Mod+Shift+Page_Down" = "move-to-workspace next"
 "Mod+Shift+Page_Up" = "move-to-workspace prev"
+"Mod+WheelScrollDown" = "workspace next"
+"Mod+WheelScrollUp" = "workspace prev"
+"Mod+Shift+WheelScrollDown" = "focus right"  # scrolling: колонки колесом
+"Mod+Shift+WheelScrollUp" = "focus left"
+"Mod+WheelScrollRight" = "focus right"
+"Mod+WheelScrollLeft" = "focus left"
 
 "Mod+S" = "special"                         # спецстол scratch
 "Mod+Ctrl+Shift+Up" = "move-to-special"     # окно туда
@@ -286,6 +314,24 @@ height = 270
 # Программа по сочетанию: своё окно на своём спецстоле. Нет окна —
 # запустится, есть — покажется или спрячется.
 # "Mod+Alt+M" = "special music amberol"
+# Громкость — и под блокировкой, с повтором:
+# "XF86AudioRaiseVolume" = { action = "spawn wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%+", locked = true, repeat = true }
+# "XF86AudioLowerVolume" = { action = "spawn wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-", locked = true, repeat = true }
+# Super один — лаунчер:
+# "Super" = "spawn fuzzel"
+
+# Режимы клавиш: в режиме вместо [binds] — только его сочетания (прочие
+# клавиши — программам), пока действие mode его не сменит; без выхода режим
+# не примется. Какой режим сейчас — alchemist msg mode и событие mode в
+# alchemist msg events: для панели. Например, в [binds]
+# "Mod+Ctrl+Z" = "mode resize", а здесь:
+# [modes.resize]
+# "Left" = { action = "grow -0.05", repeat = true }
+# "Right" = { action = "grow +0.05", repeat = true }
+# "Up" = { action = "grow-height +0.05", repeat = true }
+# "Down" = { action = "grow-height -0.05", repeat = true }
+# "Escape" = "mode"
+# "Return" = "mode"
 
 # Настройки плагина — таблица с его именем. Здесь — значения по умолчанию;
 # раскомментируйте в своём конфиге то, что хотите поменять.

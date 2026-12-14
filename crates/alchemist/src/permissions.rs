@@ -1,5 +1,6 @@
 //! Что программам можно сверх обычного Wayland: `[permissions]` в конфиге.
-//! Пока это буфер обмена без фокуса (data-control).
+//! Буфер обмена без фокуса (data-control) и забрать сочетания себе
+//! (keyboard-shortcuts-inhibit).
 //!
 //! Программа узнаётся по имени своего исполняемого файла. Это предохранитель,
 //! а не замок: программа, которая хочет обойти запрет, может запустить
@@ -40,12 +41,17 @@ pub struct PermissionsConfig {
     /// Читать и менять буфер обмена без окна в фокусе: менеджеры истории
     /// (cliphist через `wl-paste --watch`), wl-copy и wl-paste.
     pub clipboard: Access,
+    /// Забрать сочетания себе, пока окно в фокусе: виртуальные машины,
+    /// удалённый рабочий стол. Сочетания с `allow-inhibit = false` и
+    /// Ctrl+Alt+F1…F12 работают всё равно.
+    pub inhibit_shortcuts: Access,
 }
 
 impl Default for PermissionsConfig {
     fn default() -> Self {
         Self {
             clipboard: Access::Only(vec!["wl-copy".into(), "wl-paste".into()]),
+            inhibit_shortcuts: Access::All(true),
         }
     }
 }

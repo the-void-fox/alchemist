@@ -67,6 +67,8 @@ pub enum Request {
     Workspaces,
     Windows,
     Focus,
+    /// Режим клавиш: имя из `[modes]` или null — обычные сочетания.
+    Mode,
     Events,
     /// Мышь, как от устройства: для автоматических проверок. Только с
     /// `[ipc] input = true`.
@@ -196,6 +198,7 @@ enum Event<'a> {
     Workspaces(&'a [WorkspaceState]),
     Windows(&'a [WindowState]),
     Focus(Option<&'a WindowState>),
+    Mode(Option<&'a str>),
 }
 
 impl Event<'_> {
@@ -220,6 +223,7 @@ struct Sent {
     layout: Vec<(u64, Option<usize>, bool, Option<Cover>)>,
     windows: Vec<WindowState>,
     focus: Option<WindowState>,
+    mode: Option<String>,
 }
 
 pub struct Ipc {
@@ -384,6 +388,7 @@ impl Alchemist {
                     Event::Workspaces(&workspaces).line(),
                     Event::Windows(&windows).line(),
                     Event::Focus(focus.as_ref()).line(),
+                    Event::Mode(self.mode.as_deref()).line(),
                 ];
                 let Some(ipc) = &mut self.ipc else { return };
                 if lines.into_iter().all(|line| tx.try_send(line).is_ok()) {
@@ -396,6 +401,7 @@ impl Alchemist {
                     layout,
                     windows,
                     focus,
+                    mode: self.mode.clone(),
                 };
             }
         }
@@ -442,6 +448,7 @@ impl Alchemist {
                 serde_json::to_value(windows)?
             }
             Request::Focus => serde_json::to_value(self.focus_state(&self.window_states()))?,
+            Request::Mode => serde_json::to_value(&self.mode)?,
             Request::Events => bail!("events — только первым запросом в соединении"),
             #[cfg(not(feature = "script-input"))]
             Request::Pointer(_) | Request::Key(_) | Request::Hold { .. } | Request::Type(_) => {
@@ -507,6 +514,10 @@ impl Alchemist {
         if focus != ipc.sent.focus {
             ipc.broadcast(Event::Focus(focus.as_ref()));
             ipc.sent.focus = focus;
+        }
+        if self.mode != ipc.sent.mode {
+            ipc.broadcast(Event::Mode(self.mode.as_deref()));
+            ipc.sent.mode = self.mode.clone();
         }
     }
 
@@ -616,6 +627,7 @@ alchemist msg [--json] ЗАПРОС — спросить запущенный Al
   action ДЕЙСТВИЕ…                          действие, как в [binds]: action workspace 3
   focus-window ID | close-window ID         окно по номеру из windows
   focus-workspace МОНИТОР НОМЕР             стол на этом мониторе
+  mode                                      режим клавиш: обычный или из [modes]
   events                                    поток событий, строками JSON
   pointer move X Y | pointer scroll ШАГИ    мышь, как от устройства; только с
   pointer press|release|click [КНОПКА]      [ipc] input = true; КНОПКА —
@@ -677,6 +689,7 @@ fn ask(args: &[String]) -> Result<()> {
         ["workspaces"] => Request::Workspaces,
         ["monitors"] => Request::Monitors,
         ["focus"] => Request::Focus,
+        ["mode"] => Request::Mode,
         ["events"] => Request::Events,
         ["action", action @ ..] if !action.is_empty() => Request::Action(action.join(" ")),
         ["focus-window", id] => Request::FocusWindow(id.parse().context("ID — число")?),
@@ -733,6 +746,10 @@ fn ask(args: &[String]) -> Result<()> {
                 writeln!(stdout, "{}", window_line(&w))?;
             }
         }
+        Request::Mode => match value.as_str() {
+            Some(mode) => writeln!(stdout, "{mode}")?,
+            None => writeln!(stdout, "обычный")?,
+        },
         Request::Focus => match serde_json::from_value::<Option<WindowState>>(value)? {
             Some(w) => writeln!(stdout, "{}", window_line(&w))?,
             None => writeln!(stdout, "окна в фокусе нет")?,
