@@ -157,6 +157,7 @@
       packages.${system} = {
         alchemist = pkgs.callPackage ./pkgs/alchemist.nix { };
         mercurius = pkgs.callPackage ./pkgs/mercurius.nix { };
+        sal = pkgs.callPackage ./pkgs/sal.nix { };
       };
 
       checks.${system} = {
@@ -164,6 +165,9 @@
         alchemist = self.packages.${system}.alchemist;
         # Виджеты и их тесты: раскладка, мышь, анимации, доступность.
         mercurius = self.packages.${system}.mercurius;
+        # Соль и её тесты: формат Nix, правка с сохранением комментариев,
+        # закреплённые ключи, слежка за файлом.
+        sal = self.packages.${system}.sal;
         example = pkgs.runCommand "alchemist-example-eval" { } ''
           echo ${builtins.unsafeDiscardStringContext example.config.system.build.toplevel.drvPath} > $out
         '';

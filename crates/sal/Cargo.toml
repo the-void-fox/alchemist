@@ -1,0 +1,19 @@
+[package]
+name = "sal"
+description = "Соль: запоминает выбор из интерфейса и состояние программ на Nix, совместимо с декларативным конфигом"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "sal"
+path = "src/main.rs"
+
+[dependencies]
+rnix = "0.15"
+# Трейт AstNode (syntax, cast) — из rowan; версия та же, что у rnix.
+rowan = "0.17"
+rustix = { version = "1.1", features = ["fs", "event"] }
+serde = { workspace = true }
+serde_json = "1.0.157"
