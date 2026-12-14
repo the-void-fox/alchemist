@@ -98,8 +98,6 @@ pub enum Action {
     NextLayout,
     /// Команда текущему макету.
     Layout(Command),
-    /// Запустить блокировщик из [idle] lock-command.
-    Lock,
     /// Погасить мониторы до первого движения мыши или клавиши.
     ScreenOff,
     /// Окно в фокусе — во весь монитор поверх панелей; ещё раз — обратно.
@@ -281,7 +279,6 @@ fn parse_action(s: &str) -> Result<Action> {
         "close" => none().map(|_| Action::Close)?,
         "quit" => none().map(|_| Action::Quit)?,
         "layout-next" => none().map(|_| Action::NextLayout)?,
-        "lock" => none().map(|_| Action::Lock)?,
         "screen-off" => none().map(|_| Action::ScreenOff)?,
         "fullscreen" => none().map(|_| Action::Fullscreen)?,
         "maximize" => none().map(|_| Action::Maximize)?,

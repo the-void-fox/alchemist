@@ -12,7 +12,7 @@ use alchemist_api::{
     neighbor,
 };
 
-use crate::place::{Anchor, Edges, MIN_SIZE, Place};
+use alchemist_api::{Anchor, Edges, MIN_SIZE, Place};
 
 /// То, что макету нужно знать о мониторе и окнах.
 pub struct Env<'a> {

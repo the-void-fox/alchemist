@@ -8,7 +8,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use alchemist_api::{Command, Placement, Point, Rect, Response, Size, WindowId, WindowInfo};
+use alchemist_api::{
+    Command, Edges, Place, Placement, Point, Rect, Response, Size, WindowId, WindowInfo,
+};
 use anyhow::{Result, anyhow};
 use smithay::{
     backend::renderer::element::solid::SolidColorBuffer,
@@ -67,12 +69,9 @@ use crate::{
     binds::{Action, Bind, Mods, Target},
     config::{self, Decorations, InputConfig, PointerConfig, WorkspacesConfig},
     handlers::session_lock::{Lock, LockSurfaces},
-    idle::{Idle, IdleConfig},
     ipc::{self, Ipc},
-    memory::Memory,
     monitors::{Monitor, Monitors},
     permissions::{self, Identity, PermissionsConfig},
-    place::{Edges, Place},
     plugins::{self, Layouts, Registry},
     rules::Rules,
     screencopy::Screencopy,
@@ -113,7 +112,6 @@ pub struct Setup {
     pub input: InputConfig,
     pub animations: AnimationConfig,
     pub decorations: Decorations,
-    pub idle: IdleConfig,
     pub rules: Rules,
     pub permissions: PermissionsConfig,
     pub workspaces: WorkspacesConfig,
@@ -159,7 +157,12 @@ pub struct Alchemist {
     pub _idle_inhibit_state: IdleInhibitManagerState,
     /// Поверхности, которые просят не засыпать (видео, звонок).
     pub inhibitors: HashSet<WlSurface>,
-    pub idle: Idle,
+    /// Когда человек в последний раз что-то делал (idle.rs).
+    pub last_input: Instant,
+    /// Мониторы погашены до первого ввода.
+    pub screen_off: bool,
+    /// Когда дополнениям в последний раз сказали о вводе.
+    pub told_input: Instant,
     pub xdg_activation_state: XdgActivationState,
     pub primary_selection_state: PrimarySelectionState,
     /// Буфер обмена без фокуса — для менеджеров истории; кому можно,
@@ -199,16 +202,12 @@ pub struct Alchemist {
     geometries: HashMap<WindowId, Rectangle<i32, Logical>>,
     /// Правила окон из конфига.
     rules: Rules,
-    /// Где плавающие окна стояли в прошлый раз (memory.rs).
-    memory: Option<Memory>,
     /// Стрелку размера у края окна поставили мы: курсор ушёл — вернуть.
     pub edge_hover: bool,
     /// Слои конфига; поменялся какой-то — применить на ходу.
     config_source: config::Source,
     config_table: toml::Table,
     nested: bool,
-    /// Окна, чьё место не запоминаем: так велит правило.
-    forgetful: HashSet<WindowId>,
     /// Окно попросило весь экран (или развернуться) раньше, чем появилось
     /// на столе: так открываются игры и плееры.
     wanted_cover: HashMap<WindowId, Cover>,
@@ -230,6 +229,8 @@ pub struct Alchemist {
     workspace_config: WorkspacesConfig,
     /// Дополнения: спецстолы, закреплённые окна (extensions.rs).
     pub extensions: Vec<plugins::Loaded>,
+    /// Чьё дополнение сейчас работает: его таймеры — ему.
+    pub calling: Option<&'static str>,
     /// Метки окон от дополнений, для `alchemist msg`.
     pub marks: HashMap<WindowId, BTreeSet<String>>,
     /// Пока сменяется стол: окна, которые перенесли дополнения.
@@ -336,7 +337,9 @@ impl Alchemist {
             idle_notifier_state,
             _idle_inhibit_state: idle_inhibit_state,
             inhibitors: HashSet::new(),
-            idle: Idle::new(setup.idle),
+            last_input: Instant::now(),
+            screen_off: false,
+            told_input: Instant::now(),
             xdg_activation_state,
             primary_selection_state,
             wlr_data_control_state,
@@ -361,6 +364,7 @@ impl Alchemist {
             focus_follows_mouse,
             workspace_config: setup.workspaces,
             extensions: setup.extensions,
+            calling: None,
             marks: HashMap::new(),
             still: None,
             dims: HashMap::new(),
@@ -372,11 +376,9 @@ impl Alchemist {
             windows: HashMap::new(),
             geometries: HashMap::new(),
             rules: setup.rules,
-            memory: Memory::open(),
             config_source: setup.source,
             config_table: setup.table,
             nested: setup.nested,
-            forgetful: HashSet::new(),
             edge_hover: false,
             wanted_cover: HashMap::new(),
             next_window: 1,
@@ -502,33 +504,26 @@ impl Alchemist {
 
     /// Куда ставить новое окно и каким: правила, потом сами окна — диалоги
     /// (у окна есть родитель) и окна неизменного размера плавают. Плавающее
-    /// встаёт, где его оставили в прошлый раз, иначе — где велит правило.
+    /// встаёт, где велит дополнение (память окон), иначе — где велит правило.
     fn place_new_window(&mut self, id: WindowId, window: &Window) {
         let info = self.info(id);
         let decision = self.rules.decide(&info);
-        // Дополнения: на какой стол (спецстол) и плавать ли (закреплённое).
+        // Дополнения: на какой стол (спецстол), плавать ли (закреплённое) и
+        // где (память окон).
         let opened = self.ext_window_opened(&info, &decision.extra);
         let floating = opened
             .floating
             .or(decision.floating)
             .unwrap_or_else(|| wants_to_float(window));
-        let remember = decision.remember.unwrap_or(true);
-        if !remember {
-            self.forgetful.insert(id);
-        }
         let mut place = decision.fields.place();
-        if floating
-            && remember
-            && let (Some(memory), Some(app)) = (&self.memory, &info.app_id)
-            && let Some(recalled) = memory.recall(app, info.title.as_deref().unwrap_or_default())
-        {
-            // Размера в памяти нет — какой велит правило.
-            let size = if recalled.size == Size::default() {
+        if floating && let Some(given) = opened.place {
+            // Размера не дали — какой велит правило.
+            let size = if given.size == Size::default() {
                 place.size
             } else {
-                recalled.size
+                given.size
             };
-            place = Place { size, ..recalled };
+            place = Place { size, ..given };
         }
         let cover = match decision.cover {
             Some(cover) => cover,
@@ -705,7 +700,6 @@ impl Alchemist {
             }
         }
         self.animator.forget(id);
-        self.forgetful.remove(&id);
         self.marks.remove(&id);
         let window = self.windows.remove(&id);
         self.geometries.remove(&id);
@@ -1367,27 +1361,10 @@ impl Alchemist {
         }
     }
 
-    /// Окно отпустили: стрелка обычная, место — в память.
+    /// Окно отпустили: стрелка обычная, место — дополнениям.
     pub fn grab_done(&mut self, id: WindowId) {
         self.cursor_status = CursorImageStatus::default_named();
-        self.remember_place(id);
-    }
-
-    /// Запомнить, где стоит плавающее окно (memory.rs).
-    fn remember_place(&self, id: WindowId) {
-        if self.forgetful.contains(&id) {
-            return;
-        }
-        let (Some(memory), Some(ws)) = (&self.memory, self.workspace_of(id)) else {
-            return;
-        };
-        let Some(place) = self.workspaces[ws].place(id) else {
-            return;
-        };
-        let info = self.info(id);
-        if let Some(app) = &info.app_id {
-            memory.save(app, info.title.as_deref().unwrap_or_default(), place);
-        }
+        self.ext_window_placed(id);
     }
 
     /// Окно тащат мышью. `false` — макет так не умеет.
@@ -1635,7 +1612,6 @@ impl Alchemist {
                 self.set_layout(&next);
             }
             Action::Layout(command) => self.layout_command(command),
-            Action::Lock => self.lock_now(),
             Action::Fullscreen => self.toggle_cover(Cover::Fullscreen),
             Action::Maximize => self.maximize(),
             Action::Float => self.toggle_floating(),
@@ -1681,7 +1657,7 @@ impl Alchemist {
         if let (Some(id), Response::Done, Command::Move(_) | Command::Custom { .. }) =
             (focused, response, &command)
         {
-            self.remember_place(id);
+            self.ext_window_placed(id);
         }
     }
 

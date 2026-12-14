@@ -389,6 +389,18 @@ mod tests {
         fn spawn(&mut self, command: &str) {
             self.spawned.push(command.into());
         }
+
+        fn timer(&mut self, _: std::time::Duration, _: u64) {}
+        fn idle_for(&self) -> std::time::Duration {
+            std::time::Duration::ZERO
+        }
+        fn idle_inhibited(&self) -> bool {
+            false
+        }
+        fn is_locked(&self) -> bool {
+            false
+        }
+        fn screen_off(&mut self) {}
     }
 
     fn special(toml: &str) -> Box<dyn Extension> {

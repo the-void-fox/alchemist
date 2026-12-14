@@ -9,7 +9,9 @@
 //! Пока дополнение выполняет свою просьбу, ядро других дополнений о ней не
 //! извещает: о переносе окна через `Core::move_window` никто не узнает.
 
-use crate::{Point, Settings, WindowId, WindowInfo};
+use std::time::Duration;
+
+use crate::{Place, Point, Settings, WindowId, WindowInfo};
 
 /// Стол ядра: обычный (у монитора их 1–9) или заведённый дополнением.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -39,6 +41,9 @@ pub struct Key<'a> {
 pub struct Opened {
     pub workspace: Option<WorkspaceId>,
     pub floating: Option<bool>,
+    /// Место, если окно будет плавать (память окон). Размер 0 — какой
+    /// велит правило или выберет окно.
+    pub place: Option<Place>,
 }
 
 /// Ядро глазами дополнения. Мониторы — по именам (`DP-3`).
@@ -75,6 +80,19 @@ pub trait Core {
     fn mark(&mut self, id: WindowId, mark: &str, on: bool);
     /// Запустить команду через `sh -c`.
     fn spawn(&mut self, command: &str);
+
+    // ── Время и сеанс ──
+    /// Позвать `Extension::timer(token)` через `after`. Таймеры одного
+    /// дополнения различаются `token`.
+    fn timer(&mut self, after: Duration, token: u64);
+    /// Сколько времени человек ничего не делал.
+    fn idle_for(&self) -> Duration;
+    /// Программа просит не засыпать: идёт видео или звонок (idle-inhibit).
+    fn idle_inhibited(&self) -> bool;
+    /// Сеанс заблокирован (ext-session-lock).
+    fn is_locked(&self) -> bool;
+    /// Погасить мониторы; любой ввод зажжёт их снова.
+    fn screen_off(&mut self);
 }
 
 /// Дополнение. Всё, кроме `action`, по умолчанию ничего не делает.
@@ -110,6 +128,10 @@ pub trait Extension {
     ) {
     }
 
+    /// Плавающее окно передвинули или сменили ему размер: мышью или
+    /// клавишами. `place` — где оно теперь, от ближайших краёв.
+    fn window_placed(&mut self, _window: &WindowInfo, _place: Place, _core: &mut dyn Core) {}
+
     /// Окно стало плавающим или вернулось в макет.
     fn window_floating(&mut self, _id: WindowId, _floating: bool, _core: &mut dyn Core) {}
 
@@ -138,6 +160,17 @@ pub trait Extension {
     fn click(&mut self, _monitor: &str, _at: Point, _core: &mut dyn Core) -> bool {
         false
     }
+
+    /// Композитор запустился: мониторы есть, цикл событий идёт. Здесь
+    /// заводят первые таймеры.
+    fn started(&mut self, _core: &mut dyn Core) {}
+
+    /// Сработал таймер из `Core::timer`.
+    fn timer(&mut self, _token: u64, _core: &mut dyn Core) {}
+
+    /// Человек что-то сделал (мышь, клавиатура) — не чаще раза в секунду. И
+    /// когда программа перестала запрещать сон.
+    fn input(&mut self, _core: &mut dyn Core) {}
 
     /// Окно на столе, которого не видно и который не принадлежит ни одному
     /// монитору, просит внимания (xdg-activation). `true` — показал.

@@ -10,17 +10,22 @@ mod handlers;
 mod idle;
 mod input;
 mod ipc;
-mod memory;
 mod monitors;
 mod permissions;
-mod place;
 mod plugins;
 mod rules;
 mod screencopy;
+#[cfg(feature = "script-input")]
+mod script_input;
 mod session;
 mod signals;
 mod state;
 mod workspace;
+// X11-программы через xwayland-satellite — cargo-фича `x11`.
+#[cfg(feature = "x11")]
+mod xwayland;
+#[cfg(not(feature = "x11"))]
+#[path = "xwayland_off.rs"]
 mod xwayland;
 
 use std::{env, io::IsTerminal, path::PathBuf, process::Command};
@@ -42,8 +47,6 @@ alchemist — Wayland-композитор, в котором раскладку
   alchemist --check [--config ПУТЬ]         проверить конфиг и показать плагины
   alchemist msg ЗАПРОС…                     спросить запущенный или дать команду
                                             (alchemist msg --help)
-  alchemist freeze                          запомненные места окон правилами
-                                            [[rules]] для конфига
 
 Запущенный с текстовой консоли (TTY) — сам выводит картинку на мониторы.
 Запущенный в графическом сеансе — открывается окном внутри него.
@@ -74,7 +77,9 @@ fn parse_args() -> Result<Option<Args>> {
             }
             "--check" => args.check = true,
             "-h" | "--help" => {
-                println!("{HELP}");
+                let (usage, rest) = HELP.split_once("\n\n").unwrap_or((HELP, ""));
+                let (commands, rest) = rest.split_once("\n\n").unwrap_or((rest, ""));
+                println!("{usage}\n\n{commands}\n{}\n{rest}", plugins::cli_help());
                 return Ok(None);
             }
             "-V" | "--version" => {
@@ -95,8 +100,8 @@ fn main() -> Result<()> {
     let argv: Vec<String> = env::args().skip(1).collect();
     match argv.split_first().map(|(a, rest)| (a.as_str(), rest)) {
         Some(("msg", rest)) => return ipc::msg(rest),
-        Some(("freeze", [])) => {
-            print!("{}", memory::freeze()?);
+        Some((name, rest)) if let Some(cli) = plugins::cli(name) => {
+            print!("{}", (cli.run)(rest).map_err(|e| anyhow::anyhow!(e))?);
             return Ok(());
         }
         _ => {}
@@ -160,7 +165,6 @@ fn main() -> Result<()> {
         input: config.input,
         animations: config.animations,
         decorations: config.decorations,
-        idle: config.idle,
         rules: rules::Rules::compile(&config.rules)?,
         permissions: config.permissions,
         workspaces: config.workspaces,
@@ -180,8 +184,8 @@ fn main() -> Result<()> {
     // Поменялся слой конфига — применить на ходу, что можно.
     state.watch_config();
 
-    // Отсчёт бездействия — с запуска, а не с первого движения мыши.
-    state.arm_idle_timer();
+    // Дополнения — за работу: таймеры бездействия считают от запуска.
+    state.ext_started();
     // X-дисплей — до первой программы, чтобы она получила DISPLAY.
     state.xwayland = xwayland::Xwayland::setup(&config.xwayland, &state.loop_handle);
 

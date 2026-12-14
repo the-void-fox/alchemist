@@ -14,7 +14,9 @@ use smithay::{
     utils::{Logical, Point as LogicalPoint},
 };
 
-use crate::{place::Edges, state::Alchemist};
+use alchemist_api::Edges;
+
+use crate::state::Alchemist;
 
 /// Что делают с окном.
 pub enum Drag {

@@ -251,16 +251,17 @@ delegate_idle_inhibit!(Alchemist);
 
 impl Alchemist {
     /// Кто-то просит не засыпать. Закрытые программы не в счёт.
-    pub fn idle_inhibited(&mut self) -> bool {
-        self.inhibitors.retain(|s| s.is_alive());
-        !self.inhibitors.is_empty()
+    pub fn idle_inhibited(&self) -> bool {
+        self.inhibitors.iter().any(|s| s.is_alive())
     }
 
     fn update_inhibit(&mut self) {
-        let inhibited = self.idle_inhibited();
+        self.inhibitors.retain(|s| s.is_alive());
+        let inhibited = !self.inhibitors.is_empty();
         // Видео кончилось: бездействие считаем с этой минуты, а не с
         // последнего движения мыши час назад.
-        self.idle.touch();
+        self.last_input = std::time::Instant::now();
         self.idle_notifier_state.set_is_inhibited(inhibited);
+        self.ext_input(true);
     }
 }

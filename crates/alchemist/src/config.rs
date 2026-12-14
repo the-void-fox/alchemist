@@ -23,7 +23,6 @@ use tracing::{debug, warn};
 
 use crate::{
     animation::AnimationConfig,
-    idle::IdleConfig,
     ipc::IpcConfig,
     permissions::PermissionsConfig,
     rules::{RuleConfig, Rules},
@@ -46,8 +45,6 @@ pub struct Config {
     pub outputs: BTreeMap<String, OutputConfig>,
     #[serde(default)]
     pub animations: AnimationConfig,
-    #[serde(default)]
-    pub idle: IdleConfig,
     #[serde(default)]
     pub xwayland: XwaylandConfig,
     #[serde(default)]

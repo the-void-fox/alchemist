@@ -13,11 +13,13 @@
 mod extension;
 mod geometry;
 mod layout;
+mod place;
 mod settings;
 
 pub use extension::{Core, Extension, Key, Opened, Overlay, WorkspaceId};
 pub use geometry::{Direction, Edges, Point, Rect, Size};
 pub use layout::{Command, Ctx, Layout, Placement, Response, WindowId, WindowInfo, neighbor};
+pub use place::{Anchor, Fields, MIN_SIZE, Place};
 pub use settings::Settings;
 
 /// Создаёт макет для одного рабочего стола из настроек плагина.
@@ -25,6 +27,16 @@ pub type LayoutFactory = fn(&Settings) -> Result<Box<dyn Layout>, String>;
 
 /// Создаёт дополнение, одно на весь сеанс, из настроек плагина.
 pub type ExtensionFactory = fn(&Settings) -> Result<Box<dyn Extension>, String>;
+
+/// Подкоманда `alchemist <имя> …` от плагина: работает без композитора и
+/// печатает то, что вернула.
+#[derive(Clone, Copy, Debug)]
+pub struct Cli {
+    pub name: &'static str,
+    /// Строка для `alchemist --help`: «аргументы — что делает».
+    pub about: &'static str,
+    pub run: fn(&[String]) -> Result<String, String>,
+}
 
 /// Описание плагина.
 ///
@@ -39,6 +51,7 @@ pub struct Plugin {
     extension: Option<ExtensionFactory>,
     actions: &'static [&'static str],
     rule_keys: &'static [&'static str],
+    cli: &'static [Cli],
 }
 
 impl Plugin {
@@ -53,6 +66,7 @@ impl Plugin {
             extension: None,
             actions: &[],
             rule_keys: &[],
+            cli: &[],
         }
     }
 
@@ -87,6 +101,12 @@ impl Plugin {
         self
     }
 
+    /// Подкоманды `alchemist <имя>`.
+    pub const fn with_cli(mut self, cli: &'static [Cli]) -> Self {
+        self.cli = cli;
+        self
+    }
+
     pub fn name(&self) -> &'static str {
         self.name
     }
@@ -113,5 +133,9 @@ impl Plugin {
 
     pub fn rule_keys(&self) -> &'static [&'static str] {
         self.rule_keys
+    }
+
+    pub fn cli(&self) -> &'static [Cli] {
+        self.cli
     }
 }

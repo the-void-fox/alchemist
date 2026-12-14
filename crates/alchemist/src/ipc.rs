@@ -38,14 +38,9 @@ use alchemist_api::WindowId;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use smithay::{
-    backend::input::{Axis, AxisSource, ButtonState},
-    input::pointer::AxisFrame,
-    reexports::calloop::{
-        LoopHandle,
-        channel::{self, Event as ChannelEvent},
-    },
-    utils::{Clock, Monotonic, Point},
+use smithay::reexports::calloop::{
+    LoopHandle,
+    channel::{self, Event as ChannelEvent},
 };
 use tracing::{debug, info, warn};
 
@@ -116,7 +111,8 @@ pub enum MouseButton {
 
 impl MouseButton {
     /// Код кнопки (linux/input-event-codes.h).
-    fn code(self) -> u32 {
+    #[cfg_attr(not(feature = "script-input"), allow(dead_code))]
+    pub fn code(self) -> u32 {
         match self {
             Self::Left => 0x110,
             Self::Right => 0x111,
@@ -447,80 +443,26 @@ impl Alchemist {
             }
             Request::Focus => serde_json::to_value(self.focus_state(&self.window_states()))?,
             Request::Events => bail!("events — только первым запросом в соединении"),
+            #[cfg(not(feature = "script-input"))]
+            Request::Pointer(_) | Request::Key(_) | Request::Hold { .. } | Request::Type(_) => {
+                bail!("Alchemist собран без ввода из скриптов (cargo-фича script-input)");
+            }
+            #[cfg(feature = "script-input")]
             Request::Pointer(_) | Request::Key(_) | Request::Hold { .. } | Request::Type(_)
                 if !self.ipc.as_ref().is_some_and(|ipc| ipc.input) =>
             {
                 bail!("мышь и клавиатура по IPC выключены; включает их [ipc] input = true");
             }
-            Request::Pointer(pointer) => {
-                self.ipc_pointer(pointer)?;
-                Value::Null
-            }
-            Request::Key(combos) => {
-                let combos = combos
-                    .iter()
-                    .map(|c| self.combo_keys(c))
-                    .collect::<Result<Vec<_>>>()?;
-                self.activity();
-                for keys in combos {
-                    self.tap_keys(&keys);
-                }
-                Value::Null
-            }
-            Request::Hold { combo, down } => {
-                let keys = self.combo_keys(&combo)?;
-                self.activity();
-                self.hold_keys(&keys, down);
-                Value::Null
-            }
-            Request::Type(text) => {
-                // Сначала найти все клавиши: не напечатать половину.
-                let keys = text
-                    .chars()
-                    .map(|ch| self.char_keys(ch))
-                    .collect::<Result<Vec<_>>>()?;
-                self.activity();
-                for keys in keys {
-                    self.tap_keys(&keys);
-                }
+            #[cfg(feature = "script-input")]
+            request @ (Request::Pointer(_)
+            | Request::Key(_)
+            | Request::Hold { .. }
+            | Request::Type(_)) => {
+                self.script_input(request)?;
                 Value::Null
             }
         };
         Ok(value)
-    }
-
-    fn ipc_pointer(&mut self, request: Pointer) -> Result<()> {
-        // Время — по тем же часам, что у libinput.
-        let time = Clock::<Monotonic>::new().now().as_millis();
-        self.activity();
-        match request {
-            Pointer::Move { x, y } => {
-                if self.monitors.at(x, y).is_none() {
-                    bail!("точка {x}, {y} — не на мониторе");
-                }
-                let location = Point::from((x, y));
-                self.pointer_to(location, time);
-                self.hover(location);
-            }
-            Pointer::Press(button) => self.on_button(button.code(), ButtonState::Pressed, time),
-            Pointer::Release(button) => {
-                self.on_button(button.code(), ButtonState::Released, time);
-            }
-            Pointer::Click(button) => {
-                self.on_button(button.code(), ButtonState::Pressed, time);
-                self.on_button(button.code(), ButtonState::Released, time);
-            }
-            Pointer::Scroll(steps) => {
-                let frame = AxisFrame::new(time)
-                    .source(AxisSource::Wheel)
-                    .value(Axis::Vertical, steps * 15.0)
-                    .v120(Axis::Vertical, (steps * 120.0).round() as i32);
-                let pointer = self.seat.get_pointer().unwrap();
-                pointer.axis(self, frame);
-                pointer.frame(self);
-            }
-        }
-        Ok(())
     }
 
     /// Окно сменило заголовок или app_id: подписчикам — новый список окон.

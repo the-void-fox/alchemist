@@ -3,11 +3,11 @@
 //! углу останется в нём и на другом мониторе, и когда появится панель.
 //!
 //! Одни и те же поля — `left`/`right`, `top`/`bottom`, `width`, `height` —
-//! пишутся в `[[rules]]` и в память окон (см. memory.rs).
+//! пишутся в `[[rules]]` и в память окон (плагин memory).
 
-pub use alchemist_api::Edges;
-use alchemist_api::{Point, Rect, Size};
 use serde::{Deserialize, Serialize};
+
+use crate::{Point, Rect, Size};
 
 /// Меньше окно мышью и клавишами не сжимается.
 pub const MIN_SIZE: i32 = 32;
@@ -277,6 +277,8 @@ mod tests {
 
     #[test]
     fn corner_under_the_pointer() {
+        use crate::Edges;
+
         let rect = Rect::new(100, 100, 200, 100);
         let edges = Edges::corner(rect, Point::new(120, 190));
         assert!(edges.left && edges.bottom && !edges.right && !edges.top);

@@ -19,7 +19,9 @@ use smithay::{
 };
 use tracing::{debug, warn};
 
-use crate::{place::Edges, state::Alchemist, workspace::Cover};
+use alchemist_api::Edges;
+
+use crate::{state::Alchemist, workspace::Cover};
 
 impl XdgShellHandler for Alchemist {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {

@@ -188,6 +188,18 @@ mod tests {
             }
         }
         fn spawn(&mut self, _: &str) {}
+
+        fn timer(&mut self, _: std::time::Duration, _: u64) {}
+        fn idle_for(&self) -> std::time::Duration {
+            std::time::Duration::ZERO
+        }
+        fn idle_inhibited(&self) -> bool {
+            false
+        }
+        fn is_locked(&self) -> bool {
+            false
+        }
+        fn screen_off(&mut self) {}
     }
 
     fn pin() -> Box<dyn Extension> {

@@ -26,7 +26,29 @@ pub fn built() -> Vec<&'static Plugin> {
     list.push(&alchemist_special::PLUGIN);
     #[cfg(feature = "pin")]
     list.push(&alchemist_pin::PLUGIN);
+    #[cfg(feature = "memory")]
+    list.push(&alchemist_memory::PLUGIN);
+    #[cfg(feature = "idle")]
+    list.push(&alchemist_idle::PLUGIN);
     list
+}
+
+/// Подкоманда `alchemist <name>` какого-нибудь собранного плагина.
+pub fn cli(name: &str) -> Option<&'static alchemist_api::Cli> {
+    built()
+        .into_iter()
+        .flat_map(|p| p.cli())
+        .find(|c| c.name == name)
+}
+
+/// Строки подкоманд плагинов для --help.
+pub fn cli_help() -> String {
+    let mut out = String::new();
+    for c in built().into_iter().flat_map(|p| p.cli()) {
+        let left = format!("  alchemist {}", c.name);
+        out.push_str(&format!("{left:<44}{}\n", c.about));
+    }
+    out
 }
 
 /// Ключи `[[rules]]` всех собранных дополнений: включены они или нет, ключ
@@ -53,7 +75,6 @@ const RESERVED: &[&str] = &[
     "input",
     "outputs",
     "animations",
-    "idle",
     "xwayland",
     "rules",
     "autostart",

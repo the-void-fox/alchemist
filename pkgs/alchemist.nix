@@ -17,7 +17,14 @@
     "tiling"
     "special"
     "pin"
+    "memory"
+    "idle"
   ],
+  # Необязательное в ядре. X11-программы — через xwayland-satellite. Ввод из
+  # скриптов (alchemist msg pointer/key/type) — для автоматических проверок,
+  # в обычной сборке его нет: меньше кода, которым можно нажимать за вас.
+  withX11 ? true,
+  withScriptInput ? false,
 }:
 
 rustPlatform.buildRustPackage {
@@ -40,7 +47,8 @@ rustPlatform.buildRustPackage {
     "alchemist"
   ];
   buildNoDefaultFeatures = true;
-  buildFeatures = plugins;
+  buildFeatures =
+    plugins ++ lib.optional withX11 "x11" ++ lib.optional withScriptInput "script-input";
 
   # Тесты — у всего рабочего пространства и всех плагинов, сколько бы их ни
   # вошло в бинарь. Mercurius — отдельный пакет со своими тестами.
@@ -54,7 +62,7 @@ rustPlatform.buildRustPackage {
 
   # X11-программы: satellite из той же сборки nixpkgs, а не из PATH —
   # работает и без него в системе. [xwayland] command в конфиге главнее.
-  env.ALCHEMIST_SATELLITE = lib.getExe xwayland-satellite;
+  env = lib.optionalAttrs withX11 { ALCHEMIST_SATELLITE = lib.getExe xwayland-satellite; };
 
   nativeBuildInputs = [ pkg-config ];
   # libseat — сессия (права на видеокарту и ввод без root), libinput и udev —

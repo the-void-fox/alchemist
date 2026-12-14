@@ -6,11 +6,12 @@
 //! дополнений другие не узнают, и ядро не позовёт дополнение изнутри него
 //! самого.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, time::Duration};
 
 use alchemist_api::{
     Core, Extension, Key, Opened, Overlay, Point, Settings, WindowId, WindowInfo, WorkspaceId,
 };
+use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use tracing::{debug, info, warn};
 
 use crate::{binds::Action, state::Alchemist, workspace::Workspace};
@@ -22,16 +23,36 @@ impl Alchemist {
         mut f: impl FnMut(&mut dyn Extension, &mut Alchemist) -> Option<R>,
     ) -> Option<R> {
         let mut list = std::mem::take(&mut self.extensions);
+        let previous = self.calling;
         let mut answer = None;
         for loaded in &mut list {
+            self.calling = Some(loaded.plugin);
             answer = f(loaded.extension.as_mut(), self);
             if answer.is_some() {
                 break;
             }
         }
+        self.calling = previous;
         // Пока дополнения работали, новых не появилось: список — на место.
         self.extensions = list;
         answer
+    }
+
+    /// Позвать дополнение плагина `plugin`. `false` — такого нет.
+    fn one(&mut self, plugin: &str, f: impl FnOnce(&mut dyn Extension, &mut Alchemist)) -> bool {
+        let mut list = std::mem::take(&mut self.extensions);
+        let previous = self.calling;
+        let found = match list.iter_mut().find(|l| l.plugin == plugin) {
+            Some(loaded) => {
+                self.calling = Some(loaded.plugin);
+                f(loaded.extension.as_mut(), self);
+                true
+            }
+            None => false,
+        };
+        self.calling = previous;
+        self.extensions = list;
+        found
     }
 
     /// Известить все дополнения.
@@ -43,11 +64,33 @@ impl Alchemist {
     }
 
     pub fn plugin_action(&mut self, plugin: &str, name: &str, args: &str) {
-        let mut list = std::mem::take(&mut self.extensions);
-        if let Some(loaded) = list.iter_mut().find(|l| l.plugin == plugin) {
-            loaded.extension.action(name, args, self);
+        self.one(plugin, |e, core| e.action(name, args, core));
+    }
+
+    /// Композитор готов: мониторы есть, цикл событий идёт.
+    pub fn ext_started(&mut self) {
+        self.tell(|e, core| e.started(core));
+    }
+
+    /// Человек что-то сделал. Дополнениям — не чаще раза в секунду.
+    pub fn ext_input(&mut self, force: bool) {
+        if !force && self.told_input.elapsed() < Duration::from_secs(1) {
+            return;
         }
-        self.extensions = list;
+        self.told_input = std::time::Instant::now();
+        self.tell(|e, core| e.input(core));
+    }
+
+    /// Плавающее окно передвинули или сменили ему размер.
+    pub fn ext_window_placed(&mut self, id: WindowId) {
+        let Some(ws) = self.workspace_of(id) else {
+            return;
+        };
+        let Some(place) = self.workspaces[ws].place(id) else {
+            return;
+        };
+        let info = self.info(id);
+        self.tell(|e, core| e.window_placed(&info, place, core));
     }
 
     pub fn ext_window_opened(&mut self, window: &WindowInfo, rules: &toml::Table) -> Opened {
@@ -57,6 +100,7 @@ impl Alchemist {
             let answer = e.window_opened(window, &rules, core);
             opened.workspace = answer.workspace.or(opened.workspace);
             opened.floating = answer.floating.or(opened.floating);
+            opened.place = answer.place.or(opened.place);
         });
         opened
     }
@@ -103,11 +147,7 @@ impl Alchemist {
 
     pub fn ext_key_taken(&mut self, plugin: &str, name: &str, modifiers: bool) {
         let key = Key { name, modifiers };
-        let mut list = std::mem::take(&mut self.extensions);
-        if let Some(loaded) = list.iter_mut().find(|l| l.plugin == plugin) {
-            loaded.extension.key_taken(&key, self);
-        }
-        self.extensions = list;
+        self.one(plugin, |e, core| e.key_taken(&key, core));
     }
 
     /// Щелчок мимо окон. `true` — дополнение его забрало.
@@ -125,20 +165,13 @@ impl Alchemist {
     /// Таблица плагина поменялась на ходу. `true` — дополнение её приняло.
     pub fn ext_configure(&mut self, plugin: &str, table: toml::Table) -> bool {
         let settings = Settings::new(table);
-        let mut list = std::mem::take(&mut self.extensions);
-        let applied = match list.iter_mut().find(|l| l.plugin == plugin) {
-            Some(loaded) => match loaded.extension.configure(&settings) {
-                Ok(()) => true,
-                Err(e) => {
-                    warn!("[{plugin}] не применено: {e}");
-                    // Применять нечего, но и перезапуск не поможет.
-                    true
-                }
-            },
-            None => false,
-        };
-        self.extensions = list;
-        applied
+        // Ошибка — прежние настройки остаются, и перезапуск не поможет:
+        // дополнение таблицу всё равно «приняло».
+        self.one(plugin, |e, _| {
+            if let Err(e) = e.configure(&settings) {
+                warn!("[{plugin}] не применено: {e}");
+            }
+        })
     }
 
     // ── Стол поверх стола ───────────────────────────────────────────────
@@ -345,5 +378,41 @@ impl Core for Alchemist {
 
     fn spawn(&mut self, command: &str) {
         self.spawn_shell(command);
+    }
+
+    fn timer(&mut self, after: Duration, token: u64) {
+        let Some(plugin) = self.calling else {
+            return;
+        };
+        let added =
+            self.loop_handle
+                .insert_source(Timer::from_duration(after), move |_, _, state| {
+                    state.one(plugin, |e, core| e.timer(token, core));
+                    TimeoutAction::Drop
+                });
+        if let Err(e) = added {
+            warn!("таймер плагина {plugin}: {e}");
+        }
+    }
+
+    fn idle_for(&self) -> Duration {
+        // Программа просит не засыпать — время бездействия не идёт.
+        if self.idle_inhibited() {
+            Duration::ZERO
+        } else {
+            self.last_input.elapsed()
+        }
+    }
+
+    fn idle_inhibited(&self) -> bool {
+        Alchemist::idle_inhibited(self)
+    }
+
+    fn is_locked(&self) -> bool {
+        Alchemist::is_locked(self)
+    }
+
+    fn screen_off(&mut self) {
+        self.screen_off_now();
     }
 }

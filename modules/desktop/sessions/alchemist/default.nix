@@ -62,7 +62,7 @@ in
 
     environment.systemPackages = [
       pkgs.alchemist
-      # Блокировщик по умолчанию ([idle] lock-command, Mod+Escape), пока нет
+      # Блокировщик по умолчанию (плагин idle: lock-command, Mod+Escape), пока нет
       # своего.
       pkgs.swaylock
     ];

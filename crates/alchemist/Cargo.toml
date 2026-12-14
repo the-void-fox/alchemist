@@ -7,14 +7,32 @@ rust-version.workspace = true
 license.workspace = true
 
 # Плагины в сборке: фича с именем плагина. Nix выбирает их списком `plugins`
-# (nix/package.nix), и невыбранных нет ни в бинаре, ни на диске.
+# (pkgs/alchemist.nix), и невыбранных нет ни в бинаре, ни на диске.
+#
+# Необязательное в самом ядре — тоже фичи: x11 (X11-программы через
+# xwayland-satellite) и script-input (alchemist msg pointer/key/type, для
+# проверок). В cargo по умолчанию есть всё; пакет Nix script-input не берёт.
 [features]
-default = ["floating", "scrolling", "tiling", "special", "pin"]
+default = [
+  "x11",
+  "script-input",
+  "floating",
+  "scrolling",
+  "tiling",
+  "special",
+  "pin",
+  "memory",
+  "idle",
+]
+x11 = []
+script-input = []
 floating = ["dep:alchemist-floating"]
 scrolling = ["dep:alchemist-scrolling"]
 tiling = ["dep:alchemist-tiling"]
 special = ["dep:alchemist-special"]
 pin = ["dep:alchemist-pin"]
+memory = ["dep:alchemist-memory"]
+idle = ["dep:alchemist-idle"]
 
 [dependencies]
 alchemist-api.workspace = true
@@ -24,12 +42,14 @@ alchemist-scrolling = { workspace = true, optional = true }
 alchemist-tiling = { workspace = true, optional = true }
 alchemist-special = { workspace = true, optional = true }
 alchemist-pin = { workspace = true, optional = true }
+alchemist-memory = { workspace = true, optional = true }
+alchemist-idle = { workspace = true, optional = true }
 anyhow = "1.0.105"
 # Сигналы завершения через signalfd.
 libc = "0.2.191"
 # Правила окон: app-id и заголовок — регулярными выражениями.
 regex-automata = "0.4.19"
-# Память окон: где стояли плавающие окна (Соль, state.nix).
+# Слой конфига из Соли (values.nix) и слежка за файлами конфига.
 sal.workspace = true
 serde.workspace = true
 serde_json = "1.0.157"

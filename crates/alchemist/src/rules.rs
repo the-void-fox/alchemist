@@ -2,7 +2,7 @@
 //! раз — когда появляется; подошедшие применяются по порядку, и
 //! последующее правило перекрывает предыдущее.
 
-use alchemist_api::WindowInfo;
+use alchemist_api::{Fields, WindowInfo};
 use anyhow::{Context, Result, bail};
 use regex_automata::meta::Regex;
 use serde::Deserialize;
@@ -10,7 +10,6 @@ use tracing::warn;
 
 use crate::{
     animation::{self, Layers, WINDOW_KINDS},
-    place::Fields,
     workspace::Cover,
 };
 
@@ -39,9 +38,6 @@ pub struct RuleConfig {
     pub bottom: Option<i32>,
     pub width: Option<i32>,
     pub height: Option<i32>,
-    /// Помнить ли, куда окно передвинули (memory.rs). Запомненное главнее
-    /// места из правила; `false` — окно всегда открывается по правилу.
-    pub remember: Option<bool>,
     /// Свои анимации окна: слои `default`, `move`, `open`, `close` поверх
     /// `[animations]`.
     pub animations: Option<Layers>,
@@ -73,7 +69,6 @@ pub struct Decision {
     pub cover: Option<Option<Cover>>,
     /// Место, если окно плавает.
     pub fields: Fields,
-    pub remember: Option<bool>,
     /// Слои анимаций окна, сложенные из всех подошедших правил.
     pub animations: Layers,
     /// Ключи дополнений из всех подошедших правил; последнее главнее.
@@ -168,9 +163,6 @@ impl Rules {
                 decision.extra.insert(key.clone(), value.clone());
             }
             decision.fields.merge(&c.fields());
-            if let Some(remember) = c.remember {
-                decision.remember = Some(remember);
-            }
             for (name, layer) in c.animations.iter().flatten() {
                 decision
                     .animations
@@ -266,7 +258,11 @@ mod tests {
             (Some(0), None, Some(16))
         );
         assert_eq!(place.width, Some(480));
-        assert_eq!(pip.remember, Some(false));
+        // `remember` — ключ плагина memory.
+        assert_eq!(
+            pip.extra.get("remember"),
+            Some(&toml::Value::Boolean(false))
+        );
         // Слои анимаций складываются: длительность из одного правила, кривая
         // из другого.
         let default = &pip.animations["default"];
