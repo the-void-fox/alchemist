@@ -11,7 +11,8 @@
 //! {"focus-workspace": {"monitor": "DP-3", "number": 2}}
 //! "events"    поток: сразу всё состояние, дальше — что изменилось
 //! {"pointer": {"move": {"x": 100, "y": 20}}}   {"pointer": {"click": "left"}}
-//!             мышь — только с `[ipc] pointer = true`
+//! {"key": ["ctrl+v", "Return"]}   {"type": "hello"}
+//!             мышь и клавиатура — только с `[ipc] input = true`
 //! ```
 //!
 //! Каждый клиент — в своём потоке; в цикл композитора приходят только
@@ -73,8 +74,14 @@ pub enum Request {
     Focus,
     Events,
     /// Мышь, как от устройства: для автоматических проверок. Только с
-    /// `[ipc] pointer = true`.
+    /// `[ipc] input = true`.
     Pointer(Pointer),
+    /// Нажать сочетания по очереди: «Tab», «ctrl+shift+Tab». Только с
+    /// `[ipc] input = true`.
+    Key(Vec<String>),
+    /// Напечатать текст клавишами текущей раскладки. Только с
+    /// `[ipc] input = true`.
+    Type(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -116,8 +123,9 @@ impl MouseButton {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct IpcConfig {
-    /// Разрешить запросы `pointer`.
-    pub pointer: bool,
+    /// Разрешить запросы `pointer`, `key` и `type`: скрипт водит мышью и
+    /// печатает.
+    pub input: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -203,8 +211,8 @@ pub struct Ipc {
     sent: Sent,
     /// Окно сменило заголовок или app_id.
     titles_changed: bool,
-    /// Можно ли скриптам водить мышью.
-    pointer: bool,
+    /// Можно ли скриптам водить мышью и печатать.
+    input: bool,
 }
 
 impl Ipc {
@@ -216,7 +224,7 @@ impl Ipc {
     ) -> Option<Self> {
         match Self::bind(socket_name, handle) {
             Ok(mut ipc) => {
-                ipc.pointer = config.pointer;
+                ipc.input = config.input;
                 Some(ipc)
             }
             Err(e) => {
@@ -263,7 +271,7 @@ impl Ipc {
             subscribers: Vec::new(),
             sent: Sent::default(),
             titles_changed: false,
-            pointer: false,
+            input: false,
         })
     }
 
@@ -408,11 +416,36 @@ impl Alchemist {
             Request::Windows => serde_json::to_value(self.window_states())?,
             Request::Focus => serde_json::to_value(self.focus_state(&self.window_states()))?,
             Request::Events => bail!("events — только первым запросом в соединении"),
+            Request::Pointer(_) | Request::Key(_) | Request::Type(_)
+                if !self.ipc.as_ref().is_some_and(|ipc| ipc.input) =>
+            {
+                bail!("мышь и клавиатура по IPC выключены; включает их [ipc] input = true");
+            }
             Request::Pointer(pointer) => {
-                if !self.ipc.as_ref().is_some_and(|ipc| ipc.pointer) {
-                    bail!("мышь по IPC выключена; включает её [ipc] pointer = true");
-                }
                 self.ipc_pointer(pointer)?;
+                Value::Null
+            }
+            Request::Key(combos) => {
+                let combos = combos
+                    .iter()
+                    .map(|c| self.combo_keys(c))
+                    .collect::<Result<Vec<_>>>()?;
+                self.activity();
+                for keys in combos {
+                    self.tap_keys(&keys);
+                }
+                Value::Null
+            }
+            Request::Type(text) => {
+                // Сначала найти все клавиши: не напечатать половину.
+                let keys = text
+                    .chars()
+                    .map(|ch| self.char_keys(ch))
+                    .collect::<Result<Vec<_>>>()?;
+                self.activity();
+                for keys in keys {
+                    self.tap_keys(&keys);
+                }
                 Value::Null
             }
         };
@@ -590,8 +623,10 @@ alchemist msg [--json] ЗАПРОС — спросить запущенный Al
   focus-workspace МОНИТОР НОМЕР             стол на этом мониторе
   events                                    поток событий, строками JSON
   pointer move X Y | pointer scroll ШАГИ    мышь, как от устройства; только с
-  pointer press|release|click [КНОПКА]      [ipc] pointer = true; КНОПКА —
+  pointer press|release|click [КНОПКА]      [ipc] input = true; КНОПКА —
                                             left (по умолчанию), right, middle
+  key СОЧЕТАНИЕ…                            клавиши по очереди: key ctrl+v Return
+  type ТЕКСТ…                               напечатать в текущей раскладке
 
 --json — ответ как есть, для скриптов (jq). Сокет — из $ALCHEMIST_SOCKET.";
 
@@ -642,6 +677,10 @@ pub fn msg(args: &[String]) -> Result<()> {
             number: number.parse().context("НОМЕР — число")?,
         },
         ["pointer", rest @ ..] => Request::Pointer(pointer_request(rest)?),
+        ["key", combos @ ..] if !combos.is_empty() => {
+            Request::Key(combos.iter().map(|c| c.to_string()).collect())
+        }
+        ["type", text @ ..] if !text.is_empty() => Request::Type(text.join(" ")),
         _ => bail!("непонятный запрос; см. alchemist msg --help"),
     };
 
@@ -793,9 +832,11 @@ mod tests {
     }
 
     #[test]
-    fn pointer_is_off_by_default() {
+    fn input_is_off_by_default() {
         let config: crate::config::Config = toml::from_str(crate::config::DEFAULT).unwrap();
-        assert!(!config.ipc.pointer);
+        assert!(!config.ipc.input);
+        let r: Request = serde_json::from_str(r#"{"key": ["ctrl+v", "Return"]}"#).unwrap();
+        assert!(matches!(r, Request::Key(k) if k == ["ctrl+v", "Return"]));
     }
 
     #[test]

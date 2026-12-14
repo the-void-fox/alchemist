@@ -6,11 +6,13 @@ use smithay::{
         KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
     },
     input::{
-        keyboard::{FilterResult, Keycode, keysyms},
+        keyboard::{FilterResult, Keycode, Keysym, keysyms, xkb},
         pointer::{AxisFrame, ButtonEvent, Focus, GrabStartData, MotionEvent},
     },
     utils::{Logical, Point, SERIAL_COUNTER, Serial},
 };
+
+use anyhow::Context;
 
 use crate::{
     binds::{Action, Mods},
@@ -121,6 +123,116 @@ impl Alchemist {
         pointer.frame(self);
         // Курсор рисуем сами.
         self.queue_redraw();
+    }
+
+    /// Клавиша, которая в текущей раскладке даёт `sym`, и нужен ли к ней
+    /// Shift.
+    fn key_for(&mut self, sym: Keysym) -> Option<(Keycode, bool)> {
+        let keyboard = self.seat.get_keyboard().unwrap();
+        keyboard.with_xkb_state(self, |context| {
+            let xkb = context.xkb().lock().unwrap();
+            let layout = xkb.active_layout().0;
+            // SAFETY: раскладкой пользуемся, только пока держим замок Xkb, и
+            // никуда её не уносим.
+            let keymap = unsafe { xkb.keymap() };
+            let mut found = None;
+            keymap.key_for_each(|keymap, code| {
+                if found.is_some() {
+                    return;
+                }
+                // Уровни 0 и 1 — без Shift и с ним; AltGr не трогаем.
+                let levels = keymap.num_levels_for_key(code, layout).min(2);
+                for level in 0..levels {
+                    if keymap
+                        .key_get_syms_by_level(code, layout, level)
+                        .contains(&sym)
+                    {
+                        found = Some((code, level == 1));
+                        return;
+                    }
+                }
+            });
+            found
+        })
+    }
+
+    /// Клавиши сочетания вроде «ctrl+shift+Tab»: модификаторы, потом сама
+    /// клавиша.
+    pub fn combo_keys(&mut self, combo: &str) -> anyhow::Result<Vec<Keycode>> {
+        let mut parts: Vec<&str> = combo.split('+').collect();
+        // «ctrl++» — плюс.
+        if combo.ends_with("++") {
+            parts.truncate(parts.len() - 2);
+            parts.push("plus");
+        }
+        let (name, mods) = parts.split_last().context("пустое сочетание")?;
+        let mut keys = Vec::new();
+        for m in mods {
+            let sym = match m.to_lowercase().as_str() {
+                "ctrl" | "control" => keysyms::KEY_Control_L,
+                "shift" => keysyms::KEY_Shift_L,
+                "alt" => keysyms::KEY_Alt_L,
+                "super" | "logo" | "mod4" => keysyms::KEY_Super_L,
+                other => anyhow::bail!("модификатора «{other}» нет: ctrl, shift, alt, super"),
+            };
+            let (code, _) = self
+                .key_for(Keysym::new(sym))
+                .with_context(|| format!("нет клавиши {m} в раскладке"))?;
+            keys.push(code);
+        }
+        let sym = [xkb::KEYSYM_NO_FLAGS, xkb::KEYSYM_CASE_INSENSITIVE]
+            .into_iter()
+            .map(|flags| xkb::keysym_from_name(name, flags))
+            .find(|s| s.raw() != keysyms::KEY_NoSymbol)
+            .or_else(|| {
+                let mut chars = name.chars();
+                let ch = chars.next()?;
+                chars
+                    .next()
+                    .is_none()
+                    .then(|| xkb::utf32_to_keysym(ch as u32))
+            })
+            .with_context(|| format!("клавиши «{name}» нет"))?;
+        let (code, shift) = self
+            .key_for(sym)
+            .with_context(|| format!("«{name}» нет в текущей раскладке"))?;
+        if shift {
+            keys.push(self.key_for(Keysym::new(keysyms::KEY_Shift_L)).unwrap().0);
+        }
+        keys.push(code);
+        Ok(keys)
+    }
+
+    /// Клавиши для символа: с Shift, если он нужен.
+    pub fn char_keys(&mut self, ch: char) -> anyhow::Result<Vec<Keycode>> {
+        let sym = match ch {
+            '\n' => Keysym::new(keysyms::KEY_Return),
+            '\t' => Keysym::new(keysyms::KEY_Tab),
+            ch => xkb::utf32_to_keysym(ch as u32),
+        };
+        let (code, shift) = self
+            .key_for(sym)
+            .with_context(|| format!("«{ch}» нет в текущей раскладке"))?;
+        let mut keys = Vec::new();
+        if shift {
+            keys.extend(self.key_for(Keysym::new(keysyms::KEY_Shift_L)).map(|k| k.0));
+        }
+        keys.push(code);
+        Ok(keys)
+    }
+
+    /// Нажать клавиши по порядку и отпустить в обратном — как человек
+    /// нажимает сочетание.
+    pub fn tap_keys(&mut self, keys: &[Keycode]) {
+        let time = smithay::utils::Clock::<smithay::utils::Monotonic>::new()
+            .now()
+            .as_millis();
+        for &key in keys {
+            self.on_key(key, KeyState::Pressed, time);
+        }
+        for &key in keys.iter().rev() {
+            self.on_key(key, KeyState::Released, time);
+        }
     }
 
     pub fn on_key(&mut self, keycode: Keycode, state: KeyState, time: u32) {
