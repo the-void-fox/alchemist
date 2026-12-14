@@ -1,6 +1,6 @@
-//! Перетаскивание по протоколу Wayland (wl_data_device): отдать, что тащим
-//! из панели, и принять брошенное на неё — из неё же или из другой
-//! программы.
+//! Перетаскивание и буфер обмена — оба по протоколу Wayland
+//! (wl_data_device): отдать, что тащим из панели или скопировали в ней, и
+//! принять брошенное или вставленное — из неё же или из другой программы.
 //!
 //! Данные идут по трубе. Свою трубу пишем в отдельном потоке, чужую читаем
 //! в цикле событий понемногу: иначе перетаскивание внутри одной программы
@@ -10,10 +10,10 @@ use std::{io::Read, io::Write, os::fd::OwnedFd};
 
 use smithay_client_toolkit::{
     data_device_manager::{
-        WritePipe,
+        ReadPipe, WritePipe,
         data_device::DataDeviceHandler,
         data_offer::{DataOfferHandler, DragOffer},
-        data_source::{DataSourceHandler, DragSource},
+        data_source::{CopyPasteSource, DataSourceHandler, DragSource},
     },
     reexports::{
         calloop::PostAction,
@@ -31,10 +31,13 @@ use tracing::{debug, warn};
 use vello_cpu::kurbo::Point;
 
 use super::Panel;
-use crate::{dnd::Drag, widget::DropTarget};
+use crate::{
+    dnd::{Drag, TEXT_MIMES},
+    widget::{DropTarget, PasteTarget},
+};
 
-/// Больше не примем: брошенное — текст, а не образ диска.
-const MAX_DROP: usize = 4 << 20;
+/// Больше не примем: брошенное и вставленное — текст, а не образ диска.
+const MAX_DATA: usize = 4 << 20;
 
 #[derive(Default)]
 pub struct State {
@@ -42,6 +45,8 @@ pub struct State {
     out: Option<Outgoing>,
     /// Какой тип возьмёт виджет под тем, что тащат над панелью.
     accepted: Option<String>,
+    /// Что панель положила в буфер обмена: отдаём, пока его не заменят.
+    copied: Option<(CopyPasteSource, Drag)>,
 }
 
 struct Outgoing {
@@ -139,6 +144,99 @@ impl Panel {
         self.dirty = true;
     }
 
+    /// Положить текст в буфер обмена.
+    pub(super) fn copy(&mut self, text: String) {
+        let (Some(manager), Some(device)) = (&self.data_devices, &self.data_device) else {
+            return;
+        };
+        let source = manager.create_copy_paste_source(&self.qh, TEXT_MIMES);
+        source.set_selection(device, self.key_serial);
+        debug!(chars = text.chars().count(), "скопировано");
+        self.dnd.copied = Some((source, Drag::text(&text)));
+    }
+
+    /// Взять текст из буфера обмена — для виджета `target`.
+    pub(super) fn paste(&mut self, target: PasteTarget) {
+        let Some(offer) = self
+            .data_device
+            .as_ref()
+            .and_then(|d| d.data().selection_offer())
+        else {
+            debug!("буфер обмена пуст");
+            return;
+        };
+        let mime = offer.with_mime_types(|mimes| {
+            TEXT_MIMES
+                .into_iter()
+                .find(|want| mimes.iter().any(|m| m == want))
+        });
+        let Some(mime) = mime else {
+            debug!("в буфере обмена не текст");
+            return;
+        };
+        let pipe = match offer.receive(mime.into()) {
+            Ok(pipe) => pipe,
+            Err(e) => {
+                warn!("буфер обмена не прочитать: {e}");
+                return;
+            }
+        };
+        self.read_pipe(pipe, move |panel, data| {
+            let Some(data) = data else { return };
+            let text = String::from_utf8_lossy(&data);
+            let now = panel.now();
+            let responses: Vec<_> = panel.ui.paste(target, &text, now).into_iter().collect();
+            panel.handle(responses);
+            panel.update_access();
+            panel.dirty = true;
+        });
+    }
+
+    /// Прочитать чужую трубу понемногу в цикле событий — и отдать всё
+    /// прочитанное `done` (`None` — не вышло или слишком много).
+    fn read_pipe(&self, pipe: ReadPipe, done: impl FnOnce(&mut Panel, Option<Vec<u8>>) + 'static) {
+        let mut data = Vec::new();
+        let mut done = Some(done);
+        let inserted = self.loop_handle.insert_source(pipe, move |_, file, panel| {
+            let mut chunk = [0; 16 * 1024];
+            let end = match (&**file).read(&mut chunk) {
+                Ok(0) => Some(Some(std::mem::take(&mut data))),
+                Ok(n) if data.len() + n > MAX_DATA => {
+                    warn!("данные больше {MAX_DATA} байт — не берём");
+                    Some(None)
+                }
+                Ok(n) => {
+                    data.extend_from_slice(&chunk[..n]);
+                    None
+                }
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock
+                    ) =>
+                {
+                    None
+                }
+                Err(e) => {
+                    warn!("данные не прочитать: {e}");
+                    Some(None)
+                }
+            };
+            match end {
+                None => PostAction::Continue,
+                Some(data) => {
+                    if let Some(done) = done.take() {
+                        done(panel, data);
+                    }
+                    PostAction::Remove
+                }
+            }
+        });
+        if let Err(e) = inserted {
+            warn!("данные не прочитать: {e}");
+        }
+    }
+
     /// Данные брошенного дошли целиком.
     fn dropped(&mut self, target: DropTarget, mime: &str, data: &[u8]) {
         let now = self.now();
@@ -198,43 +296,15 @@ impl DataDeviceHandler for Panel {
                 return;
             }
         };
-        let mut data = Vec::new();
-        let inserted = self.loop_handle.insert_source(pipe, move |_, file, panel| {
-            let mut chunk = [0; 16 * 1024];
-            match (&**file).read(&mut chunk) {
-                Ok(0) => {
-                    offer.finish();
-                    offer.destroy();
-                    panel.dropped(target, &mime, &data);
-                    PostAction::Remove
-                }
-                Ok(n) if data.len() + n > MAX_DROP => {
-                    warn!("брошенное больше {MAX_DROP} байт — не берём");
-                    offer.destroy();
-                    PostAction::Remove
-                }
-                Ok(n) => {
-                    data.extend_from_slice(&chunk[..n]);
-                    PostAction::Continue
-                }
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock
-                    ) =>
-                {
-                    PostAction::Continue
-                }
-                Err(e) => {
-                    warn!("брошенное не прочитать: {e}");
-                    offer.destroy();
-                    PostAction::Remove
-                }
+        self.read_pipe(pipe, move |panel, data| {
+            if data.is_some() {
+                offer.finish();
+            }
+            offer.destroy();
+            if let Some(data) = data {
+                panel.dropped(target, &mime, &data);
             }
         });
-        if let Err(e) = inserted {
-            warn!("брошенное не прочитать: {e}");
-        }
     }
 }
 
@@ -278,10 +348,23 @@ impl DataSourceHandler for Panel {
         mime: String,
         pipe: WritePipe,
     ) {
-        let Some(out) = self.dnd.out.as_ref().filter(|o| o.source.inner() == source) else {
-            return;
-        };
-        let Some(data) = out.drag.data_as(&mime).map(<[u8]>::to_vec) else {
+        let dragged = self
+            .dnd
+            .out
+            .as_ref()
+            .filter(|o| o.source.inner() == source)
+            .map(|o| &o.drag);
+        let copied = self
+            .dnd
+            .copied
+            .as_ref()
+            .filter(|(s, _)| s.inner() == source)
+            .map(|(_, d)| d);
+        let Some(data) = dragged
+            .or(copied)
+            .and_then(|d| d.data_as(&mime))
+            .map(<[u8]>::to_vec)
+        else {
             return;
         };
         let mut file = std::fs::File::from(OwnedFd::from(pipe));
@@ -292,8 +375,17 @@ impl DataSourceHandler for Panel {
         });
     }
 
+    /// Перетаскивание отменили — или в буфер обмена положили другое.
     fn cancelled(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &WlDataSource) {
         self.end_drag(source);
+        if self
+            .dnd
+            .copied
+            .as_ref()
+            .is_some_and(|(s, _)| s.inner() == source)
+        {
+            self.dnd.copied = None;
+        }
     }
 
     fn dnd_dropped(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {}

@@ -3,6 +3,7 @@
   rustPlatform,
   pkg-config,
   fontconfig,
+  libxkbcommon,
 }:
 
 rustPlatform.buildRustPackage {
@@ -30,8 +31,12 @@ rustPlatform.buildRustPackage {
   ];
 
   nativeBuildInputs = [ pkg-config ];
-  # fontconfig — найти шрифты системы. Wayland — на чистом Rust, без libwayland.
-  buildInputs = [ fontconfig ];
+  # fontconfig — найти шрифты системы, libxkbcommon — раскладки клавиатуры.
+  # Wayland — на чистом Rust, без libwayland.
+  buildInputs = [
+    fontconfig
+    libxkbcommon
+  ];
 
   meta = {
     description = "Виджеты для Wayland: панели, OSD, настройки — один вид у всех";

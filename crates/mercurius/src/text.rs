@@ -41,6 +41,13 @@ impl Fonts {
     }
 }
 
+impl Fonts {
+    /// Для поля ввода: оно верстает себя само (parley::PlainEditor).
+    pub(crate) fn contexts(&mut self) -> (&mut FontContext, &mut LayoutContext<Rgba>) {
+        (&mut self.font_cx, &mut self.layout_cx)
+    }
+}
+
 impl Default for Fonts {
     fn default() -> Self {
         Self::new()

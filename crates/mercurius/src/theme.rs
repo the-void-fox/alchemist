@@ -29,6 +29,8 @@ pub struct Colors {
     pub text_muted: Rgba,
     pub accent: Rgba,
     pub accent_text: Rgba,
+    pub focus: Rgba,
+    pub selection: Rgba,
 }
 
 #[derive(Clone, Debug, Deserialize)]

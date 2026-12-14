@@ -1,5 +1,8 @@
 //! Перетаскивание: что тащим, его значок и два виджета — «фишка», которую
 //! можно утащить хоть в другую программу, и место, куда бросать.
+//!
+//! Без мыши то же делает буфер обмена: у фишки в фокусе Ctrl+C, у места —
+//! Ctrl+V. Тот же текст, те же ответы, что и при перетаскивании.
 
 use std::{any::Any, time::Duration};
 
@@ -11,7 +14,7 @@ use vello_cpu::kurbo::{Point, Rect};
 use crate::{
     paint::Painter,
     theme::Rgba,
-    widget::{Cx, Input, Response, Widget},
+    widget::{Cx, Input, Key, Response, Widget},
 };
 
 /// Типы текста, от самого точного. `UTF8_STRING` — для программ из X11.
@@ -168,9 +171,18 @@ impl Widget for Chip {
     fn access(&self, rect: Rect) -> Node {
         let mut node = Node::new(Role::Label);
         node.set_value(self.text.clone());
-        node.set_description("можно перетащить");
+        node.set_description("можно перетащить или скопировать: Ctrl+C");
         node.set_bounds(crate::widget::bounds(rect));
         node
+    }
+    fn focusable(&self) -> bool {
+        true
+    }
+    fn key(&mut self, cx: &mut Cx, _: Rect, key: &Key) -> Option<Response> {
+        if key.ctrl('c') {
+            cx.copy(self.text.clone());
+        }
+        None
     }
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
@@ -263,8 +275,21 @@ impl Widget for DropZone {
         if let Some(text) = &self.text {
             node.set_value(text.clone());
         }
+        node.set_description("сюда можно бросить или вставить: Ctrl+V");
         node.set_bounds(crate::widget::bounds(rect));
         node
+    }
+    fn focusable(&self) -> bool {
+        true
+    }
+    fn key(&mut self, cx: &mut Cx, _: Rect, key: &Key) -> Option<Response> {
+        if key.ctrl('v') {
+            cx.paste();
+        }
+        None
+    }
+    fn paste(&mut self, cx: &mut Cx, text: &str) -> Option<Response> {
+        self.drop_data(cx, TEXT_MIMES[0], text.as_bytes())
     }
     fn accepts(&self, mimes: &[String]) -> Option<String> {
         TEXT_MIMES
@@ -355,6 +380,23 @@ mod tests {
         assert_eq!(
             out,
             Some(("drop".into(), Response::Dropped("file:///tmp/a".into())))
+        );
+    }
+
+    #[test]
+    fn keyboard_copies_from_the_chip_and_pastes_into_the_zone() {
+        let mut ui = ui();
+        ui.keyboard_focus(true, Duration::ZERO);
+        let ctrl = |c: &str| Key::text(c).with(crate::widget::Mods::CTRL);
+        ui.key(&crate::widget::Key::new(crate::widget::KeyName::Tab), MS);
+        ui.key(&ctrl("c"), MS);
+        assert_eq!(ui.take_copy().as_deref(), Some("привет"));
+        ui.key(&crate::widget::Key::new(crate::widget::KeyName::Tab), MS);
+        ui.key(&ctrl("v"), MS);
+        let target = ui.take_paste().expect("место попросило вставку");
+        assert_eq!(
+            ui.paste(target, "привет\n", 2 * MS),
+            Some(("drop".into(), Response::Dropped("привет".into())))
         );
     }
 

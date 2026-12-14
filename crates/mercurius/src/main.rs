@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use anyhow::{Result, bail};
 use mercurius::{
     dnd::{Chip, DropZone},
+    field::TextInput,
     shell::{PanelSpec, run_panel},
     theme::Theme,
     widget::{Button, Label, Response, Slider, Ui},
@@ -14,9 +15,14 @@ use mercurius::{
 const HELP: &str = "\
 mercurius — виджеты для Wayland
 
-  mercurius demo [--theme ПУТЬ] [--bottom]   панель-образец: кнопка, ползунок,
-                                             перетаскивание (хоть между двумя
-                                             панелями: вверху и --bottom)
+  mercurius demo [--theme ПУТЬ] [--bottom]   панель-образец: кнопка, поле,
+                                             ползунок, перетаскивание (хоть
+                                             между двумя панелями: вверху и
+                                             --bottom)
+
+Клавиатура — щёлкнуть по панели: Tab и Shift+Tab ведут фокус, Enter и
+пробел нажимают, стрелки двигают ползунок, Ctrl+C у фишки и Ctrl+V у места
+делают то же, что перетаскивание.
 
 Тема: ~/.config/mercurius/theme.toml (образец — theme.toml в исходниках).";
 
@@ -56,6 +62,7 @@ fn demo(theme: Theme, bottom: bool) -> Result<()> {
     ui.push(Label::new("title", "☿ Mercurius"))
         .push(Button::new("hello", "Нажми"))
         .push(Label::new("count", "нажато: 0").muted())
+        .push(TextInput::new("name", "как вас зовут?"))
         .push(Chip::new("drag", if bottom { "снизу" } else { "сверху" }))
         .push(DropZone::new("drop", "брось сюда"))
         .push(Slider::new("volume", "Громкость", 0.5))
@@ -67,6 +74,16 @@ fn demo(theme: Theme, bottom: bool) -> Result<()> {
                 presses += 1;
                 if let Some(label) = ui.get_mut::<Label>("count") {
                     label.set_text(format!("нажато: {presses}"));
+                }
+            }
+            ("name", Response::Submitted(name)) => {
+                let name = name.trim();
+                if let Some(label) = ui.get_mut::<Label>("title") {
+                    label.set_text(if name.is_empty() {
+                        "☿ Mercurius".into()
+                    } else {
+                        format!("☿ привет, {name}")
+                    });
                 }
             }
             ("volume", Response::Changed(v)) => {

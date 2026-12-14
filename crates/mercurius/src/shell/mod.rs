@@ -1,8 +1,12 @@
 //! Панель на краю экрана (wlr-layer-shell): Wayland без winit, рисование на
 //! процессоре в общий с композитором буфер, кадры — только когда что-то
 //! изменилось или едет анимация, и не чаще, чем монитор их показывает.
+//!
+//! Клавиатуру панель получает по требованию: композитор отдаёт её, когда по
+//! панели щёлкнули (или его сочетанием), и не отнимает у окон просто так.
 
 mod dnd;
+mod keys;
 
 use std::time::Instant;
 
@@ -19,7 +23,7 @@ use smithay_client_toolkit::{
         client::{
             Connection, QueueHandle,
             globals::registry_queue_init,
-            protocol::{wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
+            protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
         },
         protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{
             Shape, WpCursorShapeDeviceV1,
@@ -29,6 +33,7 @@ use smithay_client_toolkit::{
     registry_handlers,
     seat::{
         Capability, SeatHandler, SeatState,
+        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers},
         pointer::{
             PointerEvent, PointerEventKind, PointerHandler, cursor_shape::CursorShapeManager,
         },
@@ -76,10 +81,16 @@ struct Panel {
     outputs: OutputState,
     compositor: CompositorState,
     loop_handle: LoopHandle<'static, Panel>,
+    qh: QueueHandle<Panel>,
     shm: Shm,
     pool: SlotPool,
     layer: LayerSurface,
     pointer: Option<wl_pointer::WlPointer>,
+    keyboard: Option<wl_keyboard::WlKeyboard>,
+    mods: Modifiers,
+    /// Номер последнего нажатия клавиши: с ним композитор разрешит положить
+    /// в буфер обмена.
+    key_serial: u32,
     /// Форма курсора над панелью (cursor-shape). Нет протокола — курсор
     /// остаётся, какой был.
     cursor_shapes: Option<CursorShapeManager>,
@@ -146,7 +157,7 @@ pub fn run_panel(spec: PanelSpec, ui: Ui, on: OnResponse) -> Result<()> {
     layer.set_anchor(edge | Anchor::LEFT | Anchor::RIGHT);
     layer.set_size(0, spec.height);
     layer.set_exclusive_zone(spec.height as i32);
-    layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+    layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
     layer.commit();
 
     let (access_tx, access_rx) = channel::channel::<Access>();
@@ -170,6 +181,7 @@ pub fn run_panel(spec: PanelSpec, ui: Ui, on: OnResponse) -> Result<()> {
         outputs: OutputState::new(&globals, &qh),
         compositor,
         loop_handle: event_loop.handle(),
+        qh: qh.clone(),
         cursor_shapes: CursorShapeManager::bind(&globals, &qh).ok(),
         cursor_shape: None,
         press_serial: 0,
@@ -180,6 +192,9 @@ pub fn run_panel(spec: PanelSpec, ui: Ui, on: OnResponse) -> Result<()> {
         shm,
         layer,
         pointer: None,
+        keyboard: None,
+        mods: Modifiers::default(),
+        key_serial: 0,
         format,
         configured: false,
         width: 0,
@@ -265,6 +280,32 @@ impl Panel {
         let now = self.now();
         let ui = &mut self.ui;
         self.access.update_if_active(|| ui.access_tree(now));
+    }
+
+    /// Клавиша нажата или повторяется, пока её держат.
+    fn on_key(&mut self, event: KeyEvent) {
+        let key = keys::key(&event, &self.mods);
+        let now = self.now();
+        let responses = self.ui.key(&key, now);
+        self.handle(responses);
+        if let Some(text) = self.ui.take_copy() {
+            self.copy(text);
+        }
+        if let Some(target) = self.ui.take_paste() {
+            self.paste(target);
+        }
+        // Фокус мог перейти — диктору новое дерево.
+        self.update_access();
+        self.dirty = true;
+    }
+
+    fn data_device(&mut self, qh: &QueueHandle<Self>, seat: &wl_seat::WlSeat) {
+        if self.data_device.is_none() {
+            self.data_device = self
+                .data_devices
+                .as_ref()
+                .map(|m| m.get_data_device(qh, seat));
+        }
     }
 
     fn on_access(&mut self, message: Access) {
@@ -411,12 +452,21 @@ impl SeatHandler for Panel {
                 }
                 Err(e) => warn!("мышь: {e}"),
             }
-            if self.data_device.is_none() {
-                self.data_device = self
-                    .data_devices
-                    .as_ref()
-                    .map(|m| m.get_data_device(qh, &seat));
+            self.data_device(qh, &seat);
+        }
+        if capability == Capability::Keyboard && self.keyboard.is_none() {
+            let keyboard = self.seats.get_keyboard_with_repeat(
+                qh,
+                &seat,
+                None,
+                self.loop_handle.clone(),
+                Box::new(|panel, _, event| panel.on_key(event)),
+            );
+            match keyboard {
+                Ok(keyboard) => self.keyboard = Some(keyboard),
+                Err(e) => warn!("клавиатура: {e}"),
             }
+            self.data_device(qh, &seat);
         }
     }
     fn remove_capability(
@@ -433,6 +483,14 @@ impl SeatHandler for Panel {
                 shape.destroy();
             }
             pointer.release();
+        }
+        if capability == Capability::Keyboard
+            && let Some(keyboard) = self.keyboard.take()
+        {
+            keyboard.release();
+            let now = self.now();
+            self.ui.keyboard_focus(false, now);
+            self.dirty = true;
         }
     }
     fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
@@ -489,6 +547,89 @@ impl PointerHandler for Panel {
             self.start_drag(qh, drag);
         }
         self.dirty = true;
+    }
+}
+
+impl KeyboardHandler for Panel {
+    fn enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        surface: &wl_surface::WlSurface,
+        serial: u32,
+        _: &[u32],
+        _: &[Keysym],
+    ) {
+        if surface == self.layer.wl_surface() {
+            self.key_serial = serial;
+            let now = self.now();
+            self.ui.keyboard_focus(true, now);
+            self.update_access();
+            self.dirty = true;
+        }
+    }
+
+    fn leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: &wl_surface::WlSurface,
+        _: u32,
+    ) {
+        let now = self.now();
+        self.ui.keyboard_focus(false, now);
+        self.update_access();
+        self.dirty = true;
+    }
+
+    fn press_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        serial: u32,
+        event: KeyEvent,
+    ) {
+        self.key_serial = serial;
+        self.on_key(event);
+    }
+
+    /// Повтор от самого композитора (wl_keyboard 10); у остальных повторяет
+    /// sctk, через тот же `on_key`.
+    fn repeat_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        event: KeyEvent,
+    ) {
+        self.on_key(event);
+    }
+
+    fn release_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        _: KeyEvent,
+    ) {
+    }
+
+    fn update_modifiers(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        modifiers: Modifiers,
+        _: RawModifiers,
+        _: u32,
+    ) {
+        self.mods = modifiers;
     }
 }
 

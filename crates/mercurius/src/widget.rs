@@ -6,6 +6,10 @@
 //! `Ui::get_mut`. Каждая анимация виджета называется `вид.что` и
 //! настраивается в теме вплоть до одного виджета (см. `theme.toml`).
 //!
+//! Клавиатура: Tab и Shift+Tab ведут фокус по виджетам, которые его берут
+//! (`Widget::focusable`); рамка фокуса видна, пока работают с клавиатуры, и
+//! появляется анимацией `вид.focus`. Буфер обмена — `Cx::copy` и `Cx::paste`.
+//!
 //! Перетаскивание (drag & drop) — между любыми программами Wayland: виджет
 //! просит начать его через `Cx::start_drag`, а принимает — через
 //! `Widget::accepts` и `Widget::drop_data`. Протоколом занимается `shell`.
@@ -35,6 +39,14 @@ pub struct Cx<'a> {
     pub fonts: &'a mut Fonts,
     pub now: Duration,
     drag: &'a mut Option<Drag>,
+    clipboard: &'a mut Clipboard,
+}
+
+/// Просьбы к буферу обмена: исполняет их `shell`.
+#[derive(Default)]
+struct Clipboard {
+    copy: Option<String>,
+    paste: bool,
 }
 
 impl Cx<'_> {
@@ -42,6 +54,16 @@ impl Cx<'_> {
     /// сдвинулся.
     pub fn start_drag(&mut self, drag: Drag) {
         *self.drag = Some(drag);
+    }
+
+    /// Положить текст в буфер обмена.
+    pub fn copy(&mut self, text: impl Into<String>) {
+        self.clipboard.copy = Some(text.into());
+    }
+
+    /// Попросить текст из буфера обмена: придёт в `Widget::paste`.
+    pub fn paste(&mut self) {
+        self.clipboard.paste = true;
     }
 
     pub fn motion(&self, kind: &str, what: &str, id: &str) -> Motion {
@@ -66,10 +88,113 @@ pub enum Input {
     Scroll(f64),
 }
 
+/// Клавиша, уже переведённая из кодов Wayland.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Key {
+    pub name: KeyName,
+    /// Что клавиша печатает в текущей раскладке, с учётом Shift.
+    pub text: Option<String>,
+    pub mods: Mods,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyName {
+    Tab,
+    Enter,
+    Space,
+    Escape,
+    Backspace,
+    Delete,
+    Left,
+    Right,
+    Up,
+    Down,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    /// Буква для сочетаний — латинская и в русской раскладке: Ctrl+C
+    /// работает и там.
+    Letter(char),
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Mods {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub logo: bool,
+}
+
+impl Key {
+    pub fn new(name: KeyName) -> Self {
+        Self {
+            name,
+            text: None,
+            mods: Mods::default(),
+        }
+    }
+
+    /// Клавиша, которая печатает `text`.
+    pub fn text(text: &str) -> Self {
+        let mut chars = text.chars();
+        let name = match (chars.next(), chars.next()) {
+            (Some(' '), None) => KeyName::Space,
+            (Some(c), None) if c.is_ascii_alphabetic() => KeyName::Letter(c.to_ascii_lowercase()),
+            _ => KeyName::Other,
+        };
+        Self {
+            name,
+            text: Some(text.into()),
+            mods: Mods::default(),
+        }
+    }
+
+    pub fn with(mut self, mods: Mods) -> Self {
+        self.mods = mods;
+        self
+    }
+
+    /// Ctrl+буква (Shift можно): Ctrl+C, Ctrl+Shift+Z.
+    pub fn ctrl(&self, letter: char) -> bool {
+        self.mods.ctrl && !self.mods.alt && !self.mods.logo && self.name == KeyName::Letter(letter)
+    }
+
+    /// Что вставить в текст: печатное и без Ctrl, Alt и Super.
+    pub fn typed(&self) -> Option<&str> {
+        if self.mods.ctrl || self.mods.alt || self.mods.logo {
+            return None;
+        }
+        self.text
+            .as_deref()
+            .filter(|t| !t.is_empty() && !t.chars().any(char::is_control))
+    }
+}
+
+impl Mods {
+    pub const CTRL: Self = Self {
+        ctrl: true,
+        shift: false,
+        alt: false,
+        logo: false,
+    };
+    pub const SHIFT: Self = Self {
+        ctrl: false,
+        shift: true,
+        alt: false,
+        logo: false,
+    };
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Response {
     Clicked,
     Changed(f64),
+    /// Текст в поле поменяли.
+    Edited(String),
+    /// В поле нажали Enter.
+    Submitted(String),
     /// На виджет бросили текст (или список файлов, `text/uri-list`).
     Dropped(String),
 }
@@ -92,6 +217,20 @@ pub trait Widget: Any {
     fn action(&mut self, _cx: &mut Cx, _request: &ActionRequest) -> Option<Response> {
         None
     }
+    /// Берёт фокус клавиатуры (Tab до него доходит).
+    fn focusable(&self) -> bool {
+        false
+    }
+    /// Фокус клавиатуры пришёл или ушёл.
+    fn focus(&mut self, _cx: &mut Cx, _focused: bool) {}
+    /// Клавиша, пока у виджета фокус.
+    fn key(&mut self, _cx: &mut Cx, _rect: Rect, _key: &Key) -> Option<Response> {
+        None
+    }
+    /// Текст из буфера обмена, который виджет попросил (`Cx::paste`).
+    fn paste(&mut self, _cx: &mut Cx, _text: &str) -> Option<Response> {
+        None
+    }
     /// Тащат что-то с этими типами: какой из них виджет возьмёт.
     fn accepts(&self, _mimes: &[String]) -> Option<String> {
         None
@@ -108,6 +247,10 @@ pub trait Widget: Any {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DropTarget(usize);
 
+/// Виджет, который ждёт текст из буфера обмена.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PasteTarget(usize);
+
 pub struct Ui {
     pub theme: Theme,
     fonts: Fonts,
@@ -123,6 +266,18 @@ pub struct Ui {
     drag: Option<Drag>,
     /// Над каким виджетом держат перетаскиваемое.
     drop_over: Option<usize>,
+    /// Чей фокус клавиатуры — когда окно его получит.
+    focus: Option<usize>,
+    /// Фокус есть у окна (композитор отдал клавиатуру).
+    has_keyboard: bool,
+    /// Кому сказали, что фокус у него.
+    focused: Option<usize>,
+    /// Рамку фокуса видно: с окном работают с клавиатуры.
+    focus_visible: bool,
+    /// Рамки фокуса: видна (1) или нет (0), у каждого виджета.
+    rings: Vec<Tween>,
+    clipboard: Clipboard,
+    paste_target: Option<usize>,
 }
 
 impl Ui {
@@ -139,11 +294,19 @@ impl Ui {
             title: title.into(),
             drag: None,
             drop_over: None,
+            focus: None,
+            has_keyboard: false,
+            focused: None,
+            focus_visible: false,
+            rings: Vec::new(),
+            clipboard: Clipboard::default(),
+            paste_target: None,
         }
     }
 
     pub fn push(&mut self, widget: impl Widget) -> &mut Self {
         self.widgets.push(Box::new(widget));
+        self.rings.push(Tween::new(0.0));
         self.stale = true;
         self
     }
@@ -164,6 +327,7 @@ impl Ui {
                 fonts: &mut self.fonts,
                 now,
                 drag: &mut self.drag,
+                clipboard: &mut self.clipboard,
             },
             &mut self.widgets,
         )
@@ -257,8 +421,18 @@ impl Ui {
         painter.fill(Rect::new(0.0, 0.0, w, h), 0.0, background);
         let rects = self.rects.clone();
         let (mut cx, widgets) = self.cx(now);
-        for (widget, rect) in widgets.iter_mut().zip(rects) {
-            widget.paint(&mut cx, painter, rect);
+        for (widget, rect) in widgets.iter_mut().zip(&rects) {
+            widget.paint(&mut cx, painter, *rect);
+        }
+        let focus = self.theme.colors.focus;
+        let radius = self.theme.shape.radius;
+        for (ring, rect) in self.rings.iter().zip(&rects) {
+            let shown = ring.value(now);
+            if shown > 0.0 {
+                let mut color = focus;
+                color.0[3] = (f64::from(color.0[3]) * shown).round() as u8;
+                painter.stroke(rect.inflate(2.5, 2.5), radius + 2.5, 2.0, color);
+            }
         }
     }
 
@@ -266,6 +440,9 @@ impl Ui {
         let mut any = false;
         for widget in &mut self.widgets {
             any |= widget.animating(now);
+        }
+        for ring in &mut self.rings {
+            any |= ring.moving(now);
         }
         any
     }
@@ -310,6 +487,13 @@ impl Ui {
                 self.send(new, Input::Enter(p), now, &mut out);
             }
         }
+        // Нажатие мышью переводит фокус: на виджет, если он его берёт, иначе
+        // фокус ни у кого. Рамку при этом не видно — работают мышью.
+        if let Input::Press(p) = input {
+            let focus = self.at(p).filter(|&i| self.widgets[i].focusable());
+            self.focus_visible = false;
+            self.set_focus(focus, now);
+        }
         if let Some(i) = target {
             if !matches!(input, Input::Enter(_) | Input::Leave) {
                 self.send(i, input, now, &mut out);
@@ -348,7 +532,11 @@ impl Ui {
         for (i, (widget, rect)) in self.widgets.iter().zip(&self.rects).enumerate() {
             let id = NodeId(i as u64 + 1);
             children.push(id);
-            nodes.push((id, widget.access(*rect)));
+            let mut node = widget.access(*rect);
+            if widget.focusable() {
+                node.add_action(Action::Focus);
+            }
+            nodes.push((id, node));
         }
         root.set_children(children);
         nodes.push((NodeId(0), root));
@@ -359,7 +547,7 @@ impl Ui {
             nodes,
             tree: Some(tree),
             tree_id: TreeId::ROOT,
-            focus: NodeId(0),
+            focus: self.focused.map_or(NodeId(0), |i| NodeId(i as u64 + 1)),
         }
     }
 
@@ -372,10 +560,122 @@ impl Ui {
         let i = usize::try_from(request.target_node.0)
             .ok()?
             .checked_sub(1)?;
+        if request.action == Action::Focus {
+            if self.widgets.get(i)?.focusable() {
+                self.focus_visible = true;
+                self.set_focus(Some(i), now);
+            }
+            return None;
+        }
         let (mut cx, widgets) = self.cx(now);
         let widget = widgets.get_mut(i)?;
         let response = widget.action(&mut cx, request)?;
         Some((widget.id().to_owned(), response))
+    }
+
+    /// Фокус клавиатуры — виджету `focus` (или никому).
+    fn set_focus(&mut self, focus: Option<usize>, now: Duration) {
+        self.focus = focus;
+        self.refocus(now);
+    }
+
+    /// Сказать виджетам, у кого теперь фокус, и показать или спрятать рамки.
+    fn refocus(&mut self, now: Duration) {
+        let focused = self.focus.filter(|_| self.has_keyboard);
+        if focused != self.focused {
+            let old = std::mem::replace(&mut self.focused, focused);
+            let (mut cx, widgets) = self.cx(now);
+            if let Some(i) = old {
+                widgets[i].focus(&mut cx, false);
+            }
+            if let Some(i) = focused {
+                widgets[i].focus(&mut cx, true);
+            }
+        }
+        for (i, widget) in self.widgets.iter().enumerate() {
+            let shown = if Some(i) == focused && self.focus_visible {
+                1.0
+            } else {
+                0.0
+            };
+            if self.rings[i].target() != shown {
+                let motion = self.theme.motion(widget.kind(), "focus", widget.id());
+                self.rings[i].go(shown, &motion, now);
+            }
+        }
+    }
+
+    /// Композитор отдал окну клавиатуру или забрал её.
+    pub fn keyboard_focus(&mut self, has: bool, now: Duration) {
+        self.has_keyboard = has;
+        self.refocus(now);
+    }
+
+    /// Следующий (или предыдущий) виджет, который берёт фокус; по кругу.
+    fn move_focus(&mut self, back: bool, now: Duration) {
+        let order: Vec<usize> = (0..self.widgets.len())
+            .filter(|&i| self.widgets[i].focusable())
+            .collect();
+        if order.is_empty() {
+            return;
+        }
+        let at = self.focus.and_then(|f| order.iter().position(|&i| i == f));
+        let next = match (at, back) {
+            (None, false) => 0,
+            (None, true) => order.len() - 1,
+            (Some(at), false) => (at + 1) % order.len(),
+            (Some(at), true) => (at + order.len() - 1) % order.len(),
+        };
+        self.set_focus(Some(order[next]), now);
+    }
+
+    /// Клавиша: Tab и Shift+Tab ведут фокус, остальное — виджету в фокусе.
+    pub fn key(&mut self, key: &Key, now: Duration) -> Vec<(String, Response)> {
+        self.layout(now);
+        self.focus_visible = true;
+        if key.name == KeyName::Tab && !key.mods.ctrl && !key.mods.alt && !key.mods.logo {
+            self.move_focus(key.mods.shift, now);
+            return Vec::new();
+        }
+        self.refocus(now);
+        let Some(i) = self.focused else {
+            return Vec::new();
+        };
+        let rect = self.rects.get(i).copied().unwrap_or_default();
+        let (mut cx, widgets) = self.cx(now);
+        let widget = &mut widgets[i];
+        let response = widget.key(&mut cx, rect, key);
+        let id = widget.id().to_owned();
+        if std::mem::take(&mut self.clipboard.paste) {
+            self.paste_target = Some(i);
+        }
+        self.stale = true;
+        response.map(|r| (id, r)).into_iter().collect()
+    }
+
+    /// Виджет попросил положить текст в буфер обмена.
+    pub fn take_copy(&mut self) -> Option<String> {
+        self.clipboard.copy.take()
+    }
+
+    /// Виджет попросил текст из буфера обмена.
+    pub fn take_paste(&mut self) -> Option<PasteTarget> {
+        self.paste_target.take().map(PasteTarget)
+    }
+
+    /// Текст из буфера обмена дошёл — тому, кто просил.
+    pub fn paste(
+        &mut self,
+        target: PasteTarget,
+        text: &str,
+        now: Duration,
+    ) -> Option<(String, Response)> {
+        let (mut cx, widgets) = self.cx(now);
+        let widget = widgets.get_mut(target.0)?;
+        let response = widget.paste(&mut cx, text)?;
+        let id = widget.id().to_owned();
+        self.stale = true;
+        Some((id, response))
     }
 
     /// Виджет попросил начать перетаскивание — забрать просьбу.
@@ -635,6 +935,13 @@ impl Widget for Button {
     fn action(&mut self, _: &mut Cx, request: &ActionRequest) -> Option<Response> {
         (request.action == Action::Click).then_some(Response::Clicked)
     }
+    fn focusable(&self) -> bool {
+        true
+    }
+    fn key(&mut self, _: &mut Cx, _: Rect, key: &Key) -> Option<Response> {
+        let plain = key.mods == Mods::default();
+        (plain && matches!(key.name, KeyName::Enter | KeyName::Space)).then_some(Response::Clicked)
+    }
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
@@ -783,10 +1090,29 @@ impl Widget for Slider {
         node.set_bounds(bounds(rect));
         node
     }
+    fn focusable(&self) -> bool {
+        true
+    }
+    /// Стрелки — на 5 %, PageUp/PageDown — на 20 %, Home/End — до края.
+    fn key(&mut self, cx: &mut Cx, _: Rect, key: &Key) -> Option<Response> {
+        if key.mods.ctrl || key.mods.alt || key.mods.logo {
+            return None;
+        }
+        let to = match key.name {
+            KeyName::Left | KeyName::Down => step(self.value, -0.05),
+            KeyName::Right | KeyName::Up => step(self.value, 0.05),
+            KeyName::PageDown => step(self.value, -0.2),
+            KeyName::PageUp => step(self.value, 0.2),
+            KeyName::Home => 0.0,
+            KeyName::End => 1.0,
+            _ => return None,
+        };
+        self.set(cx, to, true)
+    }
     fn action(&mut self, cx: &mut Cx, request: &ActionRequest) -> Option<Response> {
         match (request.action, &request.data) {
-            (Action::Increment, _) => self.set(cx, self.value + 0.05, true),
-            (Action::Decrement, _) => self.set(cx, self.value - 0.05, true),
+            (Action::Increment, _) => self.set(cx, step(self.value, 0.05), true),
+            (Action::Decrement, _) => self.set(cx, step(self.value, -0.05), true),
             (Action::SetValue, Some(ActionData::NumericValue(v))) => self.set(cx, v / 100.0, true),
             _ => None,
         }
@@ -796,11 +1122,84 @@ impl Widget for Slider {
     }
 }
 
+/// Сдвинуть значение на шаг и округлить до сотых: шаги не копят ошибку,
+/// двадцать раз по 5 % — ровно 100.
+fn step(value: f64, by: f64) -> f64 {
+    ((value + by) * 100.0).round() / 100.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const MS: Duration = Duration::from_millis(1);
+
+    fn key(name: KeyName) -> Key {
+        Key::new(name)
+    }
+
+    #[test]
+    fn tab_walks_focus_and_keys_go_to_the_focused_one() {
+        let mut ui = demo(Theme::default());
+        ui.push(Label::new("l", "не берёт фокус"));
+        // Пока композитор не дал клавиатуру, фокуса нет ни у кого.
+        assert!(ui.key(&key(KeyName::Enter), Duration::ZERO).is_empty());
+        ui.keyboard_focus(true, Duration::ZERO);
+        ui.key(&key(KeyName::Tab), Duration::ZERO);
+        assert!(ui.animating(MS), "рамка фокуса появляется");
+        let out = ui.key(&key(KeyName::Enter), MS);
+        assert_eq!(out, vec![("ok".to_string(), Response::Clicked)]);
+        ui.key(&key(KeyName::Tab), MS);
+        let out = ui.key(&key(KeyName::Right), MS);
+        assert_eq!(out, vec![("volume".to_string(), Response::Changed(0.55))]);
+        let out = ui.key(&key(KeyName::End), MS);
+        assert_eq!(out, vec![("volume".to_string(), Response::Changed(1.0))]);
+        for _ in 0..20 {
+            ui.key(&key(KeyName::Down), MS);
+        }
+        assert_eq!(ui.get_mut::<Slider>("volume").unwrap().value, 0.0);
+        // Label пропускается, по кругу — снова кнопка.
+        ui.key(&key(KeyName::Tab), MS);
+        assert_eq!(ui.access_tree(MS).focus, NodeId(1));
+        ui.key(&Key::new(KeyName::Tab).with(Mods::SHIFT), MS);
+        assert_eq!(ui.access_tree(MS).focus, NodeId(2));
+        // Окно потеряло клавиатуру — фокус помнится, но клавиши не идут.
+        ui.keyboard_focus(false, 2 * MS);
+        assert_eq!(ui.access_tree(MS).focus, NodeId(0));
+        ui.keyboard_focus(true, 3 * MS);
+        assert_eq!(ui.access_tree(MS).focus, NodeId(2));
+    }
+
+    #[test]
+    fn mouse_moves_focus_without_the_ring() {
+        let mut ui = demo(Theme::default());
+        ui.keyboard_focus(true, Duration::ZERO);
+        let p = center(&mut ui, 1);
+        ui.pointer(Input::Enter(p), Duration::ZERO);
+        ui.pointer(Input::Press(p), Duration::ZERO);
+        ui.pointer(Input::Release(p), Duration::ZERO);
+        let later = Duration::from_secs(1);
+        assert!(!ui.animating(later));
+        assert_eq!(ui.rings[1].target(), 0.0, "мышью — без рамки");
+        assert_eq!(ui.access_tree(later).focus, NodeId(2));
+        let out = ui.key(&key(KeyName::Home), later);
+        assert_eq!(out, vec![("volume".to_string(), Response::Changed(0.0))]);
+        assert_eq!(ui.rings[1].target(), 1.0, "взялись за клавиатуру — рамка");
+    }
+
+    #[test]
+    fn focus_ring_animation_can_be_off_per_kind() {
+        let theme = Theme::parse(Some("[motion.\"button.focus\"]\nenabled = false\n")).unwrap();
+        let mut ui = demo(theme);
+        ui.keyboard_focus(true, Duration::ZERO);
+        ui.key(&key(KeyName::Tab), Duration::ZERO);
+        assert!(!ui.animating(MS), "у кнопок рамка — сразу");
+        ui.key(&key(KeyName::Tab), MS);
+        assert!(
+            ui.animating(2 * MS),
+            "у ползунка — плавно, а кнопкина гаснет сразу"
+        );
+    }
 
     fn demo(theme: Theme) -> Ui {
         let mut ui = Ui::new(theme, "test");

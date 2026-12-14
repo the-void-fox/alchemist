@@ -4,7 +4,7 @@
 use parley::{Layout, PositionedLayoutItem};
 use vello_cpu::{
     Glyph, Pixmap, PixmapMut, RenderContext, Resources,
-    kurbo::{Affine, Rect, RoundedRect, Shape},
+    kurbo::{Affine, Rect, RoundedRect, Shape, Stroke},
 };
 
 use crate::theme::Rgba;
@@ -43,6 +43,21 @@ impl Painter {
         } else {
             self.ctx.fill_rect(&rect);
         }
+    }
+
+    /// Обводка: рамка фокуса, граница поля.
+    pub fn stroke(&mut self, rect: Rect, radius: f64, width: f64, color: Rgba) {
+        self.ctx.set_paint(color.color());
+        self.ctx.set_stroke(Stroke::new(width));
+        let path = RoundedRect::from_rect(rect, radius).to_path(0.1);
+        self.ctx.stroke_path(&path);
+    }
+
+    /// Рисовать только внутри `rect`: длинный текст не залезет к соседям.
+    pub fn clipped(&mut self, rect: Rect, draw: impl FnOnce(&mut Self)) {
+        self.ctx.push_clip_path(&rect.to_path(0.1));
+        draw(self);
+        self.ctx.pop_clip();
     }
 
     /// Мягкая тень под прямоугольником.

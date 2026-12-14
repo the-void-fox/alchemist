@@ -10,8 +10,7 @@ license.workspace = true
 transmutatio.workspace = true
 serde.workspace = true
 toml.workspace = true
-# Без xkbcommon: клавиатуры у виджетов пока нет. Появится — вернём фичу.
-smithay-client-toolkit = { version = "0.21.1", default-features = false, features = ["calloop"] }
+smithay-client-toolkit = { version = "0.21.1", default-features = false, features = ["calloop", "xkbcommon"] }
 vello_cpu = "0.5.0"
 parley = "0.14.0"
 accesskit = "0.25.2"

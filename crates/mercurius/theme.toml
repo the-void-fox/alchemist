@@ -12,6 +12,10 @@ text = "#e8e6e3"
 text-muted = "#9b98a6"
 accent = "#c9a43a"
 accent-text = "#111115"
+# Рамка вокруг виджета в фокусе, когда работают с клавиатуры.
+focus = "#c9a43a"
+# Выделенный текст в поле ввода.
+selection = "#c9a43a66"
 
 [font]
 # Семейство или список, как в CSS: "Inter, sans-serif".
@@ -33,7 +37,10 @@ spacing = 8.0
 # берётся из слоя выше.
 #
 # Что анимируется сейчас: button.hover, button.press, slider.hover, slider.move,
-# chip.hover, chip.press, drop.hover (подсветка места, куда бросают).
+# chip.hover, chip.press, drop.hover (подсветка места, куда бросают),
+# input.hover, input.focus (граница поля) и вид.focus у всего, что берёт
+# фокус: рамка фокуса — button.focus, slider.focus, chip.focus, drop.focus,
+# input.focus.
 [motion.default]
 duration = 140
 curve = "ease-out-cubic"
@@ -50,3 +57,6 @@ duration = 180
 #
 # [motion."#volume.move"]
 # enabled = false            # у одного ползунка — сразу на место
+#
+# [motion."#name.focus"]
+# duration = 0               # у одного поля рамка фокуса — сразу
