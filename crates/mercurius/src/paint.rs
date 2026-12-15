@@ -135,8 +135,27 @@ impl Painter {
         self.ctx.set_transform(was);
     }
 
+    /// Сменить систему координат на время рисования.
+    pub fn transformed(&mut self, transform: Affine, draw: impl FnOnce(&mut Self)) {
+        let was = *self.ctx.transform();
+        self.ctx.set_transform(was * transform);
+        draw(self);
+        self.ctx.set_transform(was);
+    }
+
     /// Картинку — в `rect`, растянув (пропорции — забота вызывающего).
     pub fn image(&mut self, pixmap: &Arc<Pixmap>, rect: Rect, alpha: f32) {
+        self.image_masked(pixmap, rect, alpha, None);
+    }
+
+    /// Картинка, у которой прозрачные области можно пропустить по маске.
+    pub fn image_masked(
+        &mut self,
+        pixmap: &Arc<Pixmap>,
+        rect: Rect,
+        alpha: f32,
+        mask: Option<&BezPath>,
+    ) {
         let (w, h) = (f64::from(pixmap.width()), f64::from(pixmap.height()));
         if w <= 0.0 || h <= 0.0 {
             return;
@@ -154,7 +173,11 @@ impl Painter {
             Affine::translate((rect.x0, rect.y0))
                 * Affine::scale_non_uniform(rect.width() / w, rect.height() / h),
         );
-        self.ctx.fill_rect(&rect);
+        if let Some(mask) = mask {
+            self.ctx.fill_path(mask);
+        } else {
+            self.ctx.fill_rect(&rect);
+        }
         self.ctx.reset_paint_transform();
     }
 

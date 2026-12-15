@@ -462,11 +462,113 @@ struct Marks {
     caption: Option<Layout<Rgba>>,
 }
 
+/// Слои лежат в порядке рисования: непрозрачные подложки знаков должны
+/// закрывать линии под ними, но не линии, нарисованные следом.
+#[derive(Default)]
+struct RasterLayers {
+    scale: f64,
+    items: Vec<Raster>,
+    cursor: usize,
+    #[cfg(test)]
+    direct: bool,
+}
+
+struct Raster {
+    image: Arc<Pixmap>,
+    rect: Rect,
+    mask: BezPath,
+}
+
+impl Raster {
+    /// Не берём пробы из прозрачной середины колец и между лучами.
+    /// Запас в один тексель сохраняет край при билинейной фильтрации.
+    fn mask(image: &Pixmap, scale: f64, extent: f64) -> BezPath {
+        let w = usize::from(image.width());
+        let h = usize::from(image.height());
+        let pixels = image.data_as_u8_slice();
+        let block = (16.0 * scale).ceil() as usize;
+        let coord = |p: usize| p as f64 / scale - extent;
+        let mut mask = BezPath::new();
+        for y in (0..h).step_by(block) {
+            let bottom = (y + block).min(h);
+            let mut start = None;
+            for x in (0..w).step_by(block).chain(std::iter::once(w)) {
+                let visible = x < w
+                    && (y.saturating_sub(1)..(bottom + 1).min(h)).any(|row| {
+                        let left = x.saturating_sub(1);
+                        let right = (x + block + 1).min(w);
+                        pixels[(row * w + left) * 4..(row * w + right) * 4]
+                            .chunks_exact(4)
+                            .any(|px| px[3] != 0)
+                    });
+                if visible {
+                    start.get_or_insert(x);
+                } else if let Some(left) = start.take() {
+                    mask.extend(
+                        Rect::new(coord(left), coord(y), coord(x), coord(bottom))
+                            .path_elements(0.1),
+                    );
+                }
+            }
+        }
+        mask
+    }
+}
+
+impl RasterLayers {
+    fn begin(&mut self, scale: f64) {
+        if self.scale != scale {
+            self.items.clear();
+            self.scale = scale;
+        }
+        self.cursor = 0;
+    }
+
+    fn paint(
+        &mut self,
+        painter: &mut Painter,
+        position: Point,
+        angle: f64,
+        radius: f64,
+        draw: impl FnOnce(&mut Painter),
+    ) {
+        let transform = Affine::translate(position.to_vec2()) * Affine::rotate(angle);
+        #[cfg(test)]
+        if self.direct {
+            painter.transformed(transform, draw);
+            return;
+        }
+        if self.cursor == self.items.len() {
+            // Двойное разрешение сохраняет тонкие линии при повороте.
+            let scale = (self.scale * 2.0).min(2048.0 / radius);
+            let half = (radius * scale).ceil();
+            let size = (half * 2.0) as u16;
+            let extent = half / scale;
+            let mut image = Pixmap::new(size, size);
+            let mut raster = Painter::new();
+            raster.begin_region(size, size, scale, (-half, -half));
+            draw(&mut raster);
+            raster.finish(image.data_as_u8_slice_mut());
+            self.items.push(Raster {
+                mask: Raster::mask(&image, scale, extent),
+                image: Arc::new(image),
+                rect: Rect::new(-extent, -extent, extent, extent),
+            });
+        }
+        let layer = &self.items[self.cursor];
+        self.cursor += 1;
+        painter.transformed(transform, |p| {
+            p.image_masked(&layer.image, layer.rect, 1.0, Some(&layer.mask));
+        });
+    }
+}
+
 pub struct Art {
     id: String,
     kind: Kind,
     drawing: Option<Drawing>,
     marks: Marks,
+    layers: RasterLayers,
     /// Время, от которого считать повороты (анимация выключена — стоит).
     pub clock: Option<Duration>,
     /// Последний нарисованный круг и скорость его самой быстрой точки.
@@ -492,15 +594,21 @@ impl Art {
             kind,
             drawing: None,
             marks: Marks::default(),
+            layers: RasterLayers::default(),
             clock: None,
             motion: None,
         }
+    }
+
+    pub fn is_art(&self) -> bool {
+        matches!(self.kind, Kind::Art { .. })
     }
 
     pub fn set_kind(&mut self, kind: Kind) {
         self.kind = kind;
         self.drawing = None;
         self.marks = Marks::default();
+        self.layers.items.clear();
         self.motion = None;
     }
 
@@ -582,6 +690,7 @@ impl Art {
             )
         });
         self.marks = marks;
+        self.layers.items.clear();
     }
 
     fn paint_art(
@@ -597,6 +706,10 @@ impl Art {
             rect.center().y,
         );
         let big = (rect.width().min(rect.height()) * size.clamp(0.1, 1.5) / 2.0).round();
+        if big < 1.0 {
+            self.motion = None;
+            return;
+        }
         self.ensure(cx, big);
         let Some(drawing) = &self.drawing else { return };
         // Секунды для поворотов: без анимации — ноль.
@@ -610,10 +723,11 @@ impl Art {
             ink: cx.theme.colors.text,
             paper: cx.theme.colors.background,
         };
+        self.layers.begin(painter.scale());
         match &drawing.plan {
-            Plan::Circle(p) => s.circle(painter, p, &self.marks),
-            Plan::Orrery(p) => s.orrery(painter, p, &self.marks),
-            Plan::Emblem(p) => s.emblem(painter, p, &self.marks),
+            Plan::Circle(p) => s.circle(painter, &mut self.layers, p, &self.marks),
+            Plan::Orrery(p) => s.orrery(painter, &mut self.layers, p, &self.marks),
+            Plan::Emblem(p) => s.emblem(painter, &mut self.layers, p, &self.marks),
         }
         // Круг с запасом на знаки у края и толщину линий.
         let reach = big * 1.02 + 16.0;
@@ -658,6 +772,7 @@ impl Art {
 }
 
 /// Всё, что нужно рисунку в этом кадре.
+#[derive(Clone, Copy)]
 struct Scene {
     center: Point,
     big: f64,
@@ -729,168 +844,255 @@ impl Scene {
         mark.draw(painter, p);
     }
 
-    fn circle(&self, painter: &mut Painter, plan: &CirclePlan, marks: &Marks) {
+    fn circle(
+        &self,
+        painter: &mut Painter,
+        layers: &mut RasterLayers,
+        plan: &CirclePlan,
+        marks: &Marks,
+    ) {
+        let local = self.local();
         for ring in &plan.rings {
             let r = self.big * ring.r;
-            let mut stroke = thin(ring.width);
-            if let Some(dash) = ring.dash {
-                stroke = stroke.with_dashes(self.turn(ring.speed, ring.phase) * r, dash);
-            }
-            painter.stroke_path(
-                &Circle::new(self.center, r).to_path(0.1),
-                stroke,
-                self.ink.fade(ring.alpha),
+            let a = self.turn(ring.speed, ring.phase);
+            // Положительное смещение штриха укорачивает первый штрих.
+            layers.paint(
+                painter,
+                self.center,
+                if ring.dash.is_some() { -a } else { 0.0 },
+                r + 2.0,
+                |p| {
+                    let mut stroke = thin(ring.width);
+                    if let Some(dash) = ring.dash {
+                        stroke = stroke.with_dashes(0.0, dash);
+                    }
+                    p.stroke_path(
+                        &Circle::new(Point::ORIGIN, r).to_path(0.1),
+                        stroke,
+                        self.ink.fade(ring.alpha),
+                    );
+                },
             );
             if ring.ticks > 0 {
-                let a0 = self.turn(ring.speed, ring.phase);
-                self.ticks(painter, ring.r, ring.ticks, a0, 5, ring.alpha * 1.2);
+                layers.paint(painter, self.center, a, r + 2.0, |p| {
+                    local.ticks(p, ring.r, ring.ticks, 0.0, 5, ring.alpha * 1.2);
+                });
             }
         }
-        // Лучи от внутреннего кольца к внешнему.
         if plan.spokes > 0 {
-            let mut path = BezPath::new();
-            for k in 0..plan.spokes {
-                let a = plan.spoke_phase + k as f64 * TAU / plan.spokes as f64;
-                path.move_to(self.at(plan.inner(), a));
-                path.line_to(self.at(1.0, a));
-            }
-            painter.stroke_path(&path, thin(1.0), self.ink.fade(0.08));
+            layers.paint(painter, self.center, 0.0, self.big + 2.0, |p| {
+                let mut path = BezPath::new();
+                for k in 0..plan.spokes {
+                    let a = plan.spoke_phase + k as f64 * TAU / plan.spokes as f64;
+                    path.move_to(local.at(plan.inner(), a));
+                    path.line_to(local.at(1.0, a));
+                }
+                p.stroke_path(&path, thin(1.0), self.ink.fade(0.08));
+            });
         }
         for poly in &plan.polygons {
-            let a0 = self.turn(poly.speed, poly.phase);
-            self.star(painter, poly.n, poly.step, poly.r, a0, poly.alpha);
+            let a = self.turn(poly.speed, poly.phase);
+            layers.paint(painter, self.center, a, self.big * poly.r + 2.0, |p| {
+                local.star(p, poly.n, poly.step, poly.r, 0.0, poly.alpha);
+            });
         }
-        // Знаки по кольцу.
-        self.ring(painter, plan.glyph_r, 1.0, 0.16);
+        layers.paint(
+            painter,
+            self.center,
+            0.0,
+            self.big * plan.glyph_r + 2.0,
+            |p| {
+                local.ring(p, plan.glyph_r, 1.0, 0.16);
+            },
+        );
         let ga = self.turn(plan.glyph_speed, 0.0);
         for (i, mark) in marks.ring.iter().enumerate() {
             let a = ga - TAU / 4.0 + i as f64 * TAU / marks.ring.len() as f64;
-            self.marked(painter, mark, self.at(plan.glyph_r, a), 0.14);
+            self.mark_layer(painter, layers, mark, self.at(plan.glyph_r, a), 0.14);
         }
-        // Планеты на орбитах.
         for orbit in &plan.orbits {
-            let p = self.at(orbit.r, self.turn(orbit.speed, orbit.phase));
-            let s = orbit.size;
-            painter.fill(
-                Rect::from_center_size(p, (s * 2.0, s * 2.0)),
-                s,
-                self.ink.fade(0.55),
-            );
+            let center = self.at(orbit.r, self.turn(orbit.speed, orbit.phase));
+            let r = orbit.size;
+            layers.paint(painter, center, 0.0, r + 2.0, |p| {
+                p.fill(
+                    Rect::from_center_size(Point::ORIGIN, (r * 2.0, r * 2.0)),
+                    r,
+                    self.ink.fade(0.55),
+                );
+            });
         }
         if let Some(mark) = &marks.center {
-            mark.engrave(painter, self.center, self.ink);
+            layers.paint(painter, self.center, 0.0, mark.radius() + 2.0, |p| {
+                mark.engrave(p, Point::ORIGIN, self.ink);
+            });
         }
     }
 
-    fn orrery(&self, painter: &mut Painter, plan: &OrreryPlan, marks: &Marks) {
-        // Пояс зодиака: два кольца, двенадцать домов, знаки в поясе.
+    fn orrery(
+        &self,
+        painter: &mut Painter,
+        layers: &mut RasterLayers,
+        plan: &OrreryPlan,
+        marks: &Marks,
+    ) {
+        let local = self.local();
         let (outer, inner) = (1.0, 0.91);
-        self.ring(painter, outer, 1.0, 0.22);
-        self.ring(painter, inner, 1.0, 0.18);
+        layers.paint(painter, self.center, 0.0, self.big + 2.0, |p| {
+            local.ring(p, outer, 1.0, 0.22);
+            local.ring(p, inner, 1.0, 0.18);
+        });
         let za = self.turn(plan.zodiac_speed, plan.zodiac_phase);
-        self.ticks(painter, outer, 72, za, 6, 0.2);
-        let mut houses = BezPath::new();
-        for k in 0..12 {
-            let a = za + k as f64 * TAU / 12.0;
-            houses.move_to(self.at(inner, a));
-            houses.line_to(self.at(outer - 12.0 / self.big, a));
-        }
-        painter.stroke_path(&houses, thin(1.0), self.ink.fade(0.16));
+        layers.paint(painter, self.center, za, self.big + 2.0, |p| {
+            local.ticks(p, outer, 72, 0.0, 6, 0.2);
+            let mut houses = BezPath::new();
+            for k in 0..12 {
+                let a = k as f64 * TAU / 12.0;
+                houses.move_to(local.at(inner, a));
+                houses.line_to(local.at(outer - 12.0 / self.big, a));
+            }
+            p.stroke_path(&houses, thin(1.0), self.ink.fade(0.16));
+        });
         for (k, mark) in marks.small.iter().take(12).enumerate() {
             let a = za + (k as f64 + 0.5) * TAU / 12.0;
-            mark.draw(painter, self.at((outer + inner) / 2.0 - 3.0 / self.big, a));
+            let center = self.at((outer + inner) / 2.0 - 3.0 / self.big, a);
+            layers.paint(painter, center, 0.0, mark.radius() + 2.0, |p| {
+                mark.draw(p, Point::ORIGIN);
+            });
         }
-        // Солнце и его лучи.
-        let mut rays = BezPath::new();
-        for k in 0..16 {
-            let a = k as f64 * TAU / 16.0;
-            let long = if k % 2 == 0 { 0.19 } else { 0.165 };
-            rays.move_to(self.at(0.125, a));
-            rays.line_to(self.at(long, a));
-        }
-        painter.stroke_path(&rays, thin(1.0), self.ink.fade(0.2));
-        if let Some(mark) = &marks.center {
-            mark.draw(painter, self.center);
-        }
-        // Орбиты и планеты.
-        for (i, planet) in plan.planets.iter().enumerate() {
-            let r = self.big * planet.r;
-            let mut stroke = thin(1.0);
-            if plan.dashed.get(i).copied().unwrap_or(false) {
-                stroke = stroke.with_dashes(0.0, [2.0, 5.0]);
+        // Солнце и орбиты неподвижны и лежат в одном слое.
+        layers.paint(painter, self.center, 0.0, self.big + 2.0, |p| {
+            let mut rays = BezPath::new();
+            for k in 0..16 {
+                let a = k as f64 * TAU / 16.0;
+                let long = if k % 2 == 0 { 0.19 } else { 0.165 };
+                rays.move_to(local.at(0.125, a));
+                rays.line_to(local.at(long, a));
             }
-            painter.stroke_path(
-                &Circle::new(self.center, r).to_path(0.1),
-                stroke,
-                self.ink.fade(0.15),
-            );
-        }
+            p.stroke_path(&rays, thin(1.0), self.ink.fade(0.2));
+            if let Some(mark) = &marks.center {
+                mark.draw(p, Point::ORIGIN);
+            }
+            for (i, planet) in plan.planets.iter().enumerate() {
+                let r = self.big * planet.r;
+                let mut stroke = thin(1.0);
+                if plan.dashed.get(i).copied().unwrap_or(false) {
+                    stroke = stroke.with_dashes(0.0, [2.0, 5.0]);
+                }
+                p.stroke_path(
+                    &Circle::new(Point::ORIGIN, r).to_path(0.1),
+                    stroke,
+                    self.ink.fade(0.15),
+                );
+            }
+        });
         for (i, planet) in plan.planets.iter().enumerate() {
-            let a = self.turn(planet.speed, planet.phase);
-            let p = self.at(planet.r, a);
+            let center = self.at(planet.r, self.turn(planet.speed, planet.phase));
             if let Some(mark) = marks.ring.get(i) {
-                self.marked(painter, mark, p, 0.2);
-                // Луна — у Земли.
+                self.mark_layer(painter, layers, mark, center, 0.2);
                 if planet.glyph == "♁"
                     && let Some(moon) = marks.small.get(12)
                 {
                     let orbit = mark.radius() + 7.0 + moon.radius() + 6.0;
+                    layers.paint(painter, center, 0.0, orbit + 2.0, |p| {
+                        p.stroke_path(
+                            &Circle::new(Point::ORIGIN, orbit).to_path(0.1),
+                            thin(1.0).with_dashes(0.0, [1.5, 3.5]),
+                            self.ink.fade(0.18),
+                        );
+                    });
                     let m = self.turn(plan.moon.1, plan.moon.0);
-                    painter.stroke_path(
-                        &Circle::new(p, orbit).to_path(0.1),
-                        thin(1.0).with_dashes(0.0, [1.5, 3.5]),
-                        self.ink.fade(0.18),
-                    );
-                    let mp = p + (orbit * m.cos(), orbit * m.sin());
-                    hole(
-                        painter,
-                        mp,
-                        moon.radius() + 3.0,
-                        self.paper,
-                        self.ink.fade(0.0),
-                    );
-                    moon.draw(painter, mp);
+                    let mp = center + (orbit * m.cos(), orbit * m.sin());
+                    layers.paint(painter, mp, 0.0, moon.radius() + 5.0, |p| {
+                        hole(
+                            p,
+                            Point::ORIGIN,
+                            moon.radius() + 3.0,
+                            self.paper,
+                            self.ink.fade(0.0),
+                        );
+                        moon.draw(p, Point::ORIGIN);
+                    });
                 }
             }
         }
     }
 
-    fn emblem(&self, painter: &mut Painter, plan: &EmblemPlan, marks: &Marks) {
-        // Внешний круг с делениями и второй — чуть внутри.
-        self.ring(painter, 1.0, 1.0, 0.24);
-        self.ring(painter, 0.965, 1.0, 0.14);
-        self.ticks(painter, 1.0, plan.ticks, 0.0, 6, 0.2);
-        // Построение: диаметры пунктиром.
-        let mut axes = BezPath::new();
-        for a in [0.0, TAU / 4.0] {
-            axes.move_to(self.at(0.965, a));
-            axes.line_to(self.at(0.965, a + TAU / 2.0));
-        }
-        painter.stroke_path(
-            &axes,
-            thin(1.0).with_dashes(0.0, [3.0, 6.0]),
-            self.ink.fade(0.08),
-        );
-        // Треугольник в круге, круг в треугольнике (вдвое меньше), квадрат
-        // в нём и круг в квадрате.
+    fn emblem(
+        &self,
+        painter: &mut Painter,
+        layers: &mut RasterLayers,
+        plan: &EmblemPlan,
+        marks: &Marks,
+    ) {
+        let local = self.local();
+        layers.paint(painter, self.center, 0.0, self.big + 2.0, |p| {
+            local.ring(p, 1.0, 1.0, 0.24);
+            local.ring(p, 0.965, 1.0, 0.14);
+            local.ticks(p, 1.0, plan.ticks, 0.0, 6, 0.2);
+            let mut axes = BezPath::new();
+            for a in [0.0, TAU / 4.0] {
+                axes.move_to(local.at(0.965, a));
+                axes.line_to(local.at(0.965, a + TAU / 2.0));
+            }
+            p.stroke_path(
+                &axes,
+                thin(1.0).with_dashes(0.0, [3.0, 6.0]),
+                self.ink.fade(0.08),
+            );
+        });
         let ta = self.turn(plan.triangle_speed, plan.triangle_phase);
-        let tri = 0.9;
-        self.star(painter, 3, 1, tri, ta, 0.24);
-        self.ring(painter, tri / 2.0, 1.0, 0.2);
         let sa = self.turn(plan.square_speed, plan.square_phase);
-        self.star(painter, 4, 1, tri / 2.0, sa, 0.22);
-        self.ring(painter, tri / 2.0 / 2f64.sqrt(), 1.0, 0.16);
-        if let Some(mark) = &marks.center {
-            mark.engrave(painter, self.center, self.ink);
-        }
+        let tri = 0.9;
+        let square = tri / 2.0;
+        layers.paint(painter, self.center, ta, self.big * tri + 2.0, |p| {
+            local.star(p, 3, 1, tri, 0.0, 0.24);
+        });
+        layers.paint(painter, self.center, 0.0, self.big * square + 2.0, |p| {
+            local.ring(p, square, 1.0, 0.2);
+        });
+        layers.paint(painter, self.center, sa, self.big * square + 2.0, |p| {
+            local.star(p, 4, 1, square, 0.0, 0.22);
+        });
+        layers.paint(
+            painter,
+            self.center,
+            0.0,
+            self.big * square / 2f64.sqrt() + 2.0,
+            |p| {
+                local.ring(p, square / 2f64.sqrt(), 1.0, 0.16);
+                if let Some(mark) = &marks.center {
+                    mark.engrave(p, Point::ORIGIN, self.ink);
+                }
+            },
+        );
         for (k, mark) in marks.ring.iter().enumerate() {
             let a = ta + k as f64 * TAU / 3.0;
-            self.marked(painter, mark, self.at(tri, a), 0.18);
+            self.mark_layer(painter, layers, mark, self.at(tri, a), 0.18);
         }
         for (k, mark) in marks.small.iter().enumerate() {
             let a = sa + k as f64 * TAU / 4.0;
-            self.marked(painter, mark, self.at(tri / 2.0, a), 0.16);
+            self.mark_layer(painter, layers, mark, self.at(square, a), 0.16);
         }
+    }
+
+    fn local(&self) -> Self {
+        Self {
+            center: Point::ORIGIN,
+            ..*self
+        }
+    }
+
+    fn mark_layer(
+        &self,
+        painter: &mut Painter,
+        layers: &mut RasterLayers,
+        mark: &Mark,
+        center: Point,
+        alpha: f64,
+    ) {
+        layers.paint(painter, center, 0.0, mark.radius() + 9.0, |p| {
+            self.marked(p, mark, Point::ORIGIN, alpha);
+        });
     }
 }
 
@@ -907,6 +1109,7 @@ impl Widget for Art {
     }
     fn theme_changed(&mut self) {
         self.marks = Marks::default();
+        self.layers.items.clear();
     }
     fn measure(&mut self, _: &mut Cx) -> (f64, f64) {
         (0.0, 0.0)
@@ -1012,11 +1215,42 @@ mod tests {
         assert_eq!(styles.len(), 3, "auto выбирает все три рисунка");
     }
 
+    #[test]
+    fn raster_layers_reuse_geometry_until_scale_changes() {
+        let mut layers = RasterLayers::default();
+        let mut painter = Painter::new();
+        painter.begin(32, 32, 1.0);
+        let mut builds = 0;
+        for (scale, angle) in [(1.0, 0.0), (1.0, 0.1), (2.0, 0.2)] {
+            layers.begin(scale);
+            layers.paint(&mut painter, Point::new(16.0, 16.0), angle, 8.0, |p| {
+                builds += 1;
+                p.fill(Rect::new(-5.0, -1.0, 5.0, 1.0), 0.0, Rgba([255; 4]));
+            });
+        }
+        assert_eq!(builds, 2);
+        assert_eq!(layers.items.len(), 1);
+        assert!(!layers.items[0].mask.elements().is_empty());
+    }
+
     /// Сколько стоит кадр: `cargo test --release -p mercurius frame_cost -- --ignored --nocapture`.
     #[test]
     #[ignore]
     fn frame_cost() {
+        for (w, h) in [(1920u16, 1080u16), (2560, 1440)] {
+            for direct in [true, false] {
+                frame_cost_at(w, h, direct);
+            }
+        }
+    }
+
+    fn frame_cost_at(w: u16, h: u16, direct: bool) {
         use mercurius::{layout::Group, paint::Painter, theme::Theme, ui::Ui};
+        let mode = if direct {
+            "геометрия"
+        } else {
+            "слои"
+        };
         let kind = Kind::Art {
             seed: 7,
             style: Style::Circle,
@@ -1028,12 +1262,17 @@ mod tests {
         let mut ui = Ui::new(Theme::default(), "bench").root(Group::column().padding(0.0).gap(0.0));
         let mut art = Art::new("art", kind);
         art.clock = Some(Duration::ZERO);
+        art.layers.direct = direct;
         ui.push(art);
-        let (w, h) = (1920u16, 1080u16);
         ui.resize(f64::from(w), f64::from(h));
         let mut painter = Painter::new();
         let mut buf = vec![0u8; usize::from(w) * usize::from(h) * 4];
         let n = 40;
+        let cold = std::time::Instant::now();
+        painter.begin(w, h, 1.0);
+        ui.paint(&mut painter, Duration::ZERO);
+        painter.finish(&mut buf);
+        eprintln!("{mode}, первый кадр {w}×{h}: {:?}", cold.elapsed());
         let start = std::time::Instant::now();
         for i in 0..n {
             painter.begin(w, h, 1.0);
@@ -1041,7 +1280,7 @@ mod tests {
             painter.finish(&mut buf);
         }
         let per = start.elapsed() / n as u32;
-        eprintln!("кадр 1920×1080: {per:?}");
+        eprintln!("{mode}, кадр {w}×{h}: {per:?}");
         // Только круг: так рисует обои Shell::redraw_region.
         let (disc, speed) = {
             let art = ui.get_mut::<Art>("art").unwrap();
@@ -1049,16 +1288,17 @@ mod tests {
         };
         let (rw, rh) = (disc.width().ceil() as u16, disc.height().ceil() as u16);
         let mut region = vec![0u8; usize::from(rw) * usize::from(rh) * 4];
+        let mut canvas = vec![0; buf.len()];
         let start = std::time::Instant::now();
         for i in 0..n {
             painter.begin_region(rw, rh, 1.0, (disc.x0, disc.y0));
             ui.paint(&mut painter, Duration::from_millis(i * 33));
             painter.finish(&mut region);
-            let last = buf.clone();
-            buf.copy_from_slice(&last);
+            canvas.copy_from_slice(&buf);
+            std::hint::black_box(&canvas);
         }
         let per = start.elapsed() / n as u32;
-        eprintln!("круг {rw}×{rh} + копия кадра: {per:?}; край — {speed:.2} px/с");
+        eprintln!("{mode}, круг {rw}×{rh} + копия кадра: {per:?}; край — {speed:.2} px/с");
     }
 
     #[test]

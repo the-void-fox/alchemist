@@ -1,9 +1,8 @@
 //! Обои: по поверхности на каждый монитор под всеми окнами. Рисунок
 //! (`art`) — процедурный, из числа-зерна: круг трансмутации, планеты на
 //! орбитах или «квадратура круга»; на каждом мониторе свой. Он медленно
-//! движется, а кадров ровно столько, чтобы за кадр ничто не сдвигалось
-//! больше чем на долю пикселя: глазом — непрерывно, процессору — несколько
-//! кадров в секунду, и перерисовывается только круг. Или картинка PNG, или
+//! движется. Частота кадров зависит от скорости на каждом мониторе,
+//! и перерисовывается только круг. Или картинка PNG, или
 //! просто цвет бумаги темы. Любой монитор можно настроить отдельно.
 
 mod art;
@@ -33,8 +32,7 @@ const FRAME: u64 = 1 << 32;
 /// Раз в минуту: не пора ли сменить дневной рисунок.
 const DAY: u64 = 2 << 32;
 
-/// На сколько пикселей самое большее сдвигается рисунок за кадр: меньше
-/// трети пикселя глаз со сглаживанием видит как плавное движение.
+/// Целевой шаг самой быстрой точки при автоматической частоте.
 const STEP: f64 = 0.3;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -70,6 +68,18 @@ struct ArtConfig {
     max_fps: f64,
 }
 
+impl ArtConfig {
+    fn frame_interval(&self, speed: f64) -> Duration {
+        let fps = if self.fps > 0.0 {
+            self.fps
+        } else {
+            speed / STEP
+        }
+        .clamp(0.5, self.max_fps.clamp(1.0, 120.0));
+        Duration::from_secs_f64(1.0 / fps)
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct ImageConfig {
@@ -98,7 +108,8 @@ struct OutputConfig {
 struct Wallpaper {
     config: Config,
     layers: Layers,
-    surfaces: Vec<(String, SurfaceId)>,
+    /// Имя монитора, поверхность и срок следующего кадра.
+    surfaces: Vec<(String, SurfaceId, Duration)>,
     /// Картинки по пути (и серые ли): на двух мониторах одна — читается раз.
     images: HashMap<(String, bool), Option<Arc<Pixmap>>>,
     /// Какой день нарисован (для seed = 0).
@@ -168,10 +179,6 @@ impl Wallpaper {
         self.config.outputs.get(name).cloned().unwrap_or_default()
     }
 
-    fn mode(&self, name: &str) -> Mode {
-        self.output(name).kind.unwrap_or(self.config.kind)
-    }
-
     fn kind(&mut self, name: &str) -> Option<Kind> {
         let o = self.output(name);
         let c = &self.config;
@@ -226,12 +233,13 @@ impl Wallpaper {
             .clone()
     }
 
-    fn animated(&self) -> bool {
-        self.config.art.animate
-            && self
-                .surfaces
-                .iter()
-                .any(|(name, _)| self.mode(name) != Mode::Plain)
+    fn animated(&self, shell: &mut Shell) -> bool {
+        self.surfaces.iter().any(|(_, id, _)| {
+            shell
+                .peek(*id)
+                .and_then(|ui| ui.get_mut::<Art>("art"))
+                .is_some_and(|art| art.clock.is_some())
+        })
     }
 
     fn build(&mut self, shell: &Shell, name: &str) -> Ui {
@@ -239,7 +247,7 @@ impl Wallpaper {
             Ui::new(shell.theme().clone(), "Обои").root(Group::column().padding(0.0).gap(0.0));
         if let Some(kind) = self.kind(name) {
             let mut art = Art::new("art", kind);
-            art.clock = self.config.art.animate.then(|| shell.now());
+            art.clock = (self.config.art.animate && art.is_art()).then(|| shell.now());
             ui.push(art);
         }
         ui
@@ -247,7 +255,7 @@ impl Wallpaper {
 
     fn sync(&mut self, shell: &mut Shell) {
         let outputs: Vec<String> = shell.outputs().into_iter().map(|o| o.name).collect();
-        self.surfaces.retain(|(name, id)| {
+        self.surfaces.retain(|(name, id, _)| {
             let keep = outputs.contains(name);
             if !keep {
                 shell.close(*id);
@@ -255,7 +263,7 @@ impl Wallpaper {
             keep
         });
         for name in outputs {
-            if self.surfaces.iter().any(|(n, _)| *n == name) {
+            if self.surfaces.iter().any(|(n, _, _)| *n == name) {
                 continue;
             }
             let ui = self.build(shell, &name);
@@ -263,7 +271,7 @@ impl Wallpaper {
             match shell.open(Spec::Layer(spec), ui) {
                 Ok(id) => {
                     info!("обои на {name}");
-                    self.surfaces.push((name, id));
+                    self.surfaces.push((name, id, Duration::ZERO));
                 }
                 Err(e) => warn!("обои на {name}: {e:#}"),
             }
@@ -271,48 +279,45 @@ impl Wallpaper {
     }
 
     fn rebuild(&mut self, shell: &mut Shell) {
-        for (_, id) in self.surfaces.drain(..) {
+        for (_, id, _) in self.surfaces.drain(..) {
             shell.close(id);
         }
         self.images.clear();
         self.sync(shell);
         self.frames += 1;
-        if self.animated() {
+        if self.animated(shell) {
             // Первый кадр — скоро: после него известно, как быстро рисунок
             // движется, и дальше частота своя.
             shell.after(Duration::from_millis(500), FRAME | self.frames);
         }
     }
 
-    /// Перерисовать круги и завести следующий кадр: через столько, чтобы
-    /// самая быстрая точка сдвинулась на [`STEP`] пикселя.
+    /// У каждого монитора свой срок кадра; будим таймер по ближайшему.
     fn frame(&mut self, shell: &mut Shell) {
-        let mut fastest: f64 = 0.0;
-        for (_, id) in &self.surfaces {
-            let motion = shell
-                .peek(*id)
-                .and_then(|ui| ui.get_mut::<Art>("art"))
-                .and_then(|art| art.motion());
-            match motion {
-                Some((disc, speed)) => {
-                    fastest = fastest.max(speed);
-                    shell.redraw_region(*id, disc);
-                }
-                // Картинка неподвижна; рисунок, ещё ни разу не
-                // нарисованный, — целиком.
-                None => {
-                    if let Some(ui) = shell.peek(*id)
-                        && ui.get_mut::<Art>("art").is_some_and(|a| a.clock.is_some())
-                    {
-                        let _ = shell.ui(*id);
-                    }
-                }
+        let now = shell.now();
+        let mut next = None::<Duration>;
+        for (_, id, deadline) in &mut self.surfaces {
+            let Some(art) = shell.peek(*id).and_then(|ui| ui.get_mut::<Art>("art")) else {
+                continue;
+            };
+            if art.clock.is_none() {
+                continue;
             }
+            if *deadline <= now {
+                *deadline = if let Some((disc, speed)) = art.motion() {
+                    shell.redraw_region(*id, disc);
+                    now + self.config.art.frame_interval(speed)
+                } else {
+                    // До первого кадра скорость рисунка ещё неизвестна.
+                    let _ = shell.ui(*id);
+                    now + Duration::from_millis(500)
+                };
+            }
+            next = Some(next.map_or(*deadline, |other| other.min(*deadline)));
         }
-        let a = &self.config.art;
-        let fps = if a.fps > 0.0 { a.fps } else { fastest / STEP }
-            .clamp(0.5, a.max_fps.clamp(1.0, 120.0));
-        shell.after(Duration::from_secs_f64(1.0 / fps), FRAME | self.frames);
+        if let Some(next) = next {
+            shell.after(next.saturating_sub(now), FRAME | self.frames);
+        }
     }
 }
 
@@ -329,17 +334,16 @@ impl Program for Wallpaper {
     fn response(&mut self, _: &mut Shell, _: SurfaceId, _: &str, _: Response) {}
 
     fn outputs_changed(&mut self, shell: &mut Shell) {
-        let had = self.animated();
         self.sync(shell);
-        if !had && self.animated() {
-            self.frames += 1;
+        self.frames += 1;
+        if self.animated(shell) {
             shell.after(Duration::from_millis(500), FRAME | self.frames);
         }
     }
 
     fn closed(&mut self, shell: &mut Shell, surface: SurfaceId) {
         shell.close(surface);
-        self.surfaces.retain(|(_, id)| *id != surface);
+        self.surfaces.retain(|(_, id, _)| *id != surface);
     }
 
     fn timer(&mut self, shell: &mut Shell, token: u64) {
@@ -349,12 +353,14 @@ impl Program for Wallpaper {
             let today = Self::today();
             if today != self.day {
                 self.day = today;
-                let names: Vec<(String, SurfaceId)> = self.surfaces.clone();
-                for (name, id) in names {
+                let names = self.surfaces.clone();
+                for (name, id, _) in names {
                     let Some(kind) = self.kind(&name) else {
                         continue;
                     };
-                    if let Some(art) = shell.ui(id).and_then(|ui| ui.get_mut::<Art>("art")) {
+                    if matches!(kind, Kind::Art { .. })
+                        && let Some(art) = shell.ui(id).and_then(|ui| ui.get_mut::<Art>("art"))
+                    {
                         art.set_kind(kind);
                     }
                 }
@@ -389,7 +395,17 @@ mod tests {
             .unwrap();
         assert_eq!(config.kind, Mode::Art);
         assert_eq!(config.art.fps, 0.0, "по умолчанию — частота от скорости");
-        assert!(config.art.max_fps >= 10.0);
+        assert_eq!(config.art.frame_interval(0.6), Duration::from_millis(500));
+        assert_eq!(config.art.frame_interval(2.4), Duration::from_millis(125));
+        assert_eq!(
+            config.art.frame_interval(100.0),
+            Duration::from_secs_f64(1.0 / 30.0)
+        );
+        let manual = ArtConfig {
+            fps: 5.0,
+            ..config.art
+        };
+        assert_eq!(manual.frame_interval(100.0), Duration::from_millis(200));
     }
 
     #[test]
