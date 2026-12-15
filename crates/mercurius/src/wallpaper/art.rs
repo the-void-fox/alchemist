@@ -497,6 +497,10 @@ impl Art {
         }
     }
 
+    pub fn is_art(&self) -> bool {
+        matches!(self.kind, Kind::Art { .. })
+    }
+
     pub fn set_kind(&mut self, kind: Kind) {
         self.kind = kind;
         self.drawing = None;
@@ -1017,48 +1021,51 @@ mod tests {
     #[ignore]
     fn frame_cost() {
         use mercurius::{layout::Group, paint::Painter, theme::Theme, ui::Ui};
-        let kind = Kind::Art {
-            seed: 7,
-            style: Style::Circle,
-            position: 0.62,
-            size: 0.86,
-            caption: true,
-            date: "XV · XII · MMXXVI".into(),
-        };
-        let mut ui = Ui::new(Theme::default(), "bench").root(Group::column().padding(0.0).gap(0.0));
-        let mut art = Art::new("art", kind);
-        art.clock = Some(Duration::ZERO);
-        ui.push(art);
-        let (w, h) = (1920u16, 1080u16);
-        ui.resize(f64::from(w), f64::from(h));
-        let mut painter = Painter::new();
-        let mut buf = vec![0u8; usize::from(w) * usize::from(h) * 4];
-        let n = 40;
-        let start = std::time::Instant::now();
-        for i in 0..n {
-            painter.begin(w, h, 1.0);
-            ui.paint(&mut painter, Duration::from_millis(i * 33));
-            painter.finish(&mut buf);
+        for (w, h) in [(1920u16, 1080u16), (2560, 1440)] {
+            let kind = Kind::Art {
+                seed: 7,
+                style: Style::Circle,
+                position: 0.62,
+                size: 0.86,
+                caption: true,
+                date: "XV · XII · MMXXVI".into(),
+            };
+            let mut ui =
+                Ui::new(Theme::default(), "bench").root(Group::column().padding(0.0).gap(0.0));
+            let mut art = Art::new("art", kind);
+            art.clock = Some(Duration::ZERO);
+            ui.push(art);
+            ui.resize(f64::from(w), f64::from(h));
+            let mut painter = Painter::new();
+            let mut buf = vec![0u8; usize::from(w) * usize::from(h) * 4];
+            let n = 40;
+            let start = std::time::Instant::now();
+            for i in 0..n {
+                painter.begin(w, h, 1.0);
+                ui.paint(&mut painter, Duration::from_millis(i * 33));
+                painter.finish(&mut buf);
+            }
+            let per = start.elapsed() / n as u32;
+            eprintln!("кадр {w}×{h}: {per:?}");
+            // Только круг: так рисует обои Shell::redraw_region.
+            let (disc, speed) = {
+                let art = ui.get_mut::<Art>("art").unwrap();
+                art.motion().unwrap()
+            };
+            let (rw, rh) = (disc.width().ceil() as u16, disc.height().ceil() as u16);
+            let mut region = vec![0u8; usize::from(rw) * usize::from(rh) * 4];
+            let mut canvas = vec![0; buf.len()];
+            let start = std::time::Instant::now();
+            for i in 0..n {
+                painter.begin_region(rw, rh, 1.0, (disc.x0, disc.y0));
+                ui.paint(&mut painter, Duration::from_millis(i * 33));
+                painter.finish(&mut region);
+                canvas.copy_from_slice(&buf);
+                std::hint::black_box(&canvas);
+            }
+            let per = start.elapsed() / n as u32;
+            eprintln!("круг {rw}×{rh} + копия кадра: {per:?}; край — {speed:.2} px/с");
         }
-        let per = start.elapsed() / n as u32;
-        eprintln!("кадр 1920×1080: {per:?}");
-        // Только круг: так рисует обои Shell::redraw_region.
-        let (disc, speed) = {
-            let art = ui.get_mut::<Art>("art").unwrap();
-            art.motion().unwrap()
-        };
-        let (rw, rh) = (disc.width().ceil() as u16, disc.height().ceil() as u16);
-        let mut region = vec![0u8; usize::from(rw) * usize::from(rh) * 4];
-        let start = std::time::Instant::now();
-        for i in 0..n {
-            painter.begin_region(rw, rh, 1.0, (disc.x0, disc.y0));
-            ui.paint(&mut painter, Duration::from_millis(i * 33));
-            painter.finish(&mut region);
-            let last = buf.clone();
-            buf.copy_from_slice(&last);
-        }
-        let per = start.elapsed() / n as u32;
-        eprintln!("круг {rw}×{rh} + копия кадра: {per:?}; край — {speed:.2} px/с");
     }
 
     #[test]
