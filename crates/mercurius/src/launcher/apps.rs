@@ -187,7 +187,10 @@ fn tree_stamp(dir: &Path) -> Option<SystemTime> {
     own.max(link)
 }
 
-/// Все программы из папок: первая найденная с таким id — главная.
+/// Все программы из папок: первая найденная с таким id — главная. Файл без
+/// группы [Desktop Entry] (пустой, битый) id не занимает: иначе он прячет
+/// годный ярлык из папки пониже — так бывает, когда программа сама
+/// «регистрирует» себя пустым файлом в ~/.local/share/applications.
 pub fn scan(dirs: &[PathBuf]) -> Vec<Entry> {
     let locale = locale();
     let desktops: Vec<String> = std::env::var("XDG_CURRENT_DESKTOP")
@@ -202,12 +205,16 @@ pub fn scan(dirs: &[PathBuf]) -> Vec<Entry> {
         collect(dir, dir, &mut files, 0);
         files.sort();
         for (id, path) in files {
-            if !seen.insert(id.clone()) {
+            if seen.contains(&id) {
                 continue;
             }
             let Ok(text) = std::fs::read_to_string(&path) else {
                 continue;
             };
+            if !text.lines().any(|l| l.trim() == "[Desktop Entry]") {
+                continue;
+            }
+            seen.insert(id.clone());
             if let Some(entry) = parse(&id, &text, &locale, &desktops) {
                 entries.push(entry);
             }
@@ -512,6 +519,33 @@ Exec=firefox --private-window %U
         assert!(parse("x.desktop", only, &[], &["kde".into()]).is_some());
         let link = "[Desktop Entry]\nType=Link\nName=X\nURL=https://x\n";
         assert!(parse("x.desktop", link, &[], &[]).is_none());
+    }
+
+    #[test]
+    fn empty_file_does_not_mask_entry() {
+        let root = std::env::temp_dir().join(format!("mercurius-apps-{}", std::process::id()));
+        let (high, low) = (root.join("high"), root.join("low"));
+        std::fs::create_dir_all(&high).unwrap();
+        std::fs::create_dir_all(&low).unwrap();
+        std::fs::write(high.join("game.desktop"), "").unwrap();
+        std::fs::write(
+            low.join("game.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Game\nExec=game\n",
+        )
+        .unwrap();
+        std::fs::write(
+            high.join("gone.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Gone\nExec=gone\nHidden=true\n",
+        )
+        .unwrap();
+        std::fs::write(
+            low.join("gone.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Gone\nExec=gone\n",
+        )
+        .unwrap();
+        let names: Vec<String> = scan(&[high, low]).into_iter().map(|e| e.name).collect();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(names, ["Game"], "пустой не прячет, Hidden=true — прячет");
     }
 
     #[test]
