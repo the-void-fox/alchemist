@@ -1,31 +1,94 @@
 <p align="center"><img src="assets/logo.svg" width="96" alt="Символ алхимической серы"></p>
 
-# Alchemist — a setup for mildly paranoid people
+<h1 align="center">Alchemist</h1>
 
-Переносная NixOS на съёмном SSD: LUKS, Secure Boot (lanzaboote), укреплённое
-ядро, USBGuard, DNS через dnscrypt-proxy и несколько Wayland-сессий. Среди них —
-свой композитор Alchemist на Rust, в котором раскладку окон дают плагины
-(колонки как в niri, тайлинг как в Hyprland, плавающие окна): см.
-[crates/alchemist](crates/alchemist/README.md). Для панелей и настроек пишется
-своя библиотека виджетов Mercurius (пока прототип): см.
-[crates/mercurius](crates/mercurius/README.md). Комментарии и документация —
-по-русски.
+<p align="center">Свой рабочий стол на Rust поверх укреплённой NixOS</p>
+
+В одном репозитории три части, которые растут вместе:
+
+- **композитор Alchemist** (Smithay). Раскладку окон дают плагины: колонки как
+  в niri, тайлинг как в Hyprland, плавающие окна. Есть спецстолы, обзор,
+  память окон, закреплённые окна и анимации — настраиваются слоями, вплоть до
+  одного окна;
+- **оболочка Mercurius** — своя библиотека виджетов (smithay-client-toolkit,
+  Parley, vello_cpu, AccessKit) и программы на ней: панель с треем, лаунчер,
+  процедурные обои, уведомления, указатель громкости и яркости. Монохром,
+  воздух и алхимические знаки;
+- **конфигурация NixOS** для переносной системы на съёмном SSD: LUKS, Secure
+  Boot (lanzaboote), укреплённое ядро, USBGuard, DNS через dnscrypt-proxy и
+  несколько Wayland-сессий на выбор.
+
+Вокруг них — Соль (Sal): запоминает выбор из интерфейса в Nix-файле, который
+можно просто перенести в конфиг; и transmutatio — кривые и анимации, общие у
+композитора и оболочки. Каждая возможность выключается: cargo-фичей при сборке
+и ключом в конфиге. Комментарии и документация — по-русски.
+
+## Состав
+
+| Часть | Где | Что есть |
+|---|---|---|
+| Композитор | [crates/alchemist](crates/alchemist/README.md), [plugins/](plugins) | макеты-плагины, спецстолы, обзор, переключатель окон, память окон, бездействие, анимации, IPC, XWayland |
+| API плагинов | [crates/alchemist-api](crates/alchemist-api) | трейты макетов и дополнений |
+| Оболочка | [crates/mercurius](crates/mercurius/README.md) | панель (столы, часы, звук, сеть, трей, «не беспокоить»…), лаунчер, обои, уведомления, OSD |
+| Соль | [crates/sal](crates/sal) | выбор из интерфейса и память программ, слои настроек, слежка за файлами |
+| Анимации | [crates/transmutatio](crates/transmutatio) | кривые, Безье, слои Motion, Tween |
+| Система | [modules/](modules), [pkgs/](pkgs) | NixOS: безопасность, переносимость, сессии, программы |
+
+Что ещё не сделано — [TASKS.md](TASKS.md) (ближайшие задачи) и
+[ROADMAP.md](ROADMAP.md) (общий список со сравнением с niri, Hyprland и
+другими).
+
+## Попробовать
+
+Композитор окном внутри текущего сеанса Wayland, с терминалом внутри:
+
+```bash
+nix run github:the-void-fox/alchemist#alchemist -- -- foot
+```
+
+Оболочку — внутри него или под любым композитором с wlr-layer-shell:
+
+```bash
+nix run github:the-void-fox/alchemist#mercurius -- bar        # панель
+nix run github:the-void-fox/alchemist#mercurius -- launcher   # лаунчер
+nix run github:the-void-fox/alchemist#mercurius -- wallpaper  # обои
+nix run github:the-void-fox/alchemist#mercurius -- gallery    # все виджеты
+```
+
+Целиком, как сеанс в окне входа, — через конфигурацию NixOS (ниже).
+
+## Разработка
+
+```bash
+nix develop .#alchemist      # Rust и библиотеки для композитора и оболочки
+cargo fmt --all
+cargo clippy --all-targets
+cargo test
+nix flake check              # всё, что проверяет CI
+```
+
+Как устроена работа и что нельзя делать — [AGENTS.md](AGENTS.md): правила
+общие для людей и агентов. Изменения — пулл-реквестами, по задаче на PR.
+
+## Конфигурация NixOS
 
 Это конфигурация, а не дистрибутив. Удобнее брать модули по одному; полный
 флейк можно собрать на своей машине после создания локального пульта.
 
-## Где что
+### Где что
 
 ```text
 configuration.example.nix  публичный пример; копируется в личный configuration.nix
 hardware-configuration.example.nix  пример для оценки, не для реального диска
 flake.nix                 входы, система, проверки, formatter и devShell rust
 ROADMAP.md                что ещё сделать: общий список с образцами
+TASKS.md                  ближайшие задачи, по одной на пулл-реквест
+AGENTS.md                 правила работы для людей и агентов
 Cargo.toml                Rust-воркспейс композитора и виджетов
 crates/
   alchemist/              композитор: ядро, вывод на мониторы, встроенный конфиг
   alchemist-api/          API плагинов
-  mercurius/              виджеты для Wayland: панели, OSD, настройки (прототип)
+  mercurius/              виджеты и оболочка: панель, лаунчер, обои, уведомления, OSD
   transmutatio/           анимации и кривые, общие у Alchemist и Mercurius
   sal/                    Соль: выбор из интерфейса и память программ на Nix
 plugins/                  плагины: макеты scrolling, tiling, floating; дополнения special, pin, memory, idle
