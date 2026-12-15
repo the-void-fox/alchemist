@@ -37,6 +37,7 @@ default = [
     "launcher-windows",
     "launcher-power",
     "launcher-symbols",
+    "launcher-files",
     "bar",
     "bar-workspaces",
     "bar-title",
@@ -58,6 +59,7 @@ launcher-run = ["launcher"]
 launcher-windows = ["launcher"]
 launcher-power = ["launcher"]
 launcher-symbols = ["launcher"]
+launcher-files = ["launcher"]
 # Панель (mercurius bar) и её модули.
 bar = []
 bar-workspaces = ["bar"]

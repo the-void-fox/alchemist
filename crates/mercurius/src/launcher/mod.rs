@@ -18,6 +18,7 @@
     not(all(
         feature = "launcher-apps",
         feature = "launcher-calc",
+        feature = "launcher-files",
         feature = "launcher-run",
         feature = "launcher-windows",
         feature = "launcher-power",
@@ -30,6 +31,8 @@
 mod apps;
 #[cfg(feature = "launcher-calc")]
 mod calc;
+#[cfg(feature = "launcher-files")]
+mod files;
 mod history;
 mod item;
 #[cfg(feature = "launcher-power")]
@@ -102,6 +105,7 @@ struct Config {
     windows: Prefixed,
     power: Toggle,
     symbols: Prefixed,
+    files: Prefixed,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -244,6 +248,10 @@ impl Launcher {
         #[cfg(feature = "launcher-run")]
         if c.run.enable {
             out.push(Box::new(run::Run::new(&c.run.prefix)));
+        }
+        #[cfg(feature = "launcher-files")]
+        if c.files.enable {
+            out.push(Box::new(files::Files::new(&c.files.prefix)));
         }
         #[cfg(feature = "launcher-symbols")]
         if c.symbols.enable {
@@ -598,6 +606,7 @@ fn mode_of(name: &str) -> (&'static str, &'static str) {
         "windows" => ("🜁", "окна"),
         "symbols" => ("🜍", "знаки"),
         "power" => ("🜃", "система"),
+        "files" => ("🜹", "файлы"),
         _ => ("☿", "всё"),
     }
 }
