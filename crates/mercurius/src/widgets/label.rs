@@ -129,6 +129,9 @@ impl Widget for Label {
     fn tracks_motion(&self) -> bool {
         false
     }
+    fn tracks_hover(&self) -> bool {
+        false
+    }
     fn input(&mut self, _: &mut Cx, _: Rect, _: Input) -> Option<Response> {
         None
     }

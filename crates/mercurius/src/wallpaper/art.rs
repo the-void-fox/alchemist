@@ -931,6 +931,9 @@ impl Widget for Art {
     fn tracks_motion(&self) -> bool {
         false
     }
+    fn tracks_hover(&self) -> bool {
+        false
+    }
     fn animating(&mut self, _: Duration) -> bool {
         // Кадры ведёт таймер обоев, а не монитор.
         false

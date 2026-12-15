@@ -358,12 +358,19 @@ impl Ui {
     pub fn pointer(&mut self, input: Input, now: Duration) -> Vec<(String, Response)> {
         self.layout(now);
         let mut out = Vec::new();
-        self.pointer_changed = !matches!(input, Input::Move(_));
+        // Нажатие, отпускание и колесо — всегда новый кадр; вход, выход и
+        // движение — только если виджету под курсором это важно.
+        self.pointer_changed = matches!(
+            input,
+            Input::Press(_) | Input::Release(_) | Input::Scroll(_)
+        );
         // Курсор ушёл с окна. Пока кнопка нажата, так бывает, только если
         // мышь забрал композитор (началось перетаскивание): нажатие кончилось.
         if input == Input::Leave {
             let hover = self.hover.take();
             let pressed = self.pressed.take();
+            self.pointer_changed =
+                pressed.is_some() || hover.is_some_and(|i| self.widgets[i].tracks_hover());
             if let Some(i) = hover {
                 self.send(i, Input::Leave, now, &mut out);
             }
@@ -381,7 +388,10 @@ impl Ui {
         };
         // Сменился виджет под курсором: старому — Leave, новому — Enter.
         if !matches!(input, Input::Scroll(_)) && self.pressed.is_none() && target != self.hover {
-            self.pointer_changed = true;
+            self.pointer_changed |= [self.hover, target]
+                .into_iter()
+                .flatten()
+                .any(|i| self.widgets[i].tracks_hover());
             if let Some(old) = self.hover.take() {
                 self.send(old, Input::Leave, now, &mut out);
             }
@@ -789,6 +799,31 @@ mod tests {
             ui.animating(2 * MS),
             "у ползунка — плавно, а кнопкина гаснет сразу"
         );
+    }
+
+    #[test]
+    fn hover_redraws_only_where_it_shows() {
+        // Надпись: вход и уход курсора ничего не меняют на вид — кадра нет;
+        // нажатие — есть. Кнопка подсвечивается — кадр на вход.
+        let mut ui = Ui::new(Theme::default(), "test");
+        ui.push(Label::new("l", "надпись"));
+        ui.resize(400.0, 40.0);
+        let p = center(&mut ui, 0);
+        ui.pointer(Input::Enter(p), Duration::ZERO);
+        assert!(!ui.pointer_changed());
+        ui.pointer(Input::Move(Point::new(p.x + 1.0, p.y)), MS);
+        assert!(!ui.pointer_changed());
+        ui.pointer(Input::Leave, MS);
+        assert!(!ui.pointer_changed());
+        ui.pointer(Input::Press(p), MS);
+        assert!(ui.pointer_changed());
+
+        let mut ui = demo(Theme::default());
+        let p = center(&mut ui, 0);
+        ui.pointer(Input::Enter(p), Duration::ZERO);
+        assert!(ui.pointer_changed());
+        ui.pointer(Input::Leave, MS);
+        assert!(ui.pointer_changed());
     }
 
     fn demo(theme: Theme) -> Ui {
