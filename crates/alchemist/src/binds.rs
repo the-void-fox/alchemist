@@ -100,6 +100,8 @@ pub enum Action {
     },
     SetLayout(String),
     NextLayout,
+    /// Раскладка клавиатуры: следующая, предыдущая или по номеру с нуля.
+    KeyboardLayout(KeyboardLayout),
     /// Команда текущему макету.
     Layout(Command),
     /// Погасить мониторы до первого движения мыши или клавиши.
@@ -128,6 +130,15 @@ pub enum Action {
         pressed: bool,
         modifiers: Mods,
     },
+}
+
+/// Какую раскладку клавиатуры включить.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyboardLayout {
+    Next,
+    Prev,
+    /// Номер с нуля, в порядке `xkb-layout`.
+    Number(u32),
 }
 
 /// Что нажали.
@@ -523,6 +534,16 @@ fn parse_action(s: &str) -> Result<Action> {
         "close" => none().map(|_| Action::Close)?,
         "quit" => none().map(|_| Action::Quit)?,
         "layout-next" => none().map(|_| Action::NextLayout)?,
+        "keyboard-layout" => Action::KeyboardLayout(match one()? {
+            "next" => KeyboardLayout::Next,
+            "prev" => KeyboardLayout::Prev,
+            n => {
+                let n: u32 = n.parse().ok().filter(|&n| n >= 1).with_context(|| {
+                    "раскладка — next, prev или номер с 1 в порядке xkb-layout".to_string()
+                })?;
+                KeyboardLayout::Number(n - 1)
+            }
+        }),
         "screen-off" => none().map(|_| Action::ScreenOff)?,
         "fullscreen" => none().map(|_| Action::Fullscreen)?,
         "maximize" => none().map(|_| Action::Maximize)?,

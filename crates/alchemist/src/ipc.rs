@@ -9,6 +9,7 @@
 //! {"action": "workspace 3"}             то же, что в [binds]
 //! {"focus-window": 5}   {"close-window": 5}
 //! {"focus-workspace": {"monitor": "DP-3", "number": 2}}
+//! "keyboard"  раскладки клавиатуры и какая включена
 //! "events"    поток: сразу всё состояние, дальше — что изменилось
 //! {"pointer": {"move": {"x": 100, "y": 20}}}   {"pointer": {"click": "left"}}
 //! {"key": ["ctrl+v", "Return"]}   {"type": "hello"}
@@ -69,6 +70,8 @@ pub enum Request {
     Focus,
     /// Режим клавиш: имя из `[modes]` или null — обычные сочетания.
     Mode,
+    /// Раскладки клавиатуры и какая включена.
+    Keyboard,
     Events,
     /// Мышь, как от устройства: для автоматических проверок. Только с
     /// `[ipc] input = true`.
@@ -191,6 +194,14 @@ pub struct WindowState {
     pub geometry: Option<[i32; 4]>,
 }
 
+/// Раскладки клавиатуры, как их называет xkb («English (US)», «Russian»).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct KeyboardState {
+    pub layouts: Vec<String>,
+    /// Какая включена, с нуля.
+    pub active: usize,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "kebab-case")]
 enum Event<'a> {
@@ -199,6 +210,7 @@ enum Event<'a> {
     Windows(&'a [WindowState]),
     Focus(Option<&'a WindowState>),
     Mode(Option<&'a str>),
+    Keyboard(&'a KeyboardState),
 }
 
 impl Event<'_> {
@@ -224,6 +236,7 @@ struct Sent {
     windows: Vec<WindowState>,
     focus: Option<WindowState>,
     mode: Option<String>,
+    keyboard: KeyboardState,
 }
 
 pub struct Ipc {
@@ -383,12 +396,14 @@ impl Alchemist {
                 let layout = self.window_layout();
                 let windows = self.window_states();
                 let focus = self.focus_state(&windows);
+                let keyboard = self.keyboard_state();
                 let lines = [
                     Event::Monitors(&monitors).line(),
                     Event::Workspaces(&workspaces).line(),
                     Event::Windows(&windows).line(),
                     Event::Focus(focus.as_ref()).line(),
                     Event::Mode(self.mode.as_deref()).line(),
+                    Event::Keyboard(&keyboard).line(),
                 ];
                 let Some(ipc) = &mut self.ipc else { return };
                 if lines.into_iter().all(|line| tx.try_send(line).is_ok()) {
@@ -402,6 +417,7 @@ impl Alchemist {
                     windows,
                     focus,
                     mode: self.mode.clone(),
+                    keyboard,
                 };
             }
         }
@@ -449,6 +465,7 @@ impl Alchemist {
             }
             Request::Focus => serde_json::to_value(self.focus_state(&self.window_states()))?,
             Request::Mode => serde_json::to_value(&self.mode)?,
+            Request::Keyboard => serde_json::to_value(self.keyboard_state())?,
             Request::Events => bail!("events — только первым запросом в соединении"),
             #[cfg(not(feature = "script-input"))]
             Request::Pointer(_) | Request::Key(_) | Request::Hold { .. } | Request::Type(_) => {
@@ -493,6 +510,7 @@ impl Alchemist {
         let windows =
             (layout != ipc.sent.layout || ipc.titles_changed).then(|| self.window_states());
         let focus = self.focus_state(windows.as_deref().unwrap_or(&ipc.sent.windows));
+        let keyboard = self.keyboard_state();
 
         let ipc = self.ipc.as_mut().expect("проверено выше");
         if monitors != ipc.sent.monitors {
@@ -519,6 +537,15 @@ impl Alchemist {
             ipc.broadcast(Event::Mode(self.mode.as_deref()));
             ipc.sent.mode = self.mode.clone();
         }
+        if keyboard != ipc.sent.keyboard {
+            ipc.broadcast(Event::Keyboard(&keyboard));
+            ipc.sent.keyboard = keyboard;
+        }
+    }
+
+    fn keyboard_state(&mut self) -> KeyboardState {
+        let (layouts, active) = self.keyboard_layouts();
+        KeyboardState { layouts, active }
     }
 
     fn monitor_states(&self) -> Vec<MonitorState> {
@@ -628,6 +655,7 @@ alchemist msg [--json] ЗАПРОС — спросить запущенный Al
   focus-window ID | close-window ID         окно по номеру из windows
   focus-workspace МОНИТОР НОМЕР             стол на этом мониторе
   mode                                      режим клавиш: обычный или из [modes]
+  keyboard                                  раскладки клавиатуры и какая включена
   events                                    поток событий, строками JSON
   pointer move X Y | pointer scroll ШАГИ    мышь, как от устройства; только с
   pointer press|release|click [КНОПКА]      [ipc] input = true; КНОПКА —
@@ -690,6 +718,7 @@ fn ask(args: &[String]) -> Result<()> {
         ["monitors"] => Request::Monitors,
         ["focus"] => Request::Focus,
         ["mode"] => Request::Mode,
+        ["keyboard"] => Request::Keyboard,
         ["events"] => Request::Events,
         ["action", action @ ..] if !action.is_empty() => Request::Action(action.join(" ")),
         ["focus-window", id] => Request::FocusWindow(id.parse().context("ID — число")?),
@@ -750,6 +779,17 @@ fn ask(args: &[String]) -> Result<()> {
             Some(mode) => writeln!(stdout, "{mode}")?,
             None => writeln!(stdout, "обычный")?,
         },
+        Request::Keyboard => {
+            let keyboard = serde_json::from_value::<KeyboardState>(value)?;
+            for (i, name) in keyboard.layouts.iter().enumerate() {
+                let mark = if i == keyboard.active {
+                    "  включена"
+                } else {
+                    ""
+                };
+                writeln!(stdout, "{}  {name}{mark}", i + 1)?;
+            }
+        }
         Request::Focus => match serde_json::from_value::<Option<WindowState>>(value)? {
             Some(w) => writeln!(stdout, "{}", window_line(&w))?,
             None => writeln!(stdout, "окна в фокусе нет")?,

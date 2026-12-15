@@ -1754,6 +1754,7 @@ impl Alchemist {
                 };
                 self.set_layout(&next);
             }
+            Action::KeyboardLayout(which) => self.switch_keyboard_layout(which),
             Action::Layout(command) => self.layout_command(command),
             Action::Fullscreen => self.toggle_cover(Cover::Fullscreen),
             Action::Maximize => self.maximize(),
@@ -1851,6 +1852,40 @@ impl Alchemist {
 
     /// Команда строкой, как в конфиге: через `sh -c` — с `~`, переменными и
     /// конвейерами.
+    /// Включить раскладку клавиатуры: следующую, предыдущую или по номеру.
+    pub fn switch_keyboard_layout(&mut self, which: crate::binds::KeyboardLayout) {
+        use crate::binds::KeyboardLayout;
+        use smithay::input::keyboard::Layout;
+        let Some(keyboard) = self.seat.get_keyboard() else {
+            return;
+        };
+        keyboard.with_xkb_state(self, |mut context| match which {
+            KeyboardLayout::Next => context.cycle_next_layout(),
+            KeyboardLayout::Prev => context.cycle_prev_layout(),
+            KeyboardLayout::Number(n) => {
+                let count = context.xkb().lock().unwrap().layouts().count() as u32;
+                if n < count {
+                    context.set_layout(Layout(n));
+                }
+            }
+        });
+    }
+
+    /// Раскладки клавиатуры по порядку и какая включена: для панели.
+    pub fn keyboard_layouts(&mut self) -> (Vec<String>, usize) {
+        let Some(keyboard) = self.seat.get_keyboard() else {
+            return (Vec::new(), 0);
+        };
+        keyboard.with_xkb_state(self, |context| {
+            let xkb = context.xkb().lock().unwrap();
+            let names = xkb
+                .layouts()
+                .map(|l| xkb.layout_name(l).to_string())
+                .collect();
+            (names, xkb.active_layout().0 as usize)
+        })
+    }
+
     pub fn spawn_shell(&self, command: &str) {
         let mut process = Process::new("sh");
         process.arg("-c").arg(command);

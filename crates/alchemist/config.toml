@@ -195,6 +195,7 @@ height = 270
 #
 # Действия ядра: spawn КОМАНДА (через sh -c), close,
 # quit, screen-off, fullscreen, maximize, float, focus-panel (клавиатура панелям по очереди, потом снова окну),
+# keyboard-layout next|prev|НОМЕР (раскладка клавиатуры; номер с 1 по xkb-layout),
 # mode [ИМЯ] (режим из [modes]; без имени или default — обычные сочетания),
 # shortcuts-inhibit (вернуть сочетания у программы в фокусе или снова отдать),
 
@@ -226,6 +227,9 @@ height = 270
 # следом).
 [binds]
 "Mod+Return" = "spawn ${TERMINAL:-foot}"
+# Лаунчер Mercurius: программы, команды, вычисления, окна, знаки. Живёт
+# демоном (mercurius launcher --daemon), сочетание его открывает и прячет.
+"Mod+D" = "spawn mercurius launcher"
 "Mod+Q" = "close"
 "Mod+Shift+E" = "quit"
 "Mod+Escape" = { action = "lock", allow-inhibit = false }
