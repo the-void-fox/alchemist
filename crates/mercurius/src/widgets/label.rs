@@ -126,6 +126,9 @@ impl Widget for Label {
         let y = rect.y0 + (rect.height() - f64::from(layout.height())) / 2.0;
         painter.text(layout, rect.x0, y);
     }
+    fn tracks_motion(&self) -> bool {
+        false
+    }
     fn input(&mut self, _: &mut Cx, _: Rect, _: Input) -> Option<Response> {
         None
     }

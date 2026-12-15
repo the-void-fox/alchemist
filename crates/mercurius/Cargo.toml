@@ -14,6 +14,9 @@ toml.workspace = true
 smithay-client-toolkit = { version = "0.21.1", default-features = false, features = ["calloop", "xkbcommon"] }
 vello_cpu = "0.5.0"
 parley = "0.14.0"
+# Контуры знаков: их настоящие границы — чтобы ставить знак по центру
+# рисунка, а не по рамке строки. Та же версия, что у Parley и vello_cpu.
+skrifa = "0.50.0"
 accesskit = "0.25.2"
 accesskit_unix = "0.24.2"
 taffy = "0.16.1"

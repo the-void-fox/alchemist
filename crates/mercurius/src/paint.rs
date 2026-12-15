@@ -38,6 +38,15 @@ impl Painter {
         self.ctx.set_transform(Affine::scale(scale));
     }
 
+    /// Новый кадр только для куска буфера: `width`×`height` пикселей с
+    /// левым верхним углом в `origin` (пиксели буфера). Рисуют так же, в
+    /// логических точках всей поверхности; что вне куска — отсекается.
+    pub fn begin_region(&mut self, width: u16, height: u16, scale: f64, origin: (f64, f64)) {
+        self.begin(width, height, scale);
+        self.ctx
+            .set_transform(Affine::translate((-origin.0, -origin.1)) * Affine::scale(scale));
+    }
+
     pub fn fill(&mut self, rect: Rect, radius: f64, color: Rgba) {
         self.ctx.set_paint(color.color());
         if radius > 0.0 {

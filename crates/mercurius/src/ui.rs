@@ -39,6 +39,8 @@ pub struct Ui {
     open: Vec<usize>,
     size: (f64, f64),
     hover: Option<usize>,
+    /// Последнее событие мыши что-то поменяло на вид.
+    pointer_changed: bool,
     pressed: Option<usize>,
     /// Раскладка устарела: виджет поменяли или размер другой.
     stale: bool,
@@ -98,6 +100,7 @@ impl Ui {
             open: vec![0],
             size: (0.0, 0.0),
             hover: None,
+            pointer_changed: false,
             pressed: None,
             stale: true,
             title: title.into(),
@@ -343,6 +346,7 @@ impl Ui {
     pub fn pointer(&mut self, input: Input, now: Duration) -> Vec<(String, Response)> {
         self.layout(now);
         let mut out = Vec::new();
+        self.pointer_changed = !matches!(input, Input::Move(_));
         // Курсор ушёл с окна. Пока кнопка нажата, так бывает, только если
         // мышь забрал композитор (началось перетаскивание): нажатие кончилось.
         if input == Input::Leave {
@@ -365,6 +369,7 @@ impl Ui {
         };
         // Сменился виджет под курсором: старому — Leave, новому — Enter.
         if !matches!(input, Input::Scroll(_)) && self.pressed.is_none() && target != self.hover {
+            self.pointer_changed = true;
             if let Some(old) = self.hover.take() {
                 self.send(old, Input::Leave, now, &mut out);
             }
@@ -385,6 +390,9 @@ impl Ui {
             if !matches!(input, Input::Enter(_) | Input::Leave) {
                 self.send(i, input, now, &mut out);
             }
+            if matches!(input, Input::Move(_)) && self.widgets[i].tracks_motion() {
+                self.pointer_changed = true;
+            }
             match input {
                 Input::Press(_) => self.pressed = Some(i),
                 Input::Release(p) => {
@@ -398,6 +406,12 @@ impl Ui {
             }
         }
         out
+    }
+
+    /// Последнее событие мыши поменяло вид: перерисовать. Движение над
+    /// виджетом, которому оно безразлично ([`Widget::tracks_motion`]), — нет.
+    pub fn pointer_changed(&self) -> bool {
+        self.pointer_changed
     }
 
     fn send(&mut self, i: usize, input: Input, now: Duration, out: &mut Vec<(String, Response)>) {

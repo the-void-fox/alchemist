@@ -362,6 +362,14 @@ struct View {
     dirty: bool,
     /// Ждём от композитора знака, что прошлый кадр показан.
     frame_pending: bool,
+    /// Перерисовать только этот кусок (логические точки), если остальное
+    /// цело (`dirty` нет): [`Shell::redraw_region`].
+    region: Option<vello_cpu::kurbo::Rect>,
+    /// Прошлый кадр — основа для перерисовки куска. Держится, только пока
+    /// программа просит куски (`region_painter` есть).
+    last: Vec<u8>,
+    region_painter: Option<Painter>,
+    scratch: Vec<u8>,
     /// Диктору — новое дерево, когда дойдут руки.
     access_stale: bool,
     access: accesskit_unix::Adapter,
@@ -724,6 +732,10 @@ impl Shell {
             scale: 1,
             dirty: true,
             frame_pending: false,
+            region: None,
+            last: Vec::new(),
+            region_painter: None,
+            scratch: Vec::new(),
             access_stale: true,
             access,
         });
@@ -752,6 +764,28 @@ impl Shell {
         view.dirty = true;
         view.access_stale = true;
         Some(&mut view.ui)
+    }
+
+    /// Виджеты поверхности — не помечая её устаревшей: узнать что-то у
+    /// виджета, ничего не перерисовывая.
+    pub fn peek(&mut self, id: SurfaceId) -> Option<&mut Ui> {
+        self.views
+            .iter_mut()
+            .find(|v| v.id == id)
+            .map(|v| &mut v.ui)
+    }
+
+    /// Перерисовать только кусок поверхности `rect` (логические точки), а
+    /// остальное оставить, как в прошлом кадре: для обоев, где движется
+    /// круг посреди неподвижного экрана. Композитору отдаётся тоже только
+    /// кусок. Пока программа так делает, поверхность держит копию прошлого
+    /// кадра; если с тех пор поменялось что-то ещё, кадр рисуется целиком.
+    pub fn redraw_region(&mut self, id: SurfaceId, rect: vello_cpu::kurbo::Rect) {
+        let Some(view) = self.view_mut(id) else {
+            return;
+        };
+        view.region_painter.get_or_insert_with(Painter::new);
+        view.region = Some(view.region.map_or(rect, |r| r.union(rect)));
     }
 
     /// Новый размер поверхности слоя, в логических точках.
@@ -843,7 +877,7 @@ impl Shell {
                 let ui = &mut view.ui;
                 view.access.update_if_active(|| ui.access_tree(now));
             }
-            if view.dirty && !view.frame_pending {
+            if (view.dirty || view.region.is_some()) && !view.frame_pending {
                 self.draw(i);
             }
         }
@@ -855,6 +889,10 @@ impl Shell {
         if !view.configured || view.width == 0 || view.height == 0 {
             return;
         }
+        if !view.dirty && view.region.is_some() {
+            return self.draw_region(index);
+        }
+        view.region = None;
         let (w, h) = (
             view.width as i32 * view.scale,
             view.height as i32 * view.scale,
@@ -877,8 +915,71 @@ impl Shell {
                 px.swap(0, 2);
             }
         }
+        if view.region_painter.is_some() {
+            view.last.clear();
+            view.last.extend_from_slice(canvas);
+        }
         let surface = view.surface.wl_surface();
         surface.damage_buffer(0, 0, w, h);
+        surface.frame(&self.qh, FrameCallbackData(surface.clone()));
+        if let Err(e) = buffer.attach_to(surface) {
+            warn!("буфер не прикрепить: {e}");
+        }
+        view.surface.commit();
+        view.frame_pending = true;
+        view.dirty = view.ui.animating(now);
+    }
+
+    /// Кусок кадра поверх прошлого: см. [`Shell::redraw_region`].
+    fn draw_region(&mut self, index: usize) {
+        let now = self.now();
+        let view = &mut self.views[index];
+        let Some(region) = view.region.take() else {
+            return;
+        };
+        let s = view.scale;
+        let (w, h) = (view.width as i32 * s, view.height as i32 * s);
+        if view.last.len() != (w * h * 4) as usize {
+            // Основы нет (первый кадр, новый размер) — целиком.
+            view.dirty = true;
+            return self.draw(index);
+        }
+        let sf = f64::from(s);
+        let x0 = ((region.x0 * sf).floor() as i32).clamp(0, w);
+        let y0 = ((region.y0 * sf).floor() as i32).clamp(0, h);
+        let x1 = ((region.x1 * sf).ceil() as i32).clamp(0, w);
+        let y1 = ((region.y1 * sf).ceil() as i32).clamp(0, h);
+        let (rw, rh) = (x1 - x0, y1 - y0);
+        if rw <= 0 || rh <= 0 {
+            return;
+        }
+        let (buffer, canvas) = match self.pool.create_buffer(w, h, w * 4, self.format) {
+            Ok(b) => b,
+            Err(e) => {
+                warn!("буфер {w}×{h}: {e}");
+                return;
+            }
+        };
+        canvas.copy_from_slice(&view.last);
+        let painter = view.region_painter.get_or_insert_with(Painter::new);
+        painter.begin_region(rw as u16, rh as u16, sf, (f64::from(x0), f64::from(y0)));
+        view.ui.paint(painter, now);
+        view.scratch.resize((rw * rh * 4) as usize, 0);
+        painter.finish(&mut view.scratch);
+        if self.format == wl_shm::Format::Argb8888 {
+            for px in view.scratch.chunks_exact_mut(4) {
+                px.swap(0, 2);
+            }
+        }
+        let row = (rw * 4) as usize;
+        for y in 0..rh as usize {
+            let src = &view.scratch[y * row..][..row];
+            let at = ((y0 as usize + y) * w as usize + x0 as usize) * 4;
+            canvas[at..at + row].copy_from_slice(src);
+            view.last[at..at + row].copy_from_slice(src);
+        }
+        let surface = view.surface.wl_surface();
+        surface.damage_buffer(x0, y0, rw, rh);
         surface.frame(&self.qh, FrameCallbackData(surface.clone()));
         if let Err(e) = buffer.attach_to(surface) {
             warn!("буфер не прикрепить: {e}");
@@ -1026,7 +1127,7 @@ impl CompositorHandler for Shell {
             return;
         };
         self.views[index].frame_pending = false;
-        if self.views[index].dirty {
+        if self.views[index].dirty || self.views[index].region.is_some() {
             self.draw(index);
         }
     }
@@ -1274,7 +1375,7 @@ impl PointerHandler for Shell {
             };
             let responses = view.ui.pointer(input, now);
             let drag = view.ui.take_drag();
-            view.dirty = true;
+            view.dirty |= view.ui.pointer_changed();
             self.handle(id, responses);
             if let Some(drag) = drag {
                 self.start_drag(qh, id, drag);

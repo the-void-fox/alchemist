@@ -381,6 +381,9 @@ impl Widget for Meter {
     fn input(&mut self, _: &mut Cx, _: Rect, _: Input) -> Option<Response> {
         None
     }
+    fn tracks_motion(&self) -> bool {
+        false
+    }
     fn animating(&mut self, now: Duration) -> bool {
         self.value.moving(now)
     }

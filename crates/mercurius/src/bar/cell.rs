@@ -242,6 +242,10 @@ impl Widget for Cell {
         }
         None
     }
+    fn tracks_motion(&self) -> bool {
+        // Подсветка — по входу и выходу, движение внутри ничего не меняет.
+        false
+    }
     fn animating(&mut self, now: Duration) -> bool {
         self.hover.moving(now)
     }
