@@ -5,8 +5,9 @@
 
 ## Порядок
 
-- Одна задача из TASKS.md — один пулл-реквест. Ветка от `main`, имя по
-  задаче: `mercurius/bluetooth`, `alchemist/layer-animations`.
+- Задачи берутся из TASKS.md сверху вниз, можно несколько за раз: тогда по
+  коммиту на задачу, а пулл-реквест — один или по одному на задачу. Ветка
+  от `main`, имя по сути: `mercurius/bluetooth`, `alchemist/layer-animations`.
 - В описании PR: что сделано, как проверено (команды и их итог), что не
   проверено и почему. Скриншоты — если меняется вид.
 - Задача сделана — отметьте её в TASKS.md в том же PR (`[x]` и номер PR) и
@@ -66,6 +67,20 @@
 - Не переписывать историю и не пушить в `main` — только PR.
 
 ## Проверка
+
+Без собранного и проверенного кода PR не принимается. Если в окружении нет
+Rust или Nix, поставьте их сами (нужна сеть):
+
+```bash
+curl --proto '=https' -sSf https://sh.rustup.rs | sh -s -- -y   # Rust
+. "$HOME/.cargo/env"
+# библиотеки для композитора и оболочки (Debian/Ubuntu):
+sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev \
+  libinput-dev libudev-dev libgbm-dev libseat-dev libfontconfig-dev libegl-dev
+sh <(curl -L https://nixos.org/nix/install) --no-daemon         # Nix, если можно
+```
+
+Не вышло — напишите в PR, какие команды не запустились и почему.
 
 ```bash
 nix develop .#alchemist -c cargo fmt --all --check
