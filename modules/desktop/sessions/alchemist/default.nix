@@ -21,19 +21,22 @@ let
   toml = pkgs.formats.toml { };
 
   # Сессия с выводом в журнал: journalctl --user -t alchemist
-  session = pkgs.runCommand "alchemist-session" {
-    passthru.providedSessions = [ "alchemist" ];
-  } ''
-    mkdir -p $out/share/wayland-sessions
-    cat > $out/share/wayland-sessions/alchemist.desktop <<EOF
-    [Desktop Entry]
-    Name=Alchemist
-    DesktopNames=alchemist
-    Comment=Alchemist (журнал: journalctl --user -t alchemist)
-    Exec=${pkgs.systemd}/bin/systemd-cat -t alchemist ${pkgs.alchemist}/bin/alchemist
-    Type=Application
-    EOF
-  '';
+  session =
+    pkgs.runCommand "alchemist-session"
+      {
+        passthru.providedSessions = [ "alchemist" ];
+      }
+      ''
+        mkdir -p $out/share/wayland-sessions
+        cat > $out/share/wayland-sessions/alchemist.desktop <<EOF
+        [Desktop Entry]
+        Name=Alchemist
+        DesktopNames=alchemist
+        Comment=Alchemist (журнал: journalctl --user -t alchemist)
+        Exec=${pkgs.systemd}/bin/systemd-cat -t alchemist ${pkgs.alchemist}/bin/alchemist
+        Type=Application
+        EOF
+      '';
 in
 {
   imports = [ (sal.module "alchemist") ];
@@ -59,6 +62,16 @@ in
     environment.etc."sal/alchemist.locks.json".text = builtins.toJSON (
       sal.locks options.custom.alchemist.settings
     );
+
+    # Оболочка сеанса: панель, лаунчер (Mod+D), обои и уведомления Mercurius.
+    # Выключить — custom.mercurius.bar.enable = false и т. п.
+    custom.mercurius = {
+      enable = lib.mkDefault true;
+      bar.enable = lib.mkDefault true;
+      launcher.enable = lib.mkDefault true;
+      wallpaper.enable = lib.mkDefault true;
+      notify.enable = lib.mkDefault true;
+    };
 
     environment.systemPackages = [
       pkgs.alchemist
