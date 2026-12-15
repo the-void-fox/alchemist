@@ -20,13 +20,14 @@ use smithay::{
 pub use transmutatio::{Animation, Curve, Motion, MotionConfig, Named};
 
 /// Какой кажется окно в начале появления и в конце закрытия.
-pub const ZOOM_FROM: f64 = 0.92;
+pub const ZOOM_FROM: f64 = 0.86;
 
-/// Виды анимаций: окно едет на новое место, появляется, закрывается;
-/// монитор сменяет стол, показывает стол поверх (спецстол) или прячет.
-pub const KINDS: [&str; 5] = ["move", "open", "close", "workspace", "overlay"];
+/// Виды анимаций: окно едет на новое место, меняет размер, появляется,
+/// закрывается; монитор сменяет стол, показывает стол поверх (спецстол)
+/// или прячет.
+pub const KINDS: [&str; 6] = ["move", "resize", "open", "close", "workspace", "overlay"];
 /// Что можно поменять одному окну в `[[rules]]`.
-pub const WINDOW_KINDS: [&str; 3] = ["move", "open", "close"];
+pub const WINDOW_KINDS: [&str; 4] = ["move", "resize", "open", "close"];
 
 /// Слои по имени: `default` и виды.
 pub type Layers = BTreeMap<String, MotionConfig>;
@@ -78,15 +79,18 @@ pub fn check_layers(layers: &Layers, kinds: &[&str], what: &str) -> Result<(), S
 /// встроенную целиком, и длительности не должны пропасть.
 fn base(kind: &str) -> Motion {
     let ms = match kind {
-        "move" => 250,
-        "close" => 180,
-        "workspace" => 300,
-        _ => 200,
+        "move" | "resize" => 320,
+        "open" => 280,
+        "close" => 220,
+        "workspace" => 380,
+        _ => 260,
     };
     Motion {
         enabled: true,
         duration: Duration::from_millis(ms),
-        curve: Curve::Named(Named::EaseOutQuint),
+        // Cubic, а не quint: quint проходит три четверти пути за первые
+        // кадры, и движение почти не видно.
+        curve: Curve::Named(Named::EaseOutCubic),
         slowdown: 1.0,
     }
 }
@@ -107,6 +111,28 @@ struct Move {
     from: (f64, f64),
     anim: Animation,
 }
+
+/// Окно меняет размер: рисуется растянутым от прежнего размера к новому,
+/// от своего левого верхнего угла, пока программа не догонит.
+#[derive(Clone, Copy, Debug)]
+struct Resize {
+    from: (f64, f64),
+    to: (f64, f64),
+    anim: Animation,
+}
+
+impl Resize {
+    fn size(&self, now: Duration) -> (f64, f64) {
+        let p = self.anim.progress(now);
+        (
+            self.from.0 + (self.to.0 - self.from.0) * p,
+            self.from.1 + (self.to.1 - self.from.1) * p,
+        )
+    }
+}
+
+/// Где макет поставил окно и какого размера (если размер решает макет).
+type Placed = ((f64, f64), Option<(f64, f64)>);
 
 /// Картинка окна, снятая перед тем, как его не станет.
 pub struct Snapshot {
@@ -168,8 +194,10 @@ pub struct Animator {
     /// Слои окон из `[[rules]]`.
     windows: HashMap<WindowId, Layers>,
     moves: HashMap<WindowId, Move>,
-    /// Где макет поставил окно в прошлый раз.
-    placed: HashMap<WindowId, (f64, f64)>,
+    resizes: HashMap<WindowId, Resize>,
+    /// Где макет поставил окно в прошлый раз и какого размера (если размер
+    /// решает макет).
+    placed: HashMap<WindowId, Placed>,
     opening: HashMap<WindowId, Animation>,
     pub closing: Vec<Closing>,
     /// По имени монитора.
@@ -202,16 +230,66 @@ impl Animator {
         }
     }
 
-    /// Макет поставил окно в `to`. Окно было на экране и стояло в другом
-    /// месте — оно туда поедет.
-    pub fn place(&mut self, id: WindowId, to: (f64, f64), shown: bool, now: Duration) {
-        match self.placed.insert(id, to) {
-            Some(from) if shown && from != to => self.moved(id, from, to, now),
-            _ if !shown => {
-                self.moves.remove(&id);
-            }
-            _ => {}
+    /// Макет поставил окно в `to` размером `size`. Окно было на экране и
+    /// стояло в другом месте — оно туда поедет; было другого размера —
+    /// плавно его поменяет.
+    pub fn place(
+        &mut self,
+        id: WindowId,
+        to: (f64, f64),
+        size: Option<(f64, f64)>,
+        shown: bool,
+        now: Duration,
+    ) {
+        let was = self.placed.insert(id, (to, size));
+        if !shown {
+            self.moves.remove(&id);
+            self.resizes.remove(&id);
+            return;
         }
+        let Some((from, old)) = was else { return };
+        if from != to {
+            self.moved(id, from, to, now);
+        }
+        if let (Some(old), Some(new)) = (old, size)
+            && old != new
+        {
+            self.resized(id, old, new, now);
+        }
+    }
+
+    /// Окну назначили новый размер. Если оно ещё менялось, новая анимация
+    /// начинается с того размера, каким его видно сейчас.
+    pub fn resized(&mut self, id: WindowId, old: (f64, f64), new: (f64, f64), now: Duration) {
+        let from = self.resizes.get(&id).map_or(old, |r| r.size(now));
+        match self.motion("resize", Some(id)).start(now) {
+            Some(anim) if (from.0 - new.0).abs() >= 1.0 || (from.1 - new.1).abs() >= 1.0 => {
+                self.resizes.insert(
+                    id,
+                    Resize {
+                        from,
+                        to: new,
+                        anim,
+                    },
+                );
+            }
+            _ => {
+                self.resizes.remove(&id);
+            }
+        }
+    }
+
+    /// Каким окно видно сейчас, пока меняет размер: во сколько раз
+    /// растянуть по ширине и высоте его нынешнюю картинку размером
+    /// `actual`. `None` — рисовать как есть.
+    pub fn stretch(&self, id: WindowId, actual: (f64, f64), now: Duration) -> Option<(f64, f64)> {
+        let r = self.resizes.get(&id)?;
+        if actual.0 < 1.0 || actual.1 < 1.0 {
+            return None;
+        }
+        let (w, h) = r.size(now);
+        let s = (w / actual.0, h / actual.1);
+        ((s.0 - 1.0).abs() > 1e-3 || (s.1 - 1.0).abs() > 1e-3).then_some(s)
     }
 
     /// Окно переставили с `old` на `new`. Если оно ещё ехало, новая анимация
@@ -229,9 +307,11 @@ impl Animator {
         }
     }
 
-    /// Окно поставить сразу, без анимации: его тащат мышью.
+    /// Окно поставить сразу, без анимации: его тащат мышью или тянут за
+    /// край.
     pub fn stop_move(&mut self, id: WindowId) {
         self.moves.remove(&id);
+        self.resizes.remove(&id);
     }
 
     /// Насколько окно сейчас сдвинуто от своего места.
@@ -327,6 +407,7 @@ impl Animator {
     pub fn forget(&mut self, id: WindowId) {
         self.windows.remove(&id);
         self.moves.remove(&id);
+        self.resizes.remove(&id);
         self.placed.remove(&id);
         self.opening.remove(&id);
         self.snapshots.remove(&id);
@@ -335,6 +416,7 @@ impl Animator {
     /// Убрать закончившиеся анимации.
     pub fn prune(&mut self, now: Duration) {
         self.moves.retain(|_, m| !m.anim.done(now));
+        self.resizes.retain(|_, r| !r.anim.done(now));
         self.opening.retain(|_, a| !a.done(now));
         self.closing.retain(|c| !c.anim.done(now));
         self.switches.retain(|_, s| !s.anim.done(now));
@@ -344,6 +426,7 @@ impl Animator {
     /// Что-то ещё движется: нужен следующий кадр.
     pub fn active(&self) -> bool {
         !(self.moves.is_empty()
+            && self.resizes.is_empty()
             && self.opening.is_empty()
             && self.closing.is_empty()
             && self.switches.is_empty()
@@ -403,17 +486,35 @@ mod tests {
     }
 
     #[test]
+    fn resize_stretches_from_old_size_and_stops_on_drag() {
+        let mut a = Animator::new(config(
+            "[default]\ncurve = \"linear\"\n[resize]\nduration = 100\n",
+        ));
+        let id = WindowId(1);
+        a.place(id, (0.0, 0.0), Some((400.0, 300.0)), true, Duration::ZERO);
+        assert!(!a.active(), "первая раскладка — без анимации");
+        a.place(id, (0.0, 0.0), Some((800.0, 300.0)), true, Duration::ZERO);
+        // Программа ещё не перерисовалась: старую картинку тянем.
+        assert_eq!(a.stretch(id, (400.0, 300.0), Duration::ZERO), None);
+        assert_eq!(a.stretch(id, (400.0, 300.0), 50 * MS), Some((1.5, 1.0)));
+        // Перерисовалась в новом размере — сжимаем её к видимому.
+        assert_eq!(a.stretch(id, (800.0, 300.0), 50 * MS), Some((0.75, 1.0)));
+        a.stop_move(id);
+        assert_eq!(a.stretch(id, (800.0, 300.0), 60 * MS), None);
+    }
+
+    #[test]
     fn only_shown_windows_that_moved_are_animated() {
         let mut a = Animator::new(AnimationConfig::default());
         let id = WindowId(1);
         // Первая раскладка и окно, которого не было на экране, — сразу на месте.
-        a.place(id, (0.0, 0.0), false, Duration::ZERO);
-        a.place(id, (100.0, 0.0), false, Duration::ZERO);
+        a.place(id, (0.0, 0.0), None, false, Duration::ZERO);
+        a.place(id, (100.0, 0.0), None, false, Duration::ZERO);
         assert!(!a.active());
         // Макет не двигал окно — анимации нет.
-        a.place(id, (100.0, 0.0), true, Duration::ZERO);
+        a.place(id, (100.0, 0.0), None, true, Duration::ZERO);
         assert!(!a.active());
-        a.place(id, (300.0, 0.0), true, Duration::ZERO);
+        a.place(id, (300.0, 0.0), None, true, Duration::ZERO);
         assert_eq!(a.offset(id, Duration::ZERO), (-200.0, 0.0));
     }
 
@@ -429,10 +530,10 @@ mod tests {
         a.opened(WindowId(1), Duration::ZERO);
         assert!(!a.active());
         a.moved(WindowId(1), (100.0, 0.0), (0.0, 0.0), Duration::ZERO);
-        // slowdown = 2: 250 мс идут 500.
-        a.prune(400 * MS);
+        // slowdown = 2: 320 мс идут 640.
+        a.prune(600 * MS);
         assert!(a.active());
-        a.prune(500 * MS);
+        a.prune(640 * MS);
         assert!(!a.active());
     }
 
@@ -458,8 +559,9 @@ mod tests {
         assert_eq!(a.motion("close", Some(quiet)).duration, 50 * MS);
         // Своя таблица без длительностей — у видов свои, из кода.
         let a = Animator::new(config("[default]\ncurve = \"linear\"\n"));
-        assert_eq!(a.motion("workspace", None).duration, 300 * MS);
-        assert_eq!(a.motion("move", None).duration, 250 * MS);
+        assert_eq!(a.motion("workspace", None).duration, 380 * MS);
+        assert_eq!(a.motion("move", None).duration, 320 * MS);
+        assert_eq!(a.motion("resize", None).duration, 320 * MS);
     }
 
     #[test]
@@ -471,7 +573,7 @@ mod tests {
         };
         assert!(bad("[default]\ncurve = [1.5, 0.0, 0.5, 1.0]\n"));
         assert!(bad("[move]\nslowdown = 0.0\n"));
-        assert!(bad("[resize]\nduration = 10\n"));
+        assert!(bad("[wobble]\nduration = 10\n"));
         assert!(toml::from_str::<AnimationConfig>("[open]\nduratoin = 10\n").is_err());
     }
 }

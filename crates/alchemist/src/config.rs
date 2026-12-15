@@ -480,10 +480,10 @@ mod tests {
         let a = &config.animations;
         assert_eq!(a.workspace_slide, Slide::Vertical);
         // Своя таблица заменила встроенную, длительности видов — свои.
-        assert_eq!(a.motion("move", None).duration.as_millis(), 250);
+        assert_eq!(a.motion("move", None).duration.as_millis(), 320);
         assert!(merge(Some("[animations.default]\ncurve = \"bounce\"\n")).is_err());
         assert!(merge(Some("[animations.default]\nslowdown = 0\n")).is_err());
-        assert!(merge(Some("[animations.resize]\nduration = 9\n")).is_err());
+        assert!(merge(Some("[animations.wobble]\nduration = 9\n")).is_err());
         // Старый плоский вид — ошибка, а не тихо пропущенная настройка.
         assert!(merge(Some("[animations]\nwindows = 250\n")).is_err());
     }
@@ -540,7 +540,7 @@ mod tests {
         assert_eq!(open.duration.as_millis(), 50);
         assert_eq!(
             open.curve,
-            crate::animation::Curve::Named(crate::animation::Named::EaseOutQuint)
+            crate::animation::Curve::Named(crate::animation::Named::EaseOutCubic)
         );
         // Соль — по ключам, кроме закреплённого.
         assert!(!open.enabled);

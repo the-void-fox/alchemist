@@ -66,7 +66,8 @@ natural-scroll = true
 
 # Анимации меняют только картинку: окно сразу на своём месте, клики идут
 # туда же. Слои, как motion у Mercurius; каждый следующий главнее:
-#   default → вид (move, open, close, workspace) → окно: animations в [[rules]]
+#   default → вид (move, resize, open, close, workspace) → окно: animations
+#   в [[rules]]
 # В слое: enabled, duration (мс, 0 — без анимации), curve, slowdown.
 # Кривая: linear, ease-out-cubic, ease-out-quint, ease-out-expo или
 # кубическая Безье [x1, y1, x2, y2], как в CSS и Hyprland. y больше 1 —
@@ -77,23 +78,26 @@ workspace-slide = "vertical"   # или horizontal; лента scrolling — в�
 
 [animations.default]
 enabled = true
-curve = "ease-out-quint"
+curve = "ease-out-cubic"
 # slowdown = 4.0     # замедлить всё — разглядеть и настроить
 
 [animations.move]        # окно едет на новое место
-duration = 250
+duration = 320
+
+[animations.resize]      # окно меняет размер: растягивается от прежнего
+duration = 320
 
 [animations.open]        # окно появляется
-duration = 200
+duration = 280
 
 [animations.close]       # окно закрывается
-duration = 180
+duration = 220
 
 [animations.workspace]   # смена стола
-duration = 300
+duration = 380
 
 [animations.overlay]     # стол поверх стола (спецстол) появляется и прячется
-duration = 200
+duration = 260
 
 # Сокет для скриптов и панели: alchemist msg.
 [ipc]
@@ -152,7 +156,7 @@ enable = true
 #   remember = false      — не запоминать, куда окно передвинули (плагин
 #                           memory)
 #   animations.open.enabled = false — свои анимации окна: слои default,
-#                           move, open, close поверх [animations]
+#                           move, resize, open, close поверх [animations]
 #
 # Плавающие окна помнят место и размер, по app-id и заголовку
 # (~/.local/state/alchemist/state.nix; плагин memory). Запомненное главнее

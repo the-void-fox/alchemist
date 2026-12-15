@@ -245,6 +245,7 @@ impl Alchemist {
                     scale,
                     alpha * shown,
                     zoom * veil_zoom,
+                    self.animator.stretch(id, size_of(window), now),
                 );
             }
             self.push_closing(&mut elements, special, origin, scale, now);
@@ -261,6 +262,7 @@ impl Alchemist {
                     scale,
                     shown,
                     veil_zoom,
+                    None,
                 );
             }
         }
@@ -295,6 +297,7 @@ impl Alchemist {
                     scale,
                     1.0,
                     1.0,
+                    None,
                 );
             }
         }
@@ -356,6 +359,7 @@ impl Alchemist {
                 scale,
                 alpha,
                 zoom,
+                self.animator.stretch(id, size_of(window), now),
             );
         }
 
@@ -372,6 +376,7 @@ impl Alchemist {
                     scale,
                     1.0,
                     1.0,
+                    None,
                 );
             }
         }
@@ -590,7 +595,9 @@ fn layer_elements(
 }
 
 /// Окно в `elements`: в точке `loc` монитора, с прозрачностью и масштабом
-/// вокруг середины окна.
+/// вокруг середины окна (`zoom`) или, пока окно меняет размер, растянутое
+/// по ширине и высоте от левого верхнего угла (`stretch`).
+#[allow(clippy::too_many_arguments)]
 fn push_window(
     elements: &mut Vec<WindowElement>,
     renderer: &mut GlesRenderer,
@@ -599,19 +606,35 @@ fn push_window(
     scale: f64,
     alpha: f64,
     zoom: f64,
+    stretch: Option<(f64, f64)>,
 ) {
     let geometry = window.geometry().to_f64();
-    let center = (loc + geometry.loc + geometry.size.downscale(2.0).to_point())
-        .to_physical(scale)
-        .to_i32_round();
+    let (origin, factor): (Point<i32, Physical>, Scale<f64>) = match stretch {
+        Some(s) if (zoom - 1.0).abs() < 1e-6 => (
+            (loc + geometry.loc).to_physical(scale).to_i32_round(),
+            Scale::from(s),
+        ),
+        _ => (
+            (loc + geometry.loc + geometry.size.downscale(2.0).to_point())
+                .to_physical(scale)
+                .to_i32_round(),
+            Scale::from(zoom),
+        ),
+    };
     let loc: Point<i32, Physical> = loc.to_physical(scale).to_i32_round();
     let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
         window.render_elements(renderer, loc, Scale::from(scale), alpha as f32);
     elements.extend(
         surfaces
             .into_iter()
-            .map(|e| WindowElement::Surface(RescaleRenderElement::from_element(e, center, zoom))),
+            .map(|e| WindowElement::Surface(RescaleRenderElement::from_element(e, origin, factor))),
     );
+}
+
+/// Нынешний размер окна (без теней): от него считается растяжение.
+fn size_of(window: &Window) -> (f64, f64) {
+    let g = window.geometry();
+    (f64::from(g.size.w), f64::from(g.size.h))
 }
 
 /// Окно целиком (`bbox` — от его начала) — в текстуру.

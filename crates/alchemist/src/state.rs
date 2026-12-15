@@ -1324,7 +1324,8 @@ impl Alchemist {
             );
             let shown = self.space.element_location(window).is_some();
             let now = self.now();
-            self.animator.place(placement.id, target, shown, now);
+            let size = placement.size.map(|s| (f64::from(s.w), f64::from(s.h)));
+            self.animator.place(placement.id, target, size, shown, now);
             self.space.map_element(window.clone(), loc, false);
         }
     }
