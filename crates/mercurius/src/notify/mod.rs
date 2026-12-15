@@ -17,7 +17,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc,
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     time::Duration,
 };
@@ -110,7 +110,8 @@ enum Incoming {
     Show(Note),
     Close(u32),
     Dismiss,
-    Dnd(Option<bool>),
+    /// «Не беспокоить» переключили: уже в общем флаге, тут — для журнала.
+    Dnd(bool),
 }
 
 /// Сервер на шине: отдаёт всё главному потоку.
@@ -248,7 +249,8 @@ struct Notify {
     fonts: Fonts,
     /// Новые — в начале.
     shown: Vec<Shown>,
-    dnd: bool,
+    /// «Не беспокоить»: общий с потоком сокета — он отвечает команде сам.
+    dnd: Arc<AtomicBool>,
     next: Arc<AtomicU32>,
 }
 
@@ -256,6 +258,22 @@ fn socket() -> Option<PathBuf> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
     let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-0".into());
     Some(PathBuf::from(dir).join(format!("mercurius-notify.{display}.sock")))
+}
+
+/// Файл с «не беспокоить» (`on` или `off`) рядом с сокетом: панель следит
+/// за ним и показывает значок. Нет файла — сервер не запущен.
+pub fn dnd_path() -> Option<PathBuf> {
+    socket().map(|s| s.with_extension("dnd"))
+}
+
+fn write_dnd(on: bool) {
+    let Some(path) = dnd_path() else { return };
+    let tmp = path.with_extension("dnd.new");
+    let text = if on { "on\n" } else { "off\n" };
+    // Через переименование: панель не прочтёт полфайла.
+    if let Err(e) = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &path)) {
+        warn!("уведомления: {}: {e}", path.display());
+    }
 }
 
 pub fn main(args: &[String], theme_path: Option<PathBuf>) -> Result<()> {
@@ -271,12 +289,25 @@ pub fn main(args: &[String], theme_path: Option<PathBuf>) -> Result<()> {
             let mut stream = UnixStream::connect(&path)
                 .with_context(|| format!("сервер уведомлений не запущен ({})", path.display()))?;
             let arg = args.get(1).map_or("toggle", String::as_str);
-            let line = if verb == "dnd" {
-                format!("dnd {arg}\n")
-            } else {
-                "dismiss\n".into()
-            };
-            stream.write_all(line.as_bytes())?;
+            if verb == "dismiss" {
+                stream.write_all(b"dismiss\n")?;
+                return Ok(());
+            }
+            if !matches!(arg, "on" | "off" | "toggle" | "status") {
+                bail!("dnd: on, off, toggle или status, а не «{arg}»");
+            }
+            stream.write_all(format!("dnd {arg}\n").as_bytes())?;
+            let mut reply = String::new();
+            BufReader::new(stream).read_line(&mut reply)?;
+            let on = reply.trim() == "on";
+            println!(
+                "не беспокоить: {}",
+                if on {
+                    "включено"
+                } else {
+                    "выключено"
+                }
+            );
             return Ok(());
         }
         Some(other) => bail!("уведомления: непонятный аргумент «{other}»; см. mercurius --help"),
@@ -286,7 +317,7 @@ pub fn main(args: &[String], theme_path: Option<PathBuf>) -> Result<()> {
     let layers = Layers::new("notify.toml", BUILTIN);
     let config: Config = layers.load()?;
     let notify = Notify {
-        dnd: config.do_not_disturb,
+        dnd: Arc::new(AtomicBool::new(config.do_not_disturb)),
         shared: Arc::new(std::sync::Mutex::new(config.clone())),
         config,
         layers,
@@ -346,19 +377,34 @@ impl Notify {
         let listener =
             UnixListener::bind(&path).with_context(|| format!("сокет {}", path.display()))?;
         let sender = shell.sender();
+        let dnd = self.dnd.clone();
         std::thread::Builder::new()
             .name("notify-socket".into())
             .spawn(move || {
                 for stream in listener.incoming().flatten() {
                     let mut line = String::new();
-                    if BufReader::new(stream).read_line(&mut line).is_err() {
+                    if BufReader::new(&stream).read_line(&mut line).is_err() {
                         continue;
                     }
+                    let was = dnd.load(Ordering::Relaxed);
                     let incoming = match line.split_whitespace().collect::<Vec<_>>()[..] {
                         ["dismiss"] => Incoming::Dismiss,
-                        ["dnd", "on"] => Incoming::Dnd(Some(true)),
-                        ["dnd", "off"] => Incoming::Dnd(Some(false)),
-                        ["dnd", ..] => Incoming::Dnd(None),
+                        ["dnd", word] => {
+                            let to = match word {
+                                "on" => true,
+                                "off" => false,
+                                "status" => was,
+                                _ => !was,
+                            };
+                            dnd.store(to, Ordering::Relaxed);
+                            let reply = if to { "on\n" } else { "off\n" };
+                            let _ = (&stream).write_all(reply.as_bytes());
+                            if to == was {
+                                continue;
+                            }
+                            write_dnd(to);
+                            Incoming::Dnd(to)
+                        }
                         _ => continue,
                     };
                     if sender.send(Box::new(incoming)).is_err() {
@@ -378,7 +424,7 @@ impl Notify {
     }
 
     fn show(&mut self, shell: &mut Shell, note: Note) {
-        if self.dnd && !note.critical {
+        if self.dnd.load(Ordering::Relaxed) && !note.critical {
             return;
         }
         let now = shell.now();
@@ -513,6 +559,7 @@ impl Program for Notify {
         if let Err(e) = self.listen(shell) {
             warn!("уведомления: {e:#}");
         }
+        write_dnd(self.dnd.load(Ordering::Relaxed));
     }
 
     fn response(&mut self, shell: &mut Shell, surface: SurfaceId, _: &str, response: Response) {
@@ -606,11 +653,10 @@ impl Program for Notify {
                     self.close(shell, id, Reason::Dismissed);
                 }
             }
-            Incoming::Dnd(to) => {
-                self.dnd = to.unwrap_or(!self.dnd);
+            Incoming::Dnd(on) => {
                 info!(
                     "уведомления: не беспокоить — {}",
-                    if self.dnd { "да" } else { "нет" }
+                    if on { "да" } else { "нет" }
                 );
             }
         }
@@ -626,7 +672,13 @@ impl Program for Notify {
                 if let Ok(mut shared) = self.shared.lock() {
                     *shared = config.clone();
                 }
-                self.dnd = config.do_not_disturb;
+                // Только если в файле поменяли: иначе любая правка настроек
+                // (и пересборка системы) сбрасывала бы то, что включили
+                // командой.
+                if config.do_not_disturb != self.config.do_not_disturb {
+                    self.dnd.store(config.do_not_disturb, Ordering::Relaxed);
+                    write_dnd(config.do_not_disturb);
+                }
                 self.config = config;
             }
             Err(e) => warn!("уведомления: настройки не перечитать: {e:#}"),

@@ -19,7 +19,7 @@ interval = 2
 # Три части ряда одной ширины; середина — ровно посередине экрана.
 left = ["sigil", "workspaces", "mode", "title"]
 center = ["clock"]
-right = ["network", "cpu", "memory", "audio", "keyboard", "battery"]
+right = ["tray", "dnd", "network", "cpu", "memory", "audio", "keyboard", "battery"]
 
 # У каждого модуля есть `label` — подпись перед значением (пусто — без
 # неё) — и `on-click` — команда оболочки на щелчок вместо обычного
@@ -95,3 +95,22 @@ on-click = ""
 [memory]
 label = "озу"
 on-click = ""
+
+[dnd]
+# «Не беспокоить» сервера уведомлений (mercurius notify): щелчок —
+# включить или выключить. Нет сервера — знака нет.
+glyph = "☽"
+text = "тихо"
+# Бледный знак и выключенным — чтобы было куда щёлкнуть.
+show-off = true
+on-click = ""
+
+[tray]
+# Значки программ (StatusNotifierItem: Telegram, Steam, nm-applet…).
+# Левый щелчок — открыть программу (или её меню), правый — меню, средний
+# — второе действие, колесо — программе. Размер значка, точки.
+size = 16
+# Серыми, в цвете — под курсором: монохром к теме.
+gray = true
+# Показывать и «спящие» значки (Status = Passive).
+passive = false

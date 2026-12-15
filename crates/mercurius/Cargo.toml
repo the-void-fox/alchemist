@@ -50,6 +50,8 @@ default = [
     "bar-battery",
     "bar-network",
     "bar-system",
+    "bar-dnd",
+    "bar-tray",
     "wallpaper",
     "notify",
     "osd",
@@ -73,9 +75,18 @@ bar-audio = ["bar"]
 bar-battery = ["bar"]
 bar-network = ["bar"]
 bar-system = ["bar"]
+# «Не беспокоить» уведомлений на панели.
+bar-dnd = ["bar"]
+# Трей: значки программ по StatusNotifierItem и их меню (dbusmenu).
+bar-tray = ["bar", "dep:zbus"]
 # Обои (mercurius wallpaper): рисунок, картинка или цвет.
 wallpaper = []
 # Уведомления (mercurius notify): сервер org.freedesktop.Notifications.
 notify = ["dep:zbus"]
 # Указатель громкости и яркости (mercurius osd); яркость — через logind.
 osd = ["dep:zbus"]
+
+# Значок для проверки трея: cargo run --example tray-item.
+[[example]]
+name = "tray-item"
+required-features = ["bar-tray"]

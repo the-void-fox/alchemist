@@ -17,13 +17,18 @@
         feature = "bar-audio",
         feature = "bar-battery",
         feature = "bar-network",
-        feature = "bar-system"
+        feature = "bar-system",
+        feature = "bar-tray"
     )),
     allow(dead_code, unused_imports, unused_variables)
 )]
 
 mod cell;
 mod sys;
+#[cfg(feature = "bar-tray")]
+mod tray;
+#[cfg(feature = "bar-tray")]
+mod tray_view;
 #[cfg(feature = "bar-workspaces")]
 mod workspaces;
 
@@ -55,6 +60,7 @@ use crate::{
 const BUILTIN: &str = include_str!("../../bar.toml");
 
 const CONFIG: u64 = 1;
+const DND: u64 = 2;
 const CLOCK: u64 = 1 << 32;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -78,6 +84,30 @@ struct Config {
     network: NetworkConfig,
     cpu: Plain,
     memory: Plain,
+    dnd: DndConfig,
+    tray: TrayConfig,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct TrayConfig {
+    /// Размер значка, точки.
+    size: f64,
+    /// Серыми, в цвете — под курсором.
+    gray: bool,
+    /// Показывать и «спящие» значки (Status = Passive).
+    passive: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct DndConfig {
+    glyph: String,
+    /// Что написать рядом, пока включено.
+    text: String,
+    /// Показывать бледный знак и выключенным: щёлкнуть — включить.
+    show_off: bool,
+    on_click: String,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -186,6 +216,7 @@ impl Config {
             "network" => &self.network.on_click,
             "cpu" => &self.cpu.on_click,
             "memory" => &self.memory.on_click,
+            "dnd" => &self.dnd.on_click,
             _ => "",
         }
     }
@@ -205,6 +236,8 @@ fn built(module: &str) -> bool {
         "battery" => cfg!(feature = "bar-battery"),
         "network" => cfg!(feature = "bar-network"),
         "cpu" | "memory" => cfg!(feature = "bar-system"),
+        "dnd" => cfg!(feature = "bar-dnd"),
+        "tray" => cfg!(feature = "bar-tray"),
         _ => false,
     }
 }
@@ -270,6 +303,10 @@ struct Bar {
     sys: Snapshot,
     poke: Option<StdSender<()>>,
     long_date: bool,
+    /// «Не беспокоить» у сервера уведомлений; `None` — сервера нет.
+    dnd: Option<bool>,
+    #[cfg(feature = "bar-tray")]
+    tray: TrayState,
     subscribed: bool,
     /// Номер очередного тика часов: перечитали настройки — старый тик
     /// не заводит второй.
@@ -292,6 +329,9 @@ pub fn main(args: &[String], theme_path: Option<PathBuf>) -> Result<()> {
         sys: Snapshot::default(),
         poke: None,
         long_date: false,
+        dnd: None,
+        #[cfg(feature = "bar-tray")]
+        tray: TrayState::default(),
         subscribed: false,
         ticks: 0,
     };
@@ -361,6 +401,8 @@ impl Bar {
             }
         }
         self.refresh(shell);
+        #[cfg(feature = "bar-tray")]
+        self.fill_tray(shell);
     }
 
     fn close_all(&mut self, shell: &mut Shell) {
@@ -468,6 +510,13 @@ impl Bar {
             "memory" => {
                 ui.push(label(Cell::new("memory").reserve("100%"), &c.memory.label));
             }
+            "dnd" => {
+                ui.push(Cell::new("dnd").clickable());
+            }
+            #[cfg(feature = "bar-tray")]
+            "tray" => {
+                ui.push(tray_view::TrayIcons::new("tray", c.tray.size, c.tray.gray));
+            }
             _ => {}
         }
     }
@@ -544,6 +593,23 @@ impl Bar {
                     ),
                 },
                 None => set("network", String::new(), Ink::Full),
+            }
+            // Не беспокоить.
+            if let Some(cell) = ui.get_mut::<Cell>("dnd") {
+                match self.dnd {
+                    Some(true) => {
+                        cell.set_glyph(Some(&c.dnd.glyph));
+                        cell.set(c.dnd.text.clone(), Ink::Full);
+                    }
+                    Some(false) if c.dnd.show_off => {
+                        cell.set_glyph(Some(&c.dnd.glyph));
+                        cell.set(String::new(), Ink::Faint);
+                    }
+                    _ => {
+                        cell.set_glyph(None);
+                        cell.set(String::new(), Ink::Faint);
+                    }
+                }
             }
             // Подписи, которые зависят от состояния.
             if let Some(cell) = ui.get_mut::<Cell>("title") {
@@ -691,6 +757,268 @@ fn short_app(app_id: &str) -> String {
     name.to_lowercase()
 }
 
+/// Файл сервера уведомлений рядом с его сокетом: `sock` или `dnd`.
+fn notify_file(extension: &str) -> Option<PathBuf> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
+    let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-0".into());
+    Some(PathBuf::from(dir).join(format!("mercurius-notify.{display}.{extension}")))
+}
+
+impl Bar {
+    fn read_dnd(&mut self) {
+        self.dnd = notify_file("dnd")
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .map(|s| s.trim() == "on");
+    }
+}
+
+/// Трей: поток шины, значки от него, найденные картинки и меню на экране.
+#[cfg(feature = "bar-tray")]
+#[derive(Default)]
+struct TrayState {
+    asks: Option<StdSender<tray::Ask>>,
+    items: Vec<tray::Item>,
+    icons: Option<mercurius::icons::Icons>,
+    /// Меню на экране: его поверхность и чей значок.
+    menu: Option<(SurfaceId, String)>,
+    /// Где щёлкнули по значку последний раз: панель и середина значка —
+    /// меню встанет под ним.
+    clicked: Option<(SurfaceId, Point)>,
+}
+
+/// Значок `name` в своей папке программы (IconThemePath): SVG, иначе PNG.
+#[cfg(feature = "bar-tray")]
+fn find_in(dir: &std::path::Path, name: &str, depth: usize) -> Option<PathBuf> {
+    let svg = dir.join(format!("{name}.svg"));
+    if svg.is_file() {
+        return Some(svg);
+    }
+    let png = dir.join(format!("{name}.png"));
+    if png.is_file() {
+        return Some(png);
+    }
+    if depth == 0 {
+        return None;
+    }
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    // «64x64» раньше «16x16»: крупнее — чётче при уменьшении.
+    dirs.sort_by_key(|p| std::cmp::Reverse(p.file_name().map(|n| n.len()).unwrap_or(0)));
+    dirs.iter().find_map(|d| find_in(d, name, depth - 1))
+}
+
+#[cfg(feature = "bar-tray")]
+impl Bar {
+    fn tray_icon(&mut self, theme: &str, item: &tray::Item) -> Option<mercurius::icons::AppIcon> {
+        use mercurius::icons::{AppIcon, Icons};
+        let icons = self.tray.icons.get_or_insert_with(|| Icons::new(theme));
+        if !item.icon_name.is_empty() {
+            if !item.theme_path.is_empty()
+                && let Some(path) =
+                    find_in(std::path::Path::new(&item.theme_path), &item.icon_name, 4)
+                && let Some(icon) = icons.app(&path.to_string_lossy())
+            {
+                return Some(icon);
+            }
+            if let Some(icon) = icons.app(&item.icon_name) {
+                return Some(icon);
+            }
+        }
+        let (w, h, data) = item.pixmap.as_ref()?;
+        let mut color = vello_cpu::Pixmap::new(*w as u16, *h as u16);
+        color.data_as_u8_slice_mut().copy_from_slice(data);
+        let mut gray = color.clone();
+        for px in gray.data_as_u8_slice_mut().chunks_exact_mut(4) {
+            let y =
+                (0.2126 * f64::from(px[0]) + 0.7152 * f64::from(px[1]) + 0.0722 * f64::from(px[2]))
+                    .round() as u8;
+            px[..3].fill(y);
+        }
+        Some(AppIcon::Image {
+            color: std::sync::Arc::new(color),
+            gray: std::sync::Arc::new(gray),
+        })
+    }
+
+    /// Значки — во все панели.
+    fn fill_tray(&mut self, shell: &mut Shell) {
+        let theme = shell.theme().icons.theme.clone();
+        let passive = self.config.tray.passive;
+        let items: Vec<tray::Item> = self
+            .tray
+            .items
+            .iter()
+            .filter(|i| passive || i.status != "Passive")
+            .cloned()
+            .collect();
+        let shown: Vec<tray_view::Icon> = items
+            .iter()
+            .map(|i| tray_view::Icon {
+                key: i.key.clone(),
+                title: i.title.clone(),
+                icon: self.tray_icon(&theme, i),
+                attention: i.status == "NeedsAttention",
+            })
+            .collect();
+        for p in &self.panels {
+            if let Some(t) = shell
+                .ui(p.id)
+                .and_then(|ui| ui.get_mut::<tray_view::TrayIcons>("tray"))
+            {
+                t.set_icons(shown.clone());
+            }
+        }
+    }
+
+    /// Щелчок по значку `i`: `None` — левой кнопкой.
+    fn tray_click(
+        &mut self,
+        shell: &mut Shell,
+        surface: SurfaceId,
+        i: usize,
+        button: Option<Button>,
+    ) {
+        let Some(t) = shell
+            .peek(surface)
+            .and_then(|ui| ui.get_mut::<tray_view::TrayIcons>("tray"))
+        else {
+            return;
+        };
+        let (Some(key), Some(rect)) = (t.key(i).map(String::from), t.rect(i)) else {
+            return;
+        };
+        let at = Point::new(rect.center().x, rect.y1);
+        self.tray.clicked = Some((surface, at));
+        let (x, y) = (at.x as i32, at.y as i32);
+        let ask = match button {
+            None => tray::Ask::Activate(key, x, y),
+            Some(Button::Middle) => tray::Ask::Secondary(key, x, y),
+            Some(Button::Right) => tray::Ask::Context(key, x, y),
+        };
+        if let Some(asks) = &self.tray.asks {
+            let _ = asks.send(ask);
+        }
+    }
+
+    fn tray_scroll(&mut self, shell: &mut Shell, surface: SurfaceId, steps: f64) {
+        let key = shell
+            .peek(surface)
+            .and_then(|ui| ui.get_mut::<tray_view::TrayIcons>("tray"))
+            .and_then(|t| t.hovered().and_then(|i| t.key(i).map(String::from)));
+        if let (Some(key), Some(asks)) = (key, &self.tray.asks) {
+            // Вверх — положительное, как у Qt: колесо от себя.
+            let _ = asks.send(tray::Ask::Scroll(key, (-steps * 120.0) as i32));
+        }
+    }
+
+    fn close_menu(&mut self, shell: &mut Shell) {
+        if let Some((id, _)) = self.tray.menu.take() {
+            shell.close(id);
+        }
+    }
+
+    fn open_menu(&mut self, shell: &mut Shell, ready: tray::MenuReady) {
+        use mercurius::shell::{Edges, KeyboardMode, Level};
+        self.close_menu(shell);
+        let Some((panel, at)) = self.tray.clicked else {
+            return;
+        };
+        let output = self.output_of(panel);
+        let bottom = self.config.position == Position::Bottom;
+        let height = f64::from(self.config.height);
+        let anchor = if bottom {
+            // Поверхность меню — во весь монитор: низ панели — его низ.
+            let screen = shell
+                .outputs()
+                .into_iter()
+                .find(|o| Some(&o.name) == output.as_ref())
+                .map_or(1080.0, |o| f64::from(o.height));
+            Point::new(at.x, screen - height - 6.0)
+        } else {
+            Point::new(at.x, height + 6.0)
+        };
+        let now = shell.now();
+        let motion = shell.theme().motion("menu", "open", "tray");
+        let mut ui = Ui::new(shell.theme().clone(), "Меню")
+            .transparent()
+            .root(Group::column().padding(0.0).gap(0.0));
+        ui.push(tray_view::Menu::new("menu", &ready.entries, anchor, bottom));
+        ui.set_revealed(0.0);
+        ui.reveal(1.0, if bottom { 6.0 } else { -6.0 }, &motion, now);
+        let spec = LayerSpec {
+            namespace: "mercurius-tray-menu".into(),
+            level: Level::Overlay,
+            edges: Edges::ALL,
+            width: 0,
+            height: 0,
+            exclusive: -1,
+            margin: [0; 4],
+            keyboard: KeyboardMode::Exclusive,
+            output,
+        };
+        match shell.open(Spec::Layer(spec), ui) {
+            Ok(id) => self.tray.menu = Some((id, ready.key)),
+            Err(e) => warn!("трей: меню: {e:#}"),
+        }
+    }
+
+    fn menu_pick(&mut self, shell: &mut Shell, row: usize) {
+        let Some((id, key)) = self.tray.menu.clone() else {
+            return;
+        };
+        let entry = shell
+            .peek(id)
+            .and_then(|ui| ui.get_mut::<tray_view::Menu>("menu"))
+            .and_then(|m| m.entry(row));
+        if let (Some(entry), Some(asks)) = (entry, &self.tray.asks) {
+            let _ = asks.send(tray::Ask::Clicked(key, entry));
+        }
+        self.close_menu(shell);
+    }
+
+    fn menu_response(&mut self, shell: &mut Shell, response: Response) {
+        match response {
+            Response::Selected(row) => self.menu_pick(shell, row),
+            Response::Clicked => self.close_menu(shell),
+            _ => {}
+        }
+    }
+
+    fn menu_key(&mut self, shell: &mut Shell, key: &mercurius::widget::Key) -> bool {
+        use mercurius::widget::KeyName;
+        let Some((id, _)) = self.tray.menu.clone() else {
+            return false;
+        };
+        match key.name {
+            KeyName::Escape => self.close_menu(shell),
+            KeyName::Up | KeyName::Down => {
+                if let Some(m) = shell
+                    .ui(id)
+                    .and_then(|ui| ui.get_mut::<tray_view::Menu>("menu"))
+                {
+                    m.step(key.name == KeyName::Down);
+                }
+            }
+            KeyName::Enter => {
+                let row = shell
+                    .peek(id)
+                    .and_then(|ui| ui.get_mut::<tray_view::Menu>("menu"))
+                    .and_then(|m| m.hovered());
+                match row {
+                    Some(row) => self.menu_pick(shell, row),
+                    None => self.close_menu(shell),
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
 /// Сообщения от потока событий Alchemist.
 struct FromAlchemist(Event);
 
@@ -707,6 +1035,21 @@ impl Program for Bar {
             alchemist::subscribe(shell.sender(), FromAlchemist);
             self.subscribed = true;
         }
+        if self.config.uses("dnd")
+            && built("dnd")
+            && let Some(path) = notify_file("dnd")
+        {
+            match sal::Watch::file(&path) {
+                Ok(watch) => shell.watch(watch, DND),
+                Err(e) => warn!("панель: {}: {e}", path.display()),
+            }
+            self.read_dnd();
+        }
+        #[cfg(feature = "bar-tray")]
+        if self.config.uses("tray") && self.tray.asks.is_none() {
+            let size = (self.config.tray.size * 2.0).round() as u32;
+            self.tray.asks = Some(tray::start(shell.sender(), size));
+        }
         self.start_poll(shell);
         self.tick(shell);
         self.sync_panels(shell);
@@ -719,9 +1062,18 @@ impl Program for Bar {
     fn closed(&mut self, shell: &mut Shell, surface: SurfaceId) {
         shell.close(surface);
         self.panels.retain(|p| p.id != surface);
+        #[cfg(feature = "bar-tray")]
+        if self.tray.menu.as_ref().is_some_and(|(m, _)| *m == surface) {
+            self.tray.menu = None;
+        }
     }
 
     fn response(&mut self, shell: &mut Shell, surface: SurfaceId, id: &str, response: Response) {
+        #[cfg(feature = "bar-tray")]
+        if self.tray.menu.as_ref().is_some_and(|(m, _)| *m == surface) {
+            self.menu_response(shell, response);
+            return;
+        }
         let Some(output) = self.output_of(surface) else {
             return;
         };
@@ -758,11 +1110,43 @@ impl Program for Bar {
                 self.long_date = !self.long_date;
                 self.refresh(shell);
             }
+            #[cfg(feature = "bar-tray")]
+            ("tray", Response::Selected(i)) => self.tray_click(shell, surface, i, None),
+            #[cfg(feature = "bar-tray")]
+            ("tray", Response::Changed(steps)) => self.tray_scroll(shell, surface, steps),
+            ("dnd", Response::Clicked) => {
+                // Ответ не ждём: файл поменяется — значок тоже.
+                if let Some(path) = notify_file("sock")
+                    && let Ok(mut stream) = std::os::unix::net::UnixStream::connect(path)
+                {
+                    use std::io::Write;
+                    let _ = stream.write_all(b"dnd toggle\n");
+                }
+            }
             _ => {}
         }
     }
 
-    fn click(&mut self, _: &mut Shell, _: SurfaceId, _: Point, _: Button) {}
+    fn click(&mut self, shell: &mut Shell, surface: SurfaceId, at: Point, button: Button) {
+        #[cfg(feature = "bar-tray")]
+        {
+            let hit = shell
+                .peek(surface)
+                .and_then(|ui| ui.get_mut::<tray_view::TrayIcons>("tray"))
+                .and_then(|t| t.at(at));
+            if let Some(i) = hit {
+                self.tray_click(shell, surface, i, Some(button));
+            }
+        }
+    }
+
+    fn key(&mut self, shell: &mut Shell, surface: SurfaceId, key: &mercurius::widget::Key) -> bool {
+        #[cfg(feature = "bar-tray")]
+        if self.tray.menu.as_ref().is_some_and(|(m, _)| *m == surface) {
+            return self.menu_key(shell, key);
+        }
+        false
+    }
 
     fn timer(&mut self, shell: &mut Shell, token: u64) {
         if token == CLOCK | self.ticks {
@@ -780,13 +1164,38 @@ impl Program for Bar {
             }
             Err(other) => other,
         };
-        if let Ok(polled) = message.downcast::<Polled>() {
-            self.sys = polled.0;
-            self.refresh(shell);
+        let message = match message.downcast::<Polled>() {
+            Ok(polled) => {
+                self.sys = polled.0;
+                self.refresh(shell);
+                return;
+            }
+            Err(other) => other,
+        };
+        #[cfg(feature = "bar-tray")]
+        {
+            let message = match message.downcast::<tray::Items>() {
+                Ok(items) => {
+                    self.tray.items = items.0;
+                    self.fill_tray(shell);
+                    return;
+                }
+                Err(other) => other,
+            };
+            if let Ok(ready) = message.downcast::<tray::MenuReady>() {
+                self.open_menu(shell, *ready);
+            }
         }
+        #[cfg(not(feature = "bar-tray"))]
+        let _ = message;
     }
 
     fn watched(&mut self, shell: &mut Shell, token: u64) {
+        if token == DND {
+            self.read_dnd();
+            self.refresh(shell);
+            return;
+        }
         if token != CONFIG {
             return;
         }
@@ -835,6 +1244,8 @@ mod tests {
                         | "network"
                         | "cpu"
                         | "memory"
+                        | "dnd"
+                        | "tray"
                 ),
                 "{m}"
             );

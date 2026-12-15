@@ -70,6 +70,8 @@ pub struct Ui {
     rise: f64,
     /// Линия по краю поверхности.
     frame: Frame,
+    /// Без заливки фона: то, что не нарисовали виджеты, прозрачно.
+    transparent: bool,
 }
 
 /// Где у поверхности линия-край.
@@ -117,10 +119,18 @@ impl Ui {
             reveal: Tween::new(1.0),
             rise: 0.0,
             frame: Frame::None,
+            transparent: false,
         }
     }
 
     /// Линия по краю (цвет `line`): у всплывающих поверх окон.
+    /// Фон не заливать: поверхность прозрачна там, где нет виджетов
+    /// (меню поверх экрана: щелчок мимо карточки — закрыть).
+    pub fn transparent(mut self) -> Self {
+        self.transparent = true;
+        self
+    }
+
     pub fn frame(self) -> Self {
         self.frame_edge(Frame::All)
     }
@@ -288,8 +298,10 @@ impl Ui {
 
     fn paint_all(&mut self, painter: &mut Painter, now: Duration) {
         let (w, h) = self.size;
-        let background = self.theme.colors.background;
-        painter.fill(Rect::new(0.0, 0.0, w, h), 0.0, background);
+        if !self.transparent {
+            let background = self.theme.colors.background;
+            painter.fill(Rect::new(0.0, 0.0, w, h), 0.0, background);
+        }
         let c = &self.theme.colors;
         for (group, rect) in self.groups.iter().zip(&self.group_rects) {
             if group.card {
