@@ -1,0 +1,19 @@
+# Всплывающий указатель Mercurius (OSD): громкость и яркость.
+# `mercurius osd` — служба; `mercurius osd volume up` и подобные — то, что
+# вешают на клавиши (в Alchemist уже висят на XF86Audio… и
+# XF86MonBrightness…). Без службы команды всё равно меняют громкость и
+# яркость, только без картинки. Свои настройки —
+# ~/.config/mercurius/osd.toml; поменяли — подхватится само.
+
+# bottom, top или center.
+position = "bottom"
+# От края экрана, логические точки.
+margin = 96
+width = 320
+# Сколько висит после последнего нажатия, секунд.
+timeout = 1.4
+# Шаг громкости и предел (PipeWire умеет громче 100 %).
+volume-step = 5
+volume-max = 100
+# Шаг яркости, процентов.
+brightness-step = 5

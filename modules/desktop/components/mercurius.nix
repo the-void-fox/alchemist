@@ -4,10 +4,11 @@
 # (sal/mercurius.nix) с приоритетом ниже строк configuration.nix.
 #
 # Оболочка — панель (mercurius bar), лаунчер (mercurius launcher --daemon),
-# обои (mercurius wallpaper) и уведомления (mercurius notify) — службы
-# systemd сеанса: стартуют с его target и уходят вместе с ним. Их настройки —
-# bar.toml, launcher.toml, wallpaper.toml, notify.toml в /etc/xdg/mercurius,
-# поверх — ~/.config/mercurius/ (образцы — в crates/mercurius).
+# обои (mercurius wallpaper), уведомления (mercurius notify) и указатель
+# громкости (mercurius osd) — службы systemd сеанса: стартуют с его target и
+# уходят вместе с ним. Их настройки — bar.toml, launcher.toml и т. д. в
+# /etc/xdg/mercurius, поверх — ~/.config/mercurius/ (образцы — в
+# crates/mercurius).
 {
   config,
   lib,
@@ -133,6 +134,22 @@ in
       };
     };
 
+    osd = {
+      enable = lib.mkEnableOption "указатель громкости и яркости Mercurius в сеансе (mercurius osd)";
+      settings = lib.mkOption {
+        inherit (toml) type;
+        default = { };
+        example = {
+          position = "top";
+          volume-max = 150;
+        };
+        description = ''
+          osd.toml, ключи как в crates/mercurius/osd.toml. Свой
+          ~/.config/mercurius/osd.toml — поверх.
+        '';
+      };
+    };
+
     notify = {
       enable = lib.mkEnableOption "уведомления Mercurius в сеансе (mercurius notify)";
       settings = lib.mkOption {
@@ -180,6 +197,10 @@ in
       (lib.mkIf cfg.wallpaper.enable {
         environment.etc."xdg/mercurius/wallpaper.toml" = roleConfig "wallpaper.toml" cfg.wallpaper.settings;
         systemd.user.services.mercurius-wallpaper = shellService "Обои Mercurius" "wallpaper";
+      })
+      (lib.mkIf cfg.osd.enable {
+        environment.etc."xdg/mercurius/osd.toml" = roleConfig "osd.toml" cfg.osd.settings;
+        systemd.user.services.mercurius-osd = shellService "Указатель громкости и яркости Mercurius" "osd";
       })
       (lib.mkIf cfg.notify.enable {
         environment.etc."xdg/mercurius/notify.toml" = roleConfig "notify.toml" cfg.notify.settings;

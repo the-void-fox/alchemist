@@ -48,6 +48,7 @@ default = [
     "bar-system",
     "wallpaper",
     "notify",
+    "osd",
 ]
 # Лаунчер (mercurius launcher) и его источники.
 launcher = []
@@ -71,3 +72,5 @@ bar-system = ["bar"]
 wallpaper = []
 # Уведомления (mercurius notify): сервер org.freedesktop.Notifications.
 notify = ["dep:zbus"]
+# Указатель громкости и яркости (mercurius osd); яркость — через logind.
+osd = ["dep:zbus"]

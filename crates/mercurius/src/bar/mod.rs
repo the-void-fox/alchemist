@@ -609,11 +609,8 @@ impl Bar {
         }
     }
 
-    fn wpctl(&self, args: &[&str]) {
-        let status = std::process::Command::new("wpctl").args(args).status();
-        if let Err(e) = status {
-            warn!("wpctl: {e}");
-        }
+    /// Звук поменялся — пусть опрос не ждёт своего срока.
+    fn poke(&self) {
         if let Some(poke) = &self.poke {
             let _ = poke.send(());
         }
@@ -749,17 +746,13 @@ impl Program for Bar {
                 "keyboard-layout prev"
             }),
             ("audio", Response::Clicked) => {
-                self.wpctl(&["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]);
+                crate::audio::toggle_mute();
+                self.poke();
             }
             ("audio", Response::Changed(steps)) => {
-                let step = self.config.audio.step.clamp(1, 50);
-                let limit = format!("{:.2}", f64::from(self.config.audio.max) / 100.0);
-                let change = if steps < 0.0 {
-                    format!("{step}%+")
-                } else {
-                    format!("{step}%-")
-                };
-                self.wpctl(&["set-volume", "-l", &limit, "@DEFAULT_AUDIO_SINK@", &change]);
+                let audio = &self.config.audio;
+                crate::audio::change(steps < 0.0, audio.step, audio.max);
+                self.poke();
             }
             ("clock", Response::Clicked) => {
                 self.long_date = !self.long_date;

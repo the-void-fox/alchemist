@@ -8,12 +8,14 @@
 use std::{
     fs,
     path::Path,
-    process::Command,
     sync::mpsc::{Receiver, RecvTimeoutError, Sender as StdSender, channel},
     time::{Duration, Instant},
 };
 
 use mercurius::shell::Sender;
+
+use crate::audio;
+pub use crate::audio::Audio;
 
 /// Что опрашивать.
 #[derive(Clone, Copy, Debug, Default)]
@@ -53,13 +55,6 @@ pub struct Battery {
     pub full: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Audio {
-    /// 0–150 и выше (PipeWire умеет больше 100 %).
-    pub percent: u32,
-    pub muted: bool,
-}
-
 /// Сообщение программе.
 pub struct Polled(pub Snapshot);
 
@@ -86,7 +81,7 @@ fn poll_loop(sender: &Sender, want: Want, interval: Duration, pokes: &Receiver<(
             memory: want.memory.then(memory).flatten(),
             network: want.network.then(|| net.sample()),
             battery: want.battery.then(battery).flatten(),
-            audio: want.audio.then(audio).flatten(),
+            audio: want.audio.then(audio::get).flatten(),
         };
         if last.as_ref() != Some(&snapshot) {
             if sender.send(Box::new(Polled(snapshot.clone()))).is_err() {
@@ -244,27 +239,6 @@ fn battery() -> Option<Battery> {
     None
 }
 
-fn audio() -> Option<Audio> {
-    let out = Command::new("wpctl")
-        .args(["get-volume", "@DEFAULT_AUDIO_SINK@"])
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| parse_volume(&String::from_utf8_lossy(&out.stdout)))
-        .flatten()
-}
-
-/// «Volume: 0.36» или «Volume: 0.36 [MUTED]».
-fn parse_volume(text: &str) -> Option<Audio> {
-    let rest = text.trim().strip_prefix("Volume:")?.trim();
-    let number: f64 = rest.split_whitespace().next()?.parse().ok()?;
-    Some(Audio {
-        percent: (number * 100.0).round() as u32,
-        muted: rest.contains("[MUTED]"),
-    })
-}
-
 /// Байты в секунду — коротко: «0», «12K», «1.2M», «34M».
 pub fn rate(bytes: f64) -> String {
     let k = bytes / 1024.0;
@@ -303,18 +277,6 @@ mod tests {
 
     #[test]
     fn volume_and_rates() {
-        assert_eq!(
-            parse_volume("Volume: 0.36\n"),
-            Some(Audio {
-                percent: 36,
-                muted: false
-            })
-        );
-        assert_eq!(
-            parse_volume("Volume: 1.00 [MUTED]").map(|a| a.muted),
-            Some(true)
-        );
-        assert_eq!(parse_volume("garbage"), None);
         assert_eq!(rate(100.0), "0");
         assert_eq!(rate(12.0 * 1024.0), "12K");
         assert_eq!(rate(1.25 * 1024.0 * 1024.0), "1.2M");

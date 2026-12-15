@@ -137,13 +137,14 @@ result/bin/mercurius gallery     # окно со всеми виджетами
 | `launcher` | [лаунчер](#лаунчер): открыть или спрятать; с `--daemon` — живёт в сеансе |
 | `wallpaper` | [обои](#обои) на каждом мониторе |
 | `notify` | [уведомления](#уведомления): сервер и карточки; `send`, `dismiss`, `dnd` |
+| `osd` | [указатель](#указатель-громкости-и-яркости) громкости и яркости; `volume up`, `brightness down`… |
 | `demo` | панель-образец с виджетами |
 | `gallery` | окно со всеми виджетами и карточкой «Вид» |
 
-В NixOS панель, лаунчер, обои и уведомления — службы сеанса Alchemist
-(`mercurius-bar`, `mercurius-launcher`, `mercurius-wallpaper`,
-`mercurius-notify`): `custom.mercurius.bar.enable` и т. п., в сеансе
-Alchemist включены сами.
+В NixOS все они — службы сеанса Alchemist (`mercurius-bar`,
+`mercurius-launcher`, `mercurius-wallpaper`, `mercurius-notify`,
+`mercurius-osd`): `custom.mercurius.bar.enable` и т. п., в сеансе Alchemist
+включены сами.
 
 ## Вид
 
@@ -231,6 +232,15 @@ Enter — открыть, Shift+Enter — в терминале, Tab — доп�
 `mercurius notify send ЗАГОЛОВОК [ТЕКСТ]` — прислать уведомление,
 `dismiss` — закрыть все, `dnd [on|off|toggle]` — не беспокоить (только
 критические). Угол, ширина, сроки и прочее — [notify.toml](notify.toml).
+
+## Указатель громкости и яркости
+
+`mercurius osd volume up|down|mute` и `mercurius osd brightness up|down` —
+то, что висит на клавишах XF86 в Alchemist. Служба `mercurius osd`
+показывает внизу плашку: подпись, шкала в волос, число; повторные
+нажатия двигают шкалу и продлевают показ. Без службы команды делают своё
+молча. Громкость — `wpctl`, яркость — logind (`SetBrightness`), без прав
+root. Настройки — [osd.toml](osd.toml).
 
 ## Тема
 

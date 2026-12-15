@@ -1,9 +1,12 @@
 //! `mercurius` — программы на Mercurius в одном бинаре, как busybox: одна
 //! копия кода на диске и в памяти. Роли: `bar` (панель), `launcher`,
-//! `wallpaper` (обои), `notify` (уведомления), `demo` и `gallery`.
+//! `wallpaper` (обои), `notify` (уведомления), `osd` (громкость и яркость),
+//! `demo` и `gallery`.
 
 #[cfg(any(feature = "bar", feature = "launcher"))]
 mod alchemist;
+#[cfg(any(feature = "bar", feature = "osd"))]
+mod audio;
 #[cfg(feature = "bar")]
 mod bar;
 #[cfg(any(feature = "bar", feature = "wallpaper", feature = "notify"))]
@@ -12,6 +15,8 @@ mod clock;
 mod launcher;
 #[cfg(feature = "notify")]
 mod notify;
+#[cfg(feature = "osd")]
+mod osd;
 #[cfg(feature = "wallpaper")]
 mod wallpaper;
 
@@ -44,6 +49,9 @@ mercurius — виджеты для Wayland
   mercurius notify send ЗАГОЛОВОК [ТЕКСТ]   прислать уведомление
   mercurius notify dismiss                  закрыть все
   mercurius notify dnd [on|off|toggle]      не беспокоить
+  mercurius osd                             указатель громкости и яркости
+  mercurius osd volume up|down|mute         громкость (с картинкой, если
+  mercurius osd brightness up|down          служба osd запущена) и яркость
 
   mercurius demo [--theme ПУТЬ] [--bottom]   панель-образец: кнопка, поле,
                                              ползунок, перетаскивание (хоть
@@ -92,6 +100,8 @@ fn main() -> Result<()> {
         Some("wallpaper") => return wallpaper::main(&rest, theme),
         #[cfg(feature = "notify")]
         Some("notify") => return notify::main(&rest, theme),
+        #[cfg(feature = "osd")]
+        Some("osd") => return osd::main(&rest, theme),
         _ => {}
     }
     if let Some(other) = rest.first() {
