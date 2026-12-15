@@ -18,7 +18,7 @@ use crate::{
     dnd::Drag,
     icons::Icons,
     paint::Painter,
-    text::Fonts,
+    text::{Fonts, TextStyle},
     theme::{Rgba, Theme},
 };
 
@@ -78,6 +78,12 @@ impl Cx<'_> {
         let font = &self.theme.font;
         self.fonts
             .layout(text, &font.family, font.size, color, None)
+    }
+
+    /// Текст в стиле: метка, моноширинный, заголовок, знак.
+    pub fn styled(&mut self, text: &str, style: TextStyle, color: Rgba) -> Layout<Rgba> {
+        self.fonts
+            .styled(text, &self.theme.font, style, color, None)
     }
 }
 
@@ -236,6 +242,11 @@ pub trait Widget: Any {
     fn focusable(&self) -> bool {
         false
     }
+    /// Рамка фокуса вокруг, когда до него дошли клавиатурой. Поле без
+    /// рамки (строка лаунчера) — без неё: фокус там и так один.
+    fn focus_ring(&self) -> bool {
+        true
+    }
     /// Фокус клавиатуры пришёл или ушёл.
     fn focus(&mut self, _cx: &mut Cx, _focused: bool) {}
     /// Клавиша, пока у виджета фокус.
@@ -284,7 +295,7 @@ pub struct DropTarget(pub(crate) usize);
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PasteTarget(pub(crate) usize);
 
-pub(crate) fn bounds(rect: Rect) -> accesskit::Rect {
+pub fn bounds(rect: Rect) -> accesskit::Rect {
     accesskit::Rect {
         x0: rect.x0,
         y0: rect.y0,

@@ -1,10 +1,13 @@
 //! Рисование: фигуры и текст на процессоре (vello_cpu), прямо в общий с
 //! композитором буфер. Координаты — логические, масштаб монитора — внутри.
 
+use std::sync::Arc;
+
 use parley::{Layout, PositionedLayoutItem};
 use vello_cpu::{
-    Glyph, Pixmap, PixmapMut, RenderContext, Resources,
+    Glyph, Image, ImageSource, Pixmap, PixmapMut, RenderContext, Resources,
     kurbo::{Affine, BezPath, Cap, Join, Point, Rect, RoundedRect, Shape, Stroke},
+    peniko::{ImageQuality, ImageSampler},
 };
 
 use crate::theme::Rgba;
@@ -101,6 +104,49 @@ impl Painter {
         self.ctx.push_clip_path(&rect.to_path(0.1));
         draw(self);
         self.ctx.pop_clip();
+    }
+
+    /// Всё, что нарисует `draw`, — полупрозрачным, как одна картинка:
+    /// появление и исчезновение целой панели.
+    pub fn faded(&mut self, opacity: f64, draw: impl FnOnce(&mut Self)) {
+        if opacity >= 1.0 {
+            draw(self);
+            return;
+        }
+        self.ctx.push_opacity_layer(opacity.max(0.0) as f32);
+        draw(self);
+        self.ctx.pop_layer();
+    }
+
+    /// Всё, что нарисует `draw`, — сдвинутым на `dx`, `dy`.
+    pub fn shifted(&mut self, dx: f64, dy: f64, draw: impl FnOnce(&mut Self)) {
+        let was = *self.ctx.transform();
+        self.ctx.set_transform(was * Affine::translate((dx, dy)));
+        draw(self);
+        self.ctx.set_transform(was);
+    }
+
+    /// Картинку — в `rect`, растянув (пропорции — забота вызывающего).
+    pub fn image(&mut self, pixmap: &Arc<Pixmap>, rect: Rect, alpha: f32) {
+        let (w, h) = (f64::from(pixmap.width()), f64::from(pixmap.height()));
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let image = Image {
+            image: ImageSource::Pixmap(pixmap.clone()),
+            sampler: ImageSampler {
+                quality: ImageQuality::Medium,
+                alpha,
+                ..ImageSampler::default()
+            },
+        };
+        self.ctx.set_paint(image);
+        self.ctx.set_paint_transform(
+            Affine::translate((rect.x0, rect.y0))
+                * Affine::scale_non_uniform(rect.width() / w, rect.height() / h),
+        );
+        self.ctx.fill_rect(&rect);
+        self.ctx.reset_paint_transform();
     }
 
     /// Мягкая тень под прямоугольником.

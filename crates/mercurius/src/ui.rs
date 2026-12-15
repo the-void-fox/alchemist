@@ -12,7 +12,7 @@
 use std::time::Duration;
 
 use accesskit::{Action, ActionRequest, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
-use transmutatio::Tween;
+use transmutatio::{Motion, Tween};
 use vello_cpu::kurbo::{Point, Rect};
 
 use crate::{
@@ -61,6 +61,26 @@ pub struct Ui {
     paste_target: Option<usize>,
     /// Откуда тема, чтобы менять её на ходу; забирает shell.
     source: Option<ThemeSource>,
+    /// Насколько поверхность видна: 0 — нет, 1 — целиком. Пока меньше 1,
+    /// она ещё и чуть ниже своего места — так появляются всплывающие.
+    reveal: Tween,
+    /// На сколько точек ниже, когда совсем не видна.
+    rise: f64,
+    /// Линия по краю поверхности.
+    frame: Frame,
+}
+
+/// Где у поверхности линия-край.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Frame {
+    #[default]
+    None,
+    /// Вокруг: всплывающие.
+    All,
+    /// Снизу: панель вверху экрана.
+    Bottom,
+    /// Сверху: панель внизу.
+    Top,
 }
 
 impl Ui {
@@ -91,7 +111,38 @@ impl Ui {
             clipboard: Clipboard::default(),
             paste_target: None,
             source: None,
+            reveal: Tween::new(1.0),
+            rise: 0.0,
+            frame: Frame::None,
         }
+    }
+
+    /// Линия по краю (цвет `line`): у всплывающих поверх окон.
+    pub fn frame(self) -> Self {
+        self.frame_edge(Frame::All)
+    }
+
+    /// Линия по одному краю (цвет `separator`): у панелей.
+    pub fn frame_edge(mut self, frame: Frame) -> Self {
+        self.frame = frame;
+        self
+    }
+
+    /// Появиться (`to` = 1) или исчезнуть (0) анимацией `motion`; пока не
+    /// видна целиком, поверхность на `rise` точек ниже своего места.
+    pub fn reveal(&mut self, to: f64, rise: f64, motion: &Motion, now: Duration) {
+        self.rise = rise;
+        self.reveal.go(to, motion, now);
+    }
+
+    /// Сразу видна или нет, без анимации.
+    pub fn set_revealed(&mut self, to: f64) {
+        self.reveal = Tween::new(to);
+    }
+
+    /// Насколько видна сейчас.
+    pub fn revealed(&self, now: Duration) -> f64 {
+        self.reveal.value(now)
     }
 
     /// Менять тему на ходу: когда меняется любой её слой (файл темы,
@@ -225,6 +276,14 @@ impl Ui {
 
     pub fn paint(&mut self, painter: &mut Painter, now: Duration) {
         self.layout(now);
+        let shown = self.reveal.value(now).clamp(0.0, 1.0);
+        let rise = (1.0 - shown) * self.rise;
+        painter.faded(shown, |painter| {
+            painter.shifted(0.0, rise, |painter| self.paint_all(painter, now));
+        });
+    }
+
+    fn paint_all(&mut self, painter: &mut Painter, now: Duration) {
         let (w, h) = self.size;
         let background = self.theme.colors.background;
         painter.fill(Rect::new(0.0, 0.0, w, h), 0.0, background);
@@ -244,13 +303,23 @@ impl Ui {
         }
         let focus = self.theme.colors.focus;
         let radius = self.theme.shape.radius;
-        for (ring, rect) in self.rings.iter().zip(&rects) {
+        for ((ring, rect), widget) in self.rings.iter().zip(&rects).zip(&self.widgets) {
             let shown = ring.value(now);
-            if shown > 0.0 {
+            if shown > 0.0 && widget.focus_ring() {
                 let mut color = focus;
                 color.0[3] = (f64::from(color.0[3]) * shown).round() as u8;
                 painter.stroke(rect.inflate(2.5, 2.5), radius + 2.5, 2.0, color);
             }
+        }
+        let soft = self.theme.colors.separator;
+        match self.frame {
+            Frame::None => {}
+            Frame::All => {
+                let line = self.theme.colors.line;
+                painter.stroke(Rect::new(0.5, 0.5, w - 0.5, h - 0.5), radius, 1.0, line);
+            }
+            Frame::Bottom => painter.fill(Rect::new(0.0, h - 1.0, w, h), 0.0, soft),
+            Frame::Top => painter.fill(Rect::new(0.0, 0.0, w, 1.0), 0.0, soft),
         }
     }
 
@@ -262,7 +331,7 @@ impl Ui {
         for ring in &mut self.rings {
             any |= ring.moving(now);
         }
-        any
+        any | self.reveal.moving(now)
     }
 
     fn at(&self, pos: Point) -> Option<usize> {
@@ -411,6 +480,16 @@ impl Ui {
         let widget = widgets.get_mut(i)?;
         let response = widget.action(&mut cx, request)?;
         Some((widget.id().to_owned(), response))
+    }
+
+    /// Фокус клавиатуры — виджету с именем `id`, когда у поверхности будет
+    /// клавиатура (поле поиска лаунчера). Рамки фокуса не видно, пока не
+    /// нажмут Tab.
+    pub fn focus_widget(&mut self, id: &str, now: Duration) {
+        let found = self.widgets.iter().position(|w| w.id() == id);
+        if found.is_some() {
+            self.set_focus(found, now);
+        }
     }
 
     /// Фокус клавиатуры — виджету `focus` (или никому).

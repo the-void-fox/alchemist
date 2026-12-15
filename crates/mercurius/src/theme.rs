@@ -3,7 +3,6 @@
 
 use std::{
     collections::BTreeMap,
-    io,
     path::{Path, PathBuf},
 };
 
@@ -34,12 +33,17 @@ pub struct Colors {
     pub surface_pressed: Rgba,
     pub text: Rgba,
     pub text_muted: Rgba,
+    pub text_faint: Rgba,
     pub accent: Rgba,
     pub accent_text: Rgba,
     pub focus: Rgba,
     pub selection: Rgba,
     pub card: Rgba,
     pub separator: Rgba,
+    pub line: Rgba,
+    pub line_strong: Rgba,
+    /// Единственный цвет монохромной темы: то, что требует внимания.
+    pub signal: Rgba,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -47,6 +51,9 @@ pub struct Colors {
 pub struct Font {
     pub family: String,
     pub size: f32,
+    pub mono: String,
+    pub display: String,
+    pub symbols: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -127,16 +134,7 @@ pub struct ThemeSource {
 
 impl ThemeSource {
     pub fn new(explicit: Option<PathBuf>) -> Self {
-        let dirs = (std::env::var("XDG_CONFIG_DIRS").ok())
-            .filter(|dirs| !dirs.is_empty())
-            .unwrap_or_else(|| "/etc/xdg".into());
-        let mut system = Vec::new();
-        for dir in dirs.split(':').rev().filter(|dir| dir.starts_with('/')) {
-            let path = Path::new(dir).join("mercurius/theme.toml");
-            if !system.contains(&path) {
-                system.push(path);
-            }
-        }
+        let system = crate::config::system_paths("theme.toml");
         let sal = sal::Values::open("mercurius")
             .inspect_err(|e| warn!("Соль: {e}"))
             .ok();
@@ -197,20 +195,10 @@ impl ThemeSource {
 }
 
 fn user_theme() -> Option<PathBuf> {
-    let dir = (std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from))
-        .filter(|dir| dir.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
-    Some(dir.join("mercurius/theme.toml"))
+    Some(crate::config::user_dir()?.join("theme.toml"))
 }
 
-/// Таблица из файла; `None` — файла нет.
-fn read_toml(path: &Path) -> Result<Option<toml::Table>> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => Ok(Some(toml::from_str(&text)?)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
-    }
-}
+use crate::config::{merge, read_toml};
 
 /// Кладёт слой поверх, если с ним тема разбирается; иначе пропускает.
 fn layer(table: &mut toml::Table, name: &str, over: Result<Option<toml::Table>>) {
@@ -227,17 +215,6 @@ fn layer(table: &mut toml::Table, name: &str, over: Result<Option<toml::Table>>)
     match Theme::from_table(next.clone()) {
         Ok(_) => *table = next,
         Err(e) => warn!("тема: {name} пропущен: {e:#}"),
-    }
-}
-
-fn merge(base: &mut toml::Table, over: toml::Table) {
-    for (key, value) in over {
-        match (base.get_mut(&key), value) {
-            (Some(toml::Value::Table(base)), toml::Value::Table(over)) => merge(base, over),
-            (_, value) => {
-                base.insert(key, value);
-            }
-        }
     }
 }
 
@@ -298,7 +275,7 @@ mod tests {
     #[test]
     fn default_theme_parses() {
         let theme = Theme::default();
-        assert_eq!(theme.colors.text, Rgba::parse("#e8e6e3").unwrap());
+        assert_eq!(theme.colors.text, Rgba::parse("#cdc4ba").unwrap());
     }
 
     #[test]
@@ -402,7 +379,7 @@ mod tests {
         assert!(theme.motion("button", "press", "ok").enabled);
         assert_eq!(
             theme.motion("slider", "move", "volume").duration,
-            Duration::from_millis(180)
+            Duration::from_millis(210)
         );
     }
 }

@@ -8,14 +8,24 @@ use vello_cpu::kurbo::Rect;
 
 use crate::{
     paint::Painter,
+    text::TextStyle,
     theme::Rgba,
     widget::{Cx, Input, Response, Widget, bounds},
 };
 
+/// Насколько заметна надпись.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ink {
+    Full,
+    Muted,
+    Faint,
+}
+
 pub struct Label {
     id: String,
     text: String,
-    muted: bool,
+    ink: Ink,
+    style: TextStyle,
     /// Ширина — не меньше, чем у этого текста: соседи не скачут, когда
     /// текст меняется («5%» → «100%»).
     reserve: Option<String>,
@@ -27,7 +37,8 @@ impl Label {
         Self {
             id: id.into(),
             text: text.into(),
-            muted: false,
+            ink: Ink::Full,
+            style: TextStyle::BODY,
             reserve: None,
             layout: None,
         }
@@ -41,23 +52,53 @@ impl Label {
 
     /// Второстепенная: приглушённым цветом.
     pub fn muted(mut self) -> Self {
-        self.muted = true;
+        self.ink = Ink::Muted;
         self
     }
 
+    /// Совсем бледная: номера, метки.
+    pub fn faint(mut self) -> Self {
+        self.ink = Ink::Faint;
+        self
+    }
+
+    /// Стиль: метка, моноширинный, заголовок, знак (см. `TextStyle`).
+    pub fn style(mut self, style: TextStyle) -> Self {
+        self.style = style;
+        self
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
     pub fn set_text(&mut self, text: impl Into<String>) {
-        self.text = text.into();
-        self.layout = None;
+        let text = text.into();
+        if text != self.text {
+            self.text = text;
+            self.layout = None;
+        }
+    }
+
+    /// Приглушить или вернуть обычный цвет.
+    pub fn set_muted(&mut self, muted: bool) {
+        let ink = if muted { Ink::Muted } else { Ink::Full };
+        if ink != self.ink {
+            self.ink = ink;
+            self.layout = None;
+        }
     }
 
     fn ensure(&mut self, cx: &mut Cx) -> &Layout<Rgba> {
-        let color = if self.muted {
-            cx.theme.colors.text_muted
-        } else {
-            cx.theme.colors.text
+        let c = &cx.theme.colors;
+        let color = match self.ink {
+            Ink::Full => c.text,
+            Ink::Muted => c.text_muted,
+            Ink::Faint => c.text_faint,
         };
+        let style = self.style;
         self.layout
-            .get_or_insert_with(|| cx.text(&self.text, color))
+            .get_or_insert_with(|| cx.styled(&self.text, style, color))
     }
 }
 
@@ -73,7 +114,7 @@ impl Widget for Label {
     }
     fn measure(&mut self, cx: &mut Cx) -> (f64, f64) {
         let reserved = match &self.reserve {
-            Some(widest) => cx.text(widest, Rgba::default()).width(),
+            Some(widest) => cx.styled(widest, self.style, Rgba::default()).width(),
             None => 0.0,
         };
         let layout = self.ensure(cx);

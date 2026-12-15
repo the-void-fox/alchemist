@@ -1,7 +1,13 @@
-//! Панель на краю экрана (wlr-layer-shell) или обычное окно (xdg-shell):
-//! Wayland без winit, рисование на процессоре в общий с композитором буфер,
-//! кадры — только когда что-то изменилось или едет анимация, и не чаще, чем
-//! монитор их показывает.
+//! Поверхности на экране: панели и всплывающие слои (wlr-layer-shell) и
+//! обычные окна (xdg-shell). Wayland без winit, рисование на процессоре в
+//! общий с композитором буфер, кадры — только когда что-то изменилось или
+//! едет анимация, и не чаще, чем монитор их показывает.
+//!
+//! Программа ([`Program`]) открывает сколько угодно поверхностей, у каждой
+//! свой [`Ui`]: панель на каждый монитор, лаунчер поверх всего. Ещё она
+//! получает таймеры ([`Shell::after`]), сообщения из своих потоков
+//! ([`Shell::sender`]) и знает мониторы ([`Shell::outputs`]). Простым
+//! программам из одной поверхности хватает [`run_panel`] и [`run_window`].
 //!
 //! Клавиатуру панель получает по требованию: композитор отдаёт её, когда по
 //! панели щёлкнули (или его сочетанием), и не отнимает у окон просто так.
@@ -9,7 +15,10 @@
 mod dnd;
 mod keys;
 
-use std::time::Instant;
+use std::{
+    any::Any,
+    time::{Duration, Instant},
+};
 
 use accesskit::{ActionHandler, ActionRequest, ActivationHandler, DeactivationHandler, TreeUpdate};
 use anyhow::{Context, Result};
@@ -19,7 +28,11 @@ use smithay_client_toolkit::{
     delegate_dispatch2, delegate_registry,
     output::{OutputHandler, OutputState},
     reexports::{
-        calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction, channel, generic::Generic},
+        calloop::{
+            EventLoop, Interest, LoopHandle, Mode, PostAction, channel,
+            generic::Generic,
+            timer::{TimeoutAction, Timer},
+        },
         calloop_wayland_source::WaylandSource,
         client::{
             Connection, QueueHandle,
@@ -52,19 +65,176 @@ use smithay_client_toolkit::{
     },
     shm::{Shm, ShmHandler, slot::SlotPool},
 };
-use tracing::warn;
+use tracing::{debug, warn};
 use vello_cpu::kurbo::Point;
 
 use crate::{
     paint::Painter,
-    theme::ThemeSource,
+    theme::{Theme, ThemeSource},
     ui::Ui,
-    widget::{Input, Response},
+    widget::{Input, Key, Response},
 };
 
 const BTN_LEFT: u32 = 0x110;
+const BTN_RIGHT: u32 = 0x111;
+const BTN_MIDDLE: u32 = 0x112;
 
-/// Где и какая панель.
+/// Поверхность программы: её номер, пока она открыта.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SurfaceId(u32);
+
+/// Слой, на котором лежит поверхность: от обоев до всего поверх.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    /// Обои.
+    Background,
+    /// Под окнами: виджеты рабочего стола.
+    Bottom,
+    /// Над окнами: панели.
+    Top,
+    /// Над всем, даже над окнами во весь экран: лаунчер, OSD.
+    Overlay,
+}
+
+/// Как поверхность берёт клавиатуру.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyboardMode {
+    /// Никогда: щелчок по панели не отнимает клавиатуру у окна.
+    None,
+    /// Когда по ней щёлкнули (или сочетанием композитора).
+    OnDemand,
+    /// Вся клавиатура — ей, пока она на экране: лаунчер, меню.
+    Exclusive,
+}
+
+/// Края монитора, к которым прижата поверхность. Ни одного — по центру;
+/// два противоположных — во всю длину между ними.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Edges {
+    pub top: bool,
+    pub bottom: bool,
+    pub left: bool,
+    pub right: bool,
+}
+
+impl Edges {
+    pub const NONE: Self = Self {
+        top: false,
+        bottom: false,
+        left: false,
+        right: false,
+    };
+    pub const ALL: Self = Self {
+        top: true,
+        bottom: true,
+        left: true,
+        right: true,
+    };
+    /// Полоса вдоль верхнего края.
+    pub const TOP: Self = Self {
+        top: true,
+        bottom: false,
+        left: true,
+        right: true,
+    };
+    /// Полоса вдоль нижнего края.
+    pub const BOTTOM: Self = Self {
+        top: false,
+        bottom: true,
+        left: true,
+        right: true,
+    };
+
+    fn anchor(self) -> Anchor {
+        let mut anchor = Anchor::empty();
+        for (on, edge) in [
+            (self.top, Anchor::TOP),
+            (self.bottom, Anchor::BOTTOM),
+            (self.left, Anchor::LEFT),
+            (self.right, Anchor::RIGHT),
+        ] {
+            if on {
+                anchor |= edge;
+            }
+        }
+        anchor
+    }
+}
+
+/// Поверхность слоя (wlr-layer-shell): панель, лаунчер, обои.
+#[derive(Clone, Debug)]
+pub struct LayerSpec {
+    /// Имя слоя: по нему композитор узнаёт панель (правила, анимации).
+    pub namespace: String,
+    pub level: Level,
+    pub edges: Edges,
+    /// Размер в логических точках; 0 — во всю длину между прижатыми краями.
+    pub width: u32,
+    pub height: u32,
+    /// Сколько от края забрать у окон (панель); 0 — не забирать, -1 —
+    /// лечь поверх чужих полей.
+    pub exclusive: i32,
+    /// Отступы от краёв: сверху, справа, снизу, слева.
+    pub margin: [i32; 4],
+    pub keyboard: KeyboardMode,
+    /// Монитор по имени (DP-1); `None` — решит композитор, обычно тот, что
+    /// в фокусе.
+    pub output: Option<String>,
+}
+
+impl LayerSpec {
+    /// Панель во всю ширину у верхнего или нижнего края.
+    pub fn bar(namespace: &str, height: u32, bottom: bool) -> Self {
+        Self {
+            namespace: namespace.into(),
+            level: Level::Top,
+            edges: if bottom { Edges::BOTTOM } else { Edges::TOP },
+            width: 0,
+            height,
+            exclusive: height as i32,
+            margin: [0; 4],
+            keyboard: KeyboardMode::None,
+            output: None,
+        }
+    }
+
+    /// Поверх всего, по центру монитора, с клавиатурой: лаунчер, меню.
+    pub fn popup(namespace: &str, width: u32, height: u32) -> Self {
+        Self {
+            namespace: namespace.into(),
+            level: Level::Overlay,
+            edges: Edges::NONE,
+            width,
+            height,
+            exclusive: -1,
+            margin: [0; 4],
+            keyboard: KeyboardMode::Exclusive,
+            output: None,
+        }
+    }
+
+    /// Под всеми окнами, на весь монитор, без клавиатуры: обои.
+    pub fn wallpaper(namespace: &str) -> Self {
+        Self {
+            namespace: namespace.into(),
+            level: Level::Background,
+            edges: Edges::ALL,
+            width: 0,
+            height: 0,
+            exclusive: -1,
+            margin: [0; 4],
+            keyboard: KeyboardMode::None,
+            output: None,
+        }
+    }
+
+    pub fn on(mut self, output: Option<String>) -> Self {
+        self.output = output;
+        self
+    }
+}
+
+/// Где и какая панель: для [`run_panel`].
 pub struct PanelSpec {
     /// Имя слоя: по нему композитор узнаёт панель (правила, анимации).
     pub namespace: String,
@@ -75,6 +245,7 @@ pub struct PanelSpec {
 }
 
 /// Окно программы: где и какого размера, решает композитор.
+#[derive(Clone, Debug)]
 pub struct WindowSpec {
     pub title: String,
     /// По нему композитор узнаёт программу (правила окон).
@@ -84,10 +255,74 @@ pub struct WindowSpec {
     pub height: u32,
 }
 
-enum Kind {
-    Panel(PanelSpec),
+/// Что открыть: слой или окно.
+#[derive(Clone, Debug)]
+pub enum Spec {
+    Layer(LayerSpec),
     Window(WindowSpec),
 }
+
+/// Монитор, как его видит программа.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutputInfo {
+    /// Имя коннектора: DP-1, HDMI-A-1.
+    pub name: String,
+    /// Место в общем пространстве и размер, в логических точках.
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub scale: i32,
+}
+
+/// Программа на поверхностях: что открыть и как отвечать. Всё, кроме
+/// `start` и `response`, необязательно.
+pub trait Program: 'static {
+    /// Цикл событий готов: открыть поверхности. Мониторы, если надо, — в
+    /// `outputs_changed`, он придёт, как только композитор их назовёт.
+    fn start(&mut self, shell: &mut Shell);
+
+    /// Виджет на поверхности `surface` что-то сообщил. Тема поменялась —
+    /// приходит [`Response::ThemeChanged`] с пустым `id` каждой поверхности.
+    fn response(&mut self, shell: &mut Shell, surface: SurfaceId, id: &str, response: Response);
+
+    /// Клавиша на поверхности — раньше виджетов. `true` — программа её
+    /// забрала, виджетам она не достанется (Escape, стрелки лаунчера).
+    fn key(&mut self, _shell: &mut Shell, _surface: SurfaceId, _key: &Key) -> bool {
+        false
+    }
+
+    /// Правая или средняя кнопка мыши: виджеты знают только левую.
+    fn click(&mut self, _shell: &mut Shell, _surface: SurfaceId, _at: Point, _button: Button) {}
+
+    /// Мониторы появились, пропали или поменялись.
+    fn outputs_changed(&mut self, _shell: &mut Shell) {}
+
+    /// Композитор закрыл поверхность (монитор отключили) или окно
+    /// попросили закрыть. По умолчанию — закрыть её.
+    fn closed(&mut self, shell: &mut Shell, surface: SurfaceId) {
+        shell.close(surface);
+    }
+
+    /// Таймер из [`Shell::after`] сработал.
+    fn timer(&mut self, _shell: &mut Shell, _token: u64) {}
+
+    /// Сообщение из потока программы, через [`Shell::sender`].
+    fn message(&mut self, _shell: &mut Shell, _message: Box<dyn Any + Send>) {}
+
+    /// Файл, за которым просили следить ([`Shell::watch`]), поменялся.
+    fn watched(&mut self, _shell: &mut Shell, _token: u64) {}
+}
+
+/// Кнопка мыши — для [`Program::click`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    Right,
+    Middle,
+}
+
+/// Отправить программе сообщение из другого потока.
+pub type Sender = channel::Sender<Box<dyn Any + Send>>;
 
 /// На чём рисуем: панель или окно.
 enum Surface {
@@ -108,26 +343,43 @@ impl Surface {
     }
 }
 
-/// Обработчик того, что сообщили виджеты: `(ui, id, что)`.
-pub type OnResponse = Box<dyn FnMut(&mut Ui, &str, Response)>;
-
 enum Access {
     Activate,
     Action(ActionRequest),
 }
 
-struct App {
+/// Одна поверхность: её виджеты и всё, что нужно, чтобы их рисовать.
+struct View {
+    id: SurfaceId,
+    surface: Surface,
+    ui: Ui,
+    painter: Painter,
+    configured: bool,
+    width: u32,
+    height: u32,
+    scale: i32,
+    /// Картинка устарела.
+    dirty: bool,
+    /// Ждём от композитора знака, что прошлый кадр показан.
+    frame_pending: bool,
+    /// Диктору — новое дерево, когда дойдут руки.
+    access_stale: bool,
+    access: accesskit_unix::Adapter,
+}
+
+/// Связь программы с композитором: поверхности, мышь, клавиатура,
+/// мониторы, таймеры. Её получают методы [`Program`].
+pub struct Shell {
     registry: RegistryState,
     seats: SeatState,
     outputs: OutputState,
     compositor: CompositorState,
-    loop_handle: LoopHandle<'static, App>,
-    qh: QueueHandle<App>,
+    loop_handle: LoopHandle<'static, Shell>,
+    qh: QueueHandle<Shell>,
     shm: Shm,
     pool: SlotPool,
-    surface: Surface,
-    /// Держат протоколы панелей и окон, пока живёт программа.
-    _shells: (Option<LayerShell>, Option<XdgShell>),
+    layer_shell: Option<LayerShell>,
+    xdg_shell: Option<XdgShell>,
     pointer: Option<wl_pointer::WlPointer>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     mods: Modifiers,
@@ -146,42 +398,33 @@ struct App {
     data_device: Option<DataDevice>,
     dnd: dnd::State,
     format: wl_shm::Format,
-    configured: bool,
-    width: u32,
-    height: u32,
-    scale: i32,
-    painter: Painter,
-    ui: Ui,
-    on: OnResponse,
+    views: Vec<View>,
+    next_id: u32,
+    /// Над какой поверхностью мышь и у какой клавиатура.
+    pointer_on: Option<SurfaceId>,
+    keyboard_on: Option<SurfaceId>,
     start: Instant,
-    /// Картинка устарела.
-    dirty: bool,
-    /// Ждём от композитора знака, что прошлый кадр показан.
-    frame_pending: bool,
-    access: accesskit_unix::Adapter,
-    /// Откуда тема, если программа меняет её на ходу (`Ui::follow`).
-    theme: Option<ThemeSource>,
+    theme: Theme,
+    /// Откуда тема, если программа меняет её на ходу.
+    theme_source: Option<ThemeSource>,
+    access_tx: channel::Sender<(SurfaceId, Access)>,
+    messages: Sender,
+    program: Option<Box<dyn Program>>,
     exit: bool,
 }
 
-/// Открыть панель и жить до её закрытия.
-pub fn run_panel(spec: PanelSpec, ui: Ui, on: OnResponse) -> Result<()> {
-    run(Kind::Panel(spec), ui, on)
-}
-
-/// Открыть окно и жить до его закрытия.
-pub fn run_window(spec: WindowSpec, ui: Ui, on: OnResponse) -> Result<()> {
-    run(Kind::Window(spec), ui, on)
-}
-
-fn run(kind: Kind, mut ui: Ui, on: OnResponse) -> Result<()> {
+/// Запустить программу и жить, пока она не позовёт [`Shell::exit`]. Тема
+/// `theme` — для её виджетов; `source` — откуда брать новую, когда
+/// поменяется любой её слой.
+pub fn run(program: impl Program, theme: Theme, source: Option<ThemeSource>) -> Result<()> {
     let conn = Connection::connect_to_env().context("нет Wayland-дисплея")?;
     let (globals, queue) = registry_queue_init(&conn).context("реестр Wayland")?;
     let qh = queue.handle();
-    let mut event_loop: EventLoop<'static, App> = EventLoop::try_new()?;
+    let mut event_loop: EventLoop<'static, Shell> = EventLoop::try_new()?;
+    let loop_err = |e: &dyn std::fmt::Display| anyhow::anyhow!("цикл событий: {e}");
     WaylandSource::new(conn.clone(), queue)
         .insert(event_loop.handle())
-        .map_err(|e| anyhow::anyhow!("цикл событий: {e}"))?;
+        .map_err(|e| loop_err(&e))?;
 
     let compositor = CompositorState::bind(&globals, &qh).context("нет wl_compositor")?;
     let shm = Shm::bind(&globals, &qh).context("нет wl_shm")?;
@@ -193,159 +436,428 @@ fn run(kind: Kind, mut ui: Ui, on: OnResponse) -> Result<()> {
         wl_shm::Format::Argb8888
     };
 
-    let wl_surface = compositor.create_surface(&qh);
-    let (surface, shells, width, height) = match kind {
-        Kind::Panel(spec) => {
-            let layer_shell = LayerShell::bind(&globals, &qh)
-                .context("композитор не умеет панели (layer-shell)")?;
-            let layer = layer_shell.create_layer_surface(
-                &qh,
-                wl_surface,
-                Layer::Top,
-                Some(spec.namespace.clone()),
-                None,
-            );
-            let edge = if spec.bottom {
-                Anchor::BOTTOM
-            } else {
-                Anchor::TOP
-            };
-            layer.set_anchor(edge | Anchor::LEFT | Anchor::RIGHT);
-            layer.set_size(0, spec.height);
-            layer.set_exclusive_zone(spec.height as i32);
-            layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
-            layer.commit();
-            (
-                Surface::Layer(layer),
-                (Some(layer_shell), None),
-                0,
-                spec.height,
-            )
-        }
-        Kind::Window(spec) => {
-            let xdg =
-                XdgShell::bind(&globals, &qh).context("композитор не умеет окна (xdg-shell)")?;
-            // Рамку и заголовок — композитору, если он их рисует.
-            let window = xdg.create_window(wl_surface, WindowDecorations::RequestServer, &qh);
-            window.set_title(spec.title);
-            window.set_app_id(spec.app_id);
-            window.set_min_size(Some((160, 80)));
-            window.commit();
-            (
-                Surface::Window(window),
-                (None, Some(xdg)),
-                spec.width,
-                spec.height,
-            )
-        }
-    };
-
-    let (access_tx, access_rx) = channel::channel::<Access>();
+    let (access_tx, access_rx) = channel::channel::<(SurfaceId, Access)>();
     event_loop
         .handle()
-        .insert_source(access_rx, |event, _, panel| {
-            if let channel::Event::Msg(message) = event {
-                panel.on_access(message);
+        .insert_source(access_rx, |event, _, shell| {
+            if let channel::Event::Msg((id, message)) = event {
+                shell.on_access(id, message);
             }
         })
-        .map_err(|e| anyhow::anyhow!("цикл событий: {e}"))?;
-    let access = accesskit_unix::Adapter::new(
-        Activation(access_tx.clone()),
-        Actions(access_tx),
-        Deactivation,
-    );
+        .map_err(|e| loop_err(&e))?;
+
+    let (messages, messages_rx) = channel::channel::<Box<dyn Any + Send>>();
+    event_loop
+        .handle()
+        .insert_source(messages_rx, |event, _, shell| {
+            if let channel::Event::Msg(message) = event {
+                shell.with_program(|program, shell| program.message(shell, message));
+            }
+        })
+        .map_err(|e| loop_err(&e))?;
 
     // Тема на ходу: какой-то её слой поменяли — перечитать все.
-    let theme = ui.take_source();
-    for watch in theme.iter().flat_map(ThemeSource::watch) {
+    for watch in source.iter().flat_map(ThemeSource::watch) {
         event_loop
             .handle()
             .insert_source(
                 Generic::new(watch, Interest::READ, Mode::Level),
-                |_, watch, app| {
+                |_, watch, shell| {
                     if watch.as_ref().changed().unwrap_or(true) {
-                        app.reload_theme();
+                        shell.reload_theme();
                     }
                     Ok(PostAction::Continue)
                 },
             )
-            .map_err(|e| anyhow::anyhow!("цикл событий: {e}"))?;
+            .map_err(|e| loop_err(&e))?;
     }
 
-    let mut panel = App {
+    let mut shell = Shell {
         registry: RegistryState::new(&globals),
         seats: SeatState::new(&globals, &qh),
         outputs: OutputState::new(&globals, &qh),
         compositor,
         loop_handle: event_loop.handle(),
         qh: qh.clone(),
+        pool: SlotPool::new(256 * 256 * 4, &shm).context("общая память")?,
+        shm,
+        layer_shell: LayerShell::bind(&globals, &qh).ok(),
+        xdg_shell: XdgShell::bind(&globals, &qh).ok(),
         cursor_shapes: CursorShapeManager::bind(&globals, &qh).ok(),
         cursor_shape: None,
         press_serial: 0,
         data_devices: DataDeviceManagerState::bind(&globals, &qh).ok(),
         data_device: None,
         dnd: dnd::State::default(),
-        pool: SlotPool::new(width.max(256) as usize * height as usize * 4, &shm)
-            .context("общая память")?,
-        shm,
-        surface,
-        _shells: shells,
         pointer: None,
         keyboard: None,
         mods: Modifiers::default(),
         key_serial: 0,
         format,
-        configured: false,
-        width,
-        height,
-        scale: 1,
-        painter: Painter::new(),
-        ui,
-        on,
+        views: Vec::new(),
+        next_id: 0,
+        pointer_on: None,
+        keyboard_on: None,
         start: Instant::now(),
-        dirty: true,
-        frame_pending: false,
-        access,
         theme,
+        theme_source: source,
+        access_tx,
+        messages,
+        program: Some(Box::new(program)),
         exit: false,
     };
 
-    while !panel.exit {
-        event_loop.dispatch(None, &mut panel)?;
-        if panel.dirty && !panel.frame_pending {
-            panel.draw(&qh);
-        }
+    shell.with_program(|program, shell| program.start(shell));
+    while !shell.exit {
+        event_loop.dispatch(None, &mut shell)?;
+        shell.flush();
     }
     Ok(())
 }
 
-impl App {
-    fn now(&self) -> std::time::Duration {
+/// Открыть панель и жить до её закрытия.
+pub fn run_panel(spec: PanelSpec, ui: Ui, on: OnResponse) -> Result<()> {
+    let spec = Spec::Layer(LayerSpec {
+        keyboard: KeyboardMode::OnDemand,
+        ..LayerSpec::bar(&spec.namespace, spec.height, spec.bottom)
+    });
+    run_single(spec, ui, on)
+}
+
+/// Открыть окно и жить до его закрытия.
+pub fn run_window(spec: WindowSpec, ui: Ui, on: OnResponse) -> Result<()> {
+    run_single(Spec::Window(spec), ui, on)
+}
+
+/// Обработчик того, что сообщили виджеты: `(ui, id, что)`.
+pub type OnResponse = Box<dyn FnMut(&mut Ui, &str, Response)>;
+
+fn run_single(spec: Spec, mut ui: Ui, on: OnResponse) -> Result<()> {
+    let source = ui.take_source();
+    let theme = ui.theme.clone();
+    let single = Single {
+        spec: Some((spec, ui)),
+        on,
+    };
+    run(single, theme, source)
+}
+
+/// Программа из одной поверхности: закрыли её — конец.
+struct Single {
+    spec: Option<(Spec, Ui)>,
+    on: OnResponse,
+}
+
+impl Program for Single {
+    fn start(&mut self, shell: &mut Shell) {
+        if let Some((spec, ui)) = self.spec.take()
+            && let Err(e) = shell.open(spec, ui)
+        {
+            warn!("{e:#}");
+            shell.exit();
+        }
+    }
+
+    fn response(&mut self, shell: &mut Shell, surface: SurfaceId, id: &str, response: Response) {
+        if let Some(ui) = shell.ui(surface) {
+            (self.on)(ui, id, response);
+        }
+    }
+
+    fn closed(&mut self, shell: &mut Shell, _: SurfaceId) {
+        shell.exit();
+    }
+}
+
+impl Shell {
+    /// Время с запуска: для анимаций виджетов.
+    pub fn now(&self) -> Duration {
         self.start.elapsed()
+    }
+
+    /// Тема, какая сейчас: для `Ui::new` новых поверхностей.
+    pub fn theme(&self) -> &Theme {
+        &self.theme
+    }
+
+    /// Закончить: цикл событий выйдет, поверхности закроются.
+    pub fn exit(&mut self) {
+        self.exit = true;
+    }
+
+    /// Мониторы, которые композитор уже назвал.
+    pub fn outputs(&self) -> Vec<OutputInfo> {
+        self.outputs
+            .outputs()
+            .filter_map(|o| {
+                let info = self.outputs.info(&o)?;
+                let (x, y) = info.logical_position.unwrap_or(info.location);
+                let (width, height) = info.logical_size.unwrap_or_default();
+                Some(OutputInfo {
+                    name: info.name?,
+                    x,
+                    y,
+                    width,
+                    height,
+                    scale: info.scale_factor,
+                })
+            })
+            .collect()
+    }
+
+    /// Отправлять программе сообщения из своих потоков: придут в
+    /// [`Program::message`].
+    pub fn sender(&self) -> Sender {
+        self.messages.clone()
+    }
+
+    /// Через `delay` позвать [`Program::timer`] с `token`. Один раз; нужно
+    /// ещё — завести снова.
+    pub fn after(&mut self, delay: Duration, token: u64) {
+        let inserted =
+            self.loop_handle
+                .insert_source(Timer::from_duration(delay), move |_, _, shell| {
+                    shell.with_program(|program, shell| program.timer(shell, token));
+                    TimeoutAction::Drop
+                });
+        if let Err(e) = inserted {
+            warn!("таймер: {e}");
+        }
+    }
+
+    /// Следить за файлом: поменяется — позвать [`Program::watched`] с
+    /// `token`.
+    pub fn watch(&mut self, watch: sal::Watch, token: u64) {
+        let inserted = self.loop_handle.insert_source(
+            Generic::new(watch, Interest::READ, Mode::Level),
+            move |_, watch, shell| {
+                if watch.as_ref().changed().unwrap_or(true) {
+                    shell.with_program(|program, shell| program.watched(shell, token));
+                }
+                Ok(PostAction::Continue)
+            },
+        );
+        if let Err(e) = inserted {
+            warn!("следить за файлом: {e}");
+        }
+    }
+
+    /// Положить текст в буфер обмена: от имени поверхности, у которой
+    /// клавиатура. Держится, пока программа жива.
+    pub fn copy_text(&mut self, text: String) {
+        self.copy(text);
+    }
+
+    /// Открыть поверхность с виджетами `ui`.
+    pub fn open(&mut self, spec: Spec, ui: Ui) -> Result<SurfaceId> {
+        let id = SurfaceId(self.next_id);
+        self.next_id += 1;
+        let wl_surface = self.compositor.create_surface(&self.qh);
+        let (surface, width, height) = match spec {
+            Spec::Layer(spec) => {
+                let shell = (self.layer_shell.as_ref())
+                    .context("композитор не умеет панели (layer-shell)")?;
+                let output = spec.output.as_ref().and_then(|name| {
+                    let found = self.outputs.outputs().find(|o| {
+                        self.outputs
+                            .info(o)
+                            .and_then(|i| i.name)
+                            .is_some_and(|n| &n == name)
+                    });
+                    if found.is_none() {
+                        warn!("монитора {name} нет — пусть выберет композитор");
+                    }
+                    found
+                });
+                let level = match spec.level {
+                    Level::Background => Layer::Background,
+                    Level::Bottom => Layer::Bottom,
+                    Level::Top => Layer::Top,
+                    Level::Overlay => Layer::Overlay,
+                };
+                let layer = shell.create_layer_surface(
+                    &self.qh,
+                    wl_surface,
+                    level,
+                    Some(spec.namespace.clone()),
+                    output.as_ref(),
+                );
+                layer.set_anchor(spec.edges.anchor());
+                layer.set_size(spec.width, spec.height);
+                layer.set_exclusive_zone(spec.exclusive);
+                let [top, right, bottom, left] = spec.margin;
+                layer.set_margin(top, right, bottom, left);
+                layer.set_keyboard_interactivity(match spec.keyboard {
+                    KeyboardMode::None => KeyboardInteractivity::None,
+                    KeyboardMode::OnDemand => KeyboardInteractivity::OnDemand,
+                    KeyboardMode::Exclusive => KeyboardInteractivity::Exclusive,
+                });
+                layer.commit();
+                (Surface::Layer(layer), spec.width, spec.height)
+            }
+            Spec::Window(spec) => {
+                let xdg =
+                    (self.xdg_shell.as_ref()).context("композитор не умеет окна (xdg-shell)")?;
+                // Рамку и заголовок — композитору, если он их рисует.
+                let window =
+                    xdg.create_window(wl_surface, WindowDecorations::RequestServer, &self.qh);
+                window.set_title(spec.title);
+                window.set_app_id(spec.app_id);
+                window.set_min_size(Some((160, 80)));
+                window.commit();
+                (Surface::Window(window), spec.width, spec.height)
+            }
+        };
+        let access = accesskit_unix::Adapter::new(
+            Activation(self.access_tx.clone(), id),
+            Actions(self.access_tx.clone(), id),
+            Deactivation,
+        );
+        self.views.push(View {
+            id,
+            surface,
+            ui,
+            painter: Painter::new(),
+            configured: false,
+            width,
+            height,
+            scale: 1,
+            dirty: true,
+            frame_pending: false,
+            access_stale: true,
+            access,
+        });
+        Ok(id)
+    }
+
+    /// Закрыть поверхность. Уже закрытую — ничего.
+    pub fn close(&mut self, id: SurfaceId) {
+        self.views.retain(|v| v.id != id);
+        if self.pointer_on == Some(id) {
+            self.pointer_on = None;
+        }
+        if self.keyboard_on == Some(id) {
+            self.keyboard_on = None;
+        }
+    }
+
+    /// Открыта ли ещё поверхность.
+    pub fn is_open(&self, id: SurfaceId) -> bool {
+        self.views.iter().any(|v| v.id == id)
+    }
+
+    /// Виджеты поверхности, чтобы поменять: она перерисуется.
+    pub fn ui(&mut self, id: SurfaceId) -> Option<&mut Ui> {
+        let view = self.views.iter_mut().find(|v| v.id == id)?;
+        view.dirty = true;
+        view.access_stale = true;
+        Some(&mut view.ui)
+    }
+
+    /// Новый размер поверхности слоя, в логических точках.
+    pub fn resize(&mut self, id: SurfaceId, width: u32, height: u32) {
+        let Some(view) = self.view_mut(id) else {
+            return;
+        };
+        if let Surface::Layer(layer) = &view.surface
+            && (view.width, view.height) != (width, height)
+        {
+            layer.set_size(width, height);
+            layer.commit();
+        }
+    }
+
+    /// Сдвинуть слой от края: отступы сверху, справа, снизу, слева
+    /// (уведомления съезжают, когда соседнее закрылось).
+    pub fn set_margin(&mut self, id: SurfaceId, margin: [i32; 4]) {
+        let Some(view) = self.view_mut(id) else {
+            return;
+        };
+        if let Surface::Layer(layer) = &view.surface {
+            let [top, right, bottom, left] = margin;
+            layer.set_margin(top, right, bottom, left);
+            layer.commit();
+        }
+    }
+
+    /// Логический размер поверхности, какой дал композитор.
+    pub fn size(&self, id: SurfaceId) -> Option<(u32, u32)> {
+        let view = self.views.iter().find(|v| v.id == id)?;
+        Some((view.width, view.height))
+    }
+
+    fn view_mut(&mut self, id: SurfaceId) -> Option<&mut View> {
+        self.views.iter_mut().find(|v| v.id == id)
+    }
+
+    fn view_of(&self, surface: &wl_surface::WlSurface) -> Option<SurfaceId> {
+        self.views
+            .iter()
+            .find(|v| v.surface.wl_surface() == surface)
+            .map(|v| v.id)
+    }
+
+    /// Позвать программу: на время вызова она вне `Shell`, чтобы получить
+    /// его целиком.
+    fn with_program(&mut self, f: impl FnOnce(&mut dyn Program, &mut Shell)) {
+        if let Some(mut program) = self.program.take() {
+            f(program.as_mut(), self);
+            self.program = Some(program);
+        }
     }
 
     /// Собрать тему из слоёв заново. Сломанная — остаётся прежняя.
     fn reload_theme(&mut self) {
-        let Some(source) = &self.theme else { return };
-        match source.load() {
-            Ok(theme) => {
-                if self.ui.set_theme(theme) {
-                    (self.on)(&mut self.ui, "", Response::ThemeChanged);
-                    self.dirty = true;
-                }
+        let Some(source) = &self.theme_source else {
+            return;
+        };
+        let theme = match source.load() {
+            Ok(theme) => theme,
+            Err(e) => {
+                warn!("тема осталась прежней: {e:#}");
+                return;
             }
-            Err(e) => warn!("тема осталась прежней: {e:#}"),
+        };
+        self.theme = theme.clone();
+        let mut changed = Vec::new();
+        for view in &mut self.views {
+            if view.ui.set_theme(theme.clone()) {
+                view.dirty = true;
+                changed.push(view.id);
+            }
+        }
+        for id in changed {
+            self.with_program(|program, shell| {
+                program.response(shell, id, "", Response::ThemeChanged);
+            });
         }
     }
 
-    fn draw(&mut self, qh: &QueueHandle<Self>) {
-        if !self.configured || self.width == 0 {
+    /// После каждого витка цикла: нарисовать устаревшее, обновить диктору.
+    fn flush(&mut self) {
+        let now = self.now();
+        for i in 0..self.views.len() {
+            let view = &mut self.views[i];
+            if view.access_stale {
+                view.access_stale = false;
+                let ui = &mut view.ui;
+                view.access.update_if_active(|| ui.access_tree(now));
+            }
+            if view.dirty && !view.frame_pending {
+                self.draw(i);
+            }
+        }
+    }
+
+    fn draw(&mut self, index: usize) {
+        let now = self.now();
+        let view = &mut self.views[index];
+        if !view.configured || view.width == 0 || view.height == 0 {
             return;
         }
-        let now = self.now();
         let (w, h) = (
-            self.width as i32 * self.scale,
-            self.height as i32 * self.scale,
+            view.width as i32 * view.scale,
+            view.height as i32 * view.scale,
         );
         let (buffer, canvas) = match self.pool.create_buffer(w, h, w * 4, self.format) {
             Ok(b) => b,
@@ -354,63 +866,70 @@ impl App {
                 return;
             }
         };
-        self.ui
-            .resize(f64::from(self.width), f64::from(self.height));
-        self.painter
-            .begin(w as u16, h as u16, f64::from(self.scale));
-        self.ui.paint(&mut self.painter, now);
-        self.painter.finish(canvas);
+        view.ui
+            .resize(f64::from(view.width), f64::from(view.height));
+        view.painter
+            .begin(w as u16, h as u16, f64::from(view.scale));
+        view.ui.paint(&mut view.painter, now);
+        view.painter.finish(canvas);
         if self.format == wl_shm::Format::Argb8888 {
             for px in canvas.chunks_exact_mut(4) {
                 px.swap(0, 2);
             }
         }
-        let surface = self.surface.wl_surface();
+        let surface = view.surface.wl_surface();
         surface.damage_buffer(0, 0, w, h);
-        surface.frame(qh, FrameCallbackData(surface.clone()));
+        surface.frame(&self.qh, FrameCallbackData(surface.clone()));
         if let Err(e) = buffer.attach_to(surface) {
             warn!("буфер не прикрепить: {e}");
         }
-        self.surface.commit();
-        self.frame_pending = true;
-        self.dirty = self.ui.animating(now);
+        view.surface.commit();
+        view.frame_pending = true;
+        view.dirty = view.ui.animating(now);
     }
 
-    /// Виджеты что-то сообщили: программе — разобраться, диктору — новое
-    /// дерево, на экран — новый кадр.
-    fn handle(&mut self, responses: Vec<(String, Response)>) {
-        for (id, response) in &responses {
-            (self.on)(&mut self.ui, id, response.clone());
+    /// Виджеты поверхности что-то сообщили: программе — разобраться,
+    /// диктору — новое дерево, на экран — новый кадр.
+    fn handle(&mut self, id: SurfaceId, responses: Vec<(String, Response)>) {
+        let any = !responses.is_empty();
+        for (widget, response) in responses {
+            self.with_program(|program, shell| program.response(shell, id, &widget, response));
         }
-        if !responses.is_empty() {
-            self.update_access();
-        }
-        if self.ui.animating(self.now()) || !responses.is_empty() {
-            self.dirty = true;
-        }
-    }
-
-    fn update_access(&mut self) {
         let now = self.now();
-        let ui = &mut self.ui;
-        self.access.update_if_active(|| ui.access_tree(now));
+        if let Some(view) = self.view_mut(id) {
+            view.access_stale |= any;
+            view.dirty |= any || view.ui.animating(now);
+        }
     }
 
     /// Клавиша нажата или повторяется, пока её держат.
     fn on_key(&mut self, event: KeyEvent) {
+        let Some(id) = self.keyboard_on else {
+            return;
+        };
         let key = keys::key(&event, &self.mods);
+        let mut taken = false;
+        self.with_program(|program, shell| taken = program.key(shell, id, &key));
+        if taken {
+            return;
+        }
         let now = self.now();
-        let responses = self.ui.key(&key, now);
-        self.handle(responses);
-        if let Some(text) = self.ui.take_copy() {
+        let Some(view) = self.view_mut(id) else {
+            return;
+        };
+        let responses = view.ui.key(&key, now);
+        let copy = view.ui.take_copy();
+        let paste = view.ui.take_paste();
+        // Фокус мог перейти — диктору новое дерево.
+        view.access_stale = true;
+        view.dirty = true;
+        self.handle(id, responses);
+        if let Some(text) = copy {
             self.copy(text);
         }
-        if let Some(target) = self.ui.take_paste() {
-            self.paste(target);
+        if let Some(target) = paste {
+            self.paste(id, target);
         }
-        // Фокус мог перейти — диктору новое дерево.
-        self.update_access();
-        self.dirty = true;
     }
 
     fn data_device(&mut self, qh: &QueueHandle<Self>, seat: &wl_seat::WlSeat) {
@@ -422,14 +941,17 @@ impl App {
         }
     }
 
-    fn on_access(&mut self, message: Access) {
+    fn on_access(&mut self, id: SurfaceId, message: Access) {
+        let now = self.now();
+        let Some(view) = self.view_mut(id) else {
+            return;
+        };
         match message {
-            Access::Activate => self.update_access(),
+            Access::Activate => view.access_stale = true,
             Access::Action(request) => {
-                let now = self.now();
-                let responses: Vec<_> = self.ui.access_action(&request, now).into_iter().collect();
-                self.handle(responses);
-                self.dirty = true;
+                let responses: Vec<_> = view.ui.access_action(&request, now).into_iter().collect();
+                view.dirty = true;
+                self.handle(id, responses);
             }
         }
     }
@@ -437,20 +959,20 @@ impl App {
 
 // Дерево доступности строится в потоке программы: AccessKit зовёт эти
 // обработчики из своего, они только передают просьбу.
-struct Activation(channel::Sender<Access>);
-struct Actions(channel::Sender<Access>);
+struct Activation(channel::Sender<(SurfaceId, Access)>, SurfaceId);
+struct Actions(channel::Sender<(SurfaceId, Access)>, SurfaceId);
 struct Deactivation;
 
 impl ActivationHandler for Activation {
     fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
-        let _ = self.0.send(Access::Activate);
+        let _ = self.0.send((self.1, Access::Activate));
         None
     }
 }
 
 impl ActionHandler for Actions {
     fn do_action(&mut self, request: ActionRequest) {
-        let _ = self.0.send(Access::Action(request));
+        let _ = self.0.send((self.1, Access::Action(request)));
     }
 }
 
@@ -458,18 +980,25 @@ impl DeactivationHandler for Deactivation {
     fn deactivate_accessibility(&mut self) {}
 }
 
-impl CompositorHandler for App {
+impl CompositorHandler for Shell {
     fn scale_factor_changed(
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
+        surface: &wl_surface::WlSurface,
         factor: i32,
     ) {
-        if factor != self.scale {
-            self.scale = factor.max(1);
-            self.surface.wl_surface().set_buffer_scale(self.scale);
-            self.dirty = true;
+        let Some(view) = self
+            .views
+            .iter_mut()
+            .find(|v| v.surface.wl_surface() == surface)
+        else {
+            return;
+        };
+        if factor != view.scale {
+            view.scale = factor.max(1);
+            view.surface.wl_surface().set_buffer_scale(view.scale);
+            view.dirty = true;
         }
     }
 
@@ -482,10 +1011,23 @@ impl CompositorHandler for App {
     ) {
     }
 
-    fn frame(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {
-        self.frame_pending = false;
-        if self.dirty {
-            self.draw(qh);
+    fn frame(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        surface: &wl_surface::WlSurface,
+        _: u32,
+    ) {
+        let Some(index) = self
+            .views
+            .iter()
+            .position(|v| v.surface.wl_surface() == surface)
+        else {
+            return;
+        };
+        self.views[index].frame_pending = false;
+        if self.views[index].dirty {
+            self.draw(index);
         }
     }
 
@@ -508,68 +1050,95 @@ impl CompositorHandler for App {
     }
 }
 
-impl OutputHandler for App {
+impl OutputHandler for Shell {
     fn output_state(&mut self) -> &mut OutputState {
         &mut self.outputs
     }
-    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
+        self.with_program(|program, shell| program.outputs_changed(shell));
+    }
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
+        self.with_program(|program, shell| program.outputs_changed(shell));
+    }
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
+        self.with_program(|program, shell| program.outputs_changed(shell));
+    }
 }
 
-impl LayerShellHandler for App {
-    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
-        self.exit = true;
+impl LayerShellHandler for Shell {
+    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
+        let Some(id) = self.view_of(layer.wl_surface()) else {
+            return;
+        };
+        debug!(?id, "композитор закрыл слой");
+        self.with_program(|program, shell| program.closed(shell, id));
     }
 
     fn configure(
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &LayerSurface,
+        layer: &LayerSurface,
         configure: LayerSurfaceConfigure,
         _: u32,
     ) {
+        let Some(view) = self
+            .views
+            .iter_mut()
+            .find(|v| v.surface.wl_surface() == layer.wl_surface())
+        else {
+            return;
+        };
         let (w, h) = configure.new_size;
         if w > 0 {
-            self.width = w;
+            view.width = w;
         }
         if h > 0 {
-            self.height = h;
+            view.height = h;
         }
-        self.configured = true;
-        self.dirty = true;
-        self.frame_pending = false;
+        view.configured = true;
+        view.dirty = true;
+        view.frame_pending = false;
     }
 }
 
-impl WindowHandler for App {
-    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {
-        self.exit = true;
+impl WindowHandler for Shell {
+    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, window: &Window) {
+        let Some(id) = self.view_of(window.wl_surface()) else {
+            return;
+        };
+        self.with_program(|program, shell| program.closed(shell, id));
     }
 
     fn configure(
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &Window,
+        window: &Window,
         configure: WindowConfigure,
         _: u32,
     ) {
+        let Some(view) = self
+            .views
+            .iter_mut()
+            .find(|v| v.surface.wl_surface() == window.wl_surface())
+        else {
+            return;
+        };
         // Размера нет — решать нам: остаётся прежний.
         if let Some(w) = configure.new_size.0 {
-            self.width = w.get();
+            view.width = w.get();
         }
         if let Some(h) = configure.new_size.1 {
-            self.height = h.get();
+            view.height = h.get();
         }
-        self.configured = true;
-        self.dirty = true;
-        self.frame_pending = false;
+        view.configured = true;
+        view.dirty = true;
+        view.frame_pending = false;
     }
 }
 
-impl SeatHandler for App {
+impl SeatHandler for Shell {
     fn seat_state(&mut self) -> &mut SeatState {
         &mut self.seats
     }
@@ -600,7 +1169,7 @@ impl SeatHandler for App {
                 &seat,
                 None,
                 self.loop_handle.clone(),
-                Box::new(|panel, _, event| panel.on_key(event)),
+                Box::new(|shell, _, event| shell.on_key(event)),
             );
             match keyboard {
                 Ok(keyboard) => self.keyboard = Some(keyboard),
@@ -629,14 +1198,18 @@ impl SeatHandler for App {
         {
             keyboard.release();
             let now = self.now();
-            self.ui.keyboard_focus(false, now);
-            self.dirty = true;
+            if let Some(id) = self.keyboard_on.take()
+                && let Some(view) = self.view_mut(id)
+            {
+                view.ui.keyboard_focus(false, now);
+                view.dirty = true;
+            }
         }
     }
     fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
 }
 
-impl PointerHandler for App {
+impl PointerHandler for Shell {
     fn pointer_frame(
         &mut self,
         _: &Connection,
@@ -645,20 +1218,25 @@ impl PointerHandler for App {
         events: &[PointerEvent],
     ) {
         let now = self.now();
-        let mut responses = Vec::new();
         for event in events {
-            if &event.surface != self.surface.wl_surface() {
+            let Some(id) = self.view_of(&event.surface) else {
                 continue;
-            }
+            };
             let at = Point::new(event.position.0, event.position.1);
             let input = match event.kind {
                 PointerEventKind::Enter { serial } => {
                     if let Some(shape) = &self.cursor_shape {
                         shape.set_shape(serial, Shape::Default);
                     }
+                    self.pointer_on = Some(id);
                     Input::Enter(at)
                 }
-                PointerEventKind::Leave { .. } => Input::Leave,
+                PointerEventKind::Leave { .. } => {
+                    if self.pointer_on == Some(id) {
+                        self.pointer_on = None;
+                    }
+                    Input::Leave
+                }
                 PointerEventKind::Motion { .. } => Input::Move(at),
                 PointerEventKind::Press { button, serial, .. } if button == BTN_LEFT => {
                     self.press_serial = serial;
@@ -666,6 +1244,17 @@ impl PointerHandler for App {
                 }
                 PointerEventKind::Release { button, .. } if button == BTN_LEFT => {
                     Input::Release(at)
+                }
+                PointerEventKind::Press { button, .. }
+                    if button == BTN_RIGHT || button == BTN_MIDDLE =>
+                {
+                    let button = if button == BTN_RIGHT {
+                        Button::Right
+                    } else {
+                        Button::Middle
+                    };
+                    self.with_program(|program, shell| program.click(shell, id, at, button));
+                    continue;
                 }
                 PointerEventKind::Axis { vertical, .. } => {
                     let steps = if vertical.discrete != 0 {
@@ -680,17 +1269,21 @@ impl PointerHandler for App {
                 }
                 _ => continue,
             };
-            responses.extend(self.ui.pointer(input, now));
+            let Some(view) = self.view_mut(id) else {
+                continue;
+            };
+            let responses = view.ui.pointer(input, now);
+            let drag = view.ui.take_drag();
+            view.dirty = true;
+            self.handle(id, responses);
+            if let Some(drag) = drag {
+                self.start_drag(qh, id, drag);
+            }
         }
-        self.handle(responses);
-        if let Some(drag) = self.ui.take_drag() {
-            self.start_drag(qh, drag);
-        }
-        self.dirty = true;
     }
 }
 
-impl KeyboardHandler for App {
+impl KeyboardHandler for Shell {
     fn enter(
         &mut self,
         _: &Connection,
@@ -701,12 +1294,16 @@ impl KeyboardHandler for App {
         _: &[u32],
         _: &[Keysym],
     ) {
-        if surface == self.surface.wl_surface() {
-            self.key_serial = serial;
-            let now = self.now();
-            self.ui.keyboard_focus(true, now);
-            self.update_access();
-            self.dirty = true;
+        let Some(id) = self.view_of(surface) else {
+            return;
+        };
+        self.key_serial = serial;
+        self.keyboard_on = Some(id);
+        let now = self.now();
+        if let Some(view) = self.view_mut(id) {
+            view.ui.keyboard_focus(true, now);
+            view.access_stale = true;
+            view.dirty = true;
         }
     }
 
@@ -715,13 +1312,21 @@ impl KeyboardHandler for App {
         _: &Connection,
         _: &QueueHandle<Self>,
         _: &wl_keyboard::WlKeyboard,
-        _: &wl_surface::WlSurface,
+        surface: &wl_surface::WlSurface,
         _: u32,
     ) {
+        let Some(id) = self.view_of(surface) else {
+            return;
+        };
+        if self.keyboard_on == Some(id) {
+            self.keyboard_on = None;
+        }
         let now = self.now();
-        self.ui.keyboard_focus(false, now);
-        self.update_access();
-        self.dirty = true;
+        if let Some(view) = self.view_mut(id) {
+            view.ui.keyboard_focus(false, now);
+            view.access_stale = true;
+            view.dirty = true;
+        }
     }
 
     fn press_key(
@@ -773,18 +1378,18 @@ impl KeyboardHandler for App {
     }
 }
 
-impl ShmHandler for App {
+impl ShmHandler for Shell {
     fn shm_state(&mut self) -> &mut Shm {
         &mut self.shm
     }
 }
 
-impl ProvidesRegistryState for App {
+impl ProvidesRegistryState for Shell {
     fn registry(&mut self) -> &mut RegistryState {
         &mut self.registry
     }
     registry_handlers![OutputState, SeatState];
 }
 
-delegate_registry!(App);
-delegate_dispatch2!(App);
+delegate_registry!(Shell);
+delegate_dispatch2!(Shell);

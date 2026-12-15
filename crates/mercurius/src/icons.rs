@@ -5,12 +5,19 @@
 //! пиксели: иконка чёткая при любом масштабе монитора. Значки `-symbolic`
 //! перекрашиваются в цвет текста, так что подходят к любой теме. Градиенты
 //! цветных значков пока рисуются цветом первой точки.
+//!
+//! Значки программ (`Icon=` в .desktop) бывают и картинками PNG — их ищет
+//! `Icons::app`. Монохромная тема рисует их без цвета (`AppIcon::paint`).
 
 use std::{
     collections::HashMap,
+    io::BufReader,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::Arc,
 };
+
+use vello_cpu::Pixmap;
 
 use anyhow::{Context, Result};
 use usvg::tiny_skia_path::PathSegment;
@@ -61,6 +68,12 @@ impl Svg {
     /// Нарисовать, вписав в `rect` с теми же пропорциями. `tint` — цвет
     /// вместо своих (прозрачность частей остаётся).
     pub fn paint(&self, painter: &mut Painter, rect: Rect, tint: Option<Rgba>) {
+        let color = |c: Rgba| tint.map_or(c, |t| t.fade(f64::from(c.0[3]) / 255.0));
+        self.paint_with(painter, rect, color);
+    }
+
+    /// Нарисовать, пропустив каждый цвет через `color`: без цвета, бледнее.
+    pub fn paint_with(&self, painter: &mut Painter, rect: Rect, color: impl Fn(Rgba) -> Rgba) {
         let (w, h) = self.size;
         if w <= 0.0 || h <= 0.0 {
             return;
@@ -70,7 +83,6 @@ impl Svg {
             rect.x0 + (rect.width() - w * s) / 2.0,
             rect.y0 + (rect.height() - h * s) / 2.0,
         )) * Affine::scale(s);
-        let color = |c: Rgba| tint.map_or(c, |t| t.fade(f64::from(c.0[3]) / 255.0));
         for shape in &self.shapes {
             let path = at * shape.path.clone();
             if let Some((fill, even_odd)) = shape.fill {
@@ -154,6 +166,69 @@ fn paint_color(paint: &usvg::Paint) -> Option<Rgba> {
     ]))
 }
 
+/// Яркость цвета — серым той же яркости (и той же прозрачности).
+pub fn gray(c: Rgba) -> Rgba {
+    let [r, g, b, a] = c.0;
+    let y = (0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b)).round() as u8;
+    Rgba([y, y, y, a])
+}
+
+/// Значок программы: SVG или картинка.
+#[derive(Clone, Debug)]
+pub enum AppIcon {
+    Svg(Rc<Svg>),
+    /// Картинка — и она же серым.
+    Image {
+        color: Arc<Pixmap>,
+        gray: Arc<Pixmap>,
+    },
+}
+
+impl AppIcon {
+    /// Нарисовать в `rect` (картинку — вписав); `colored` — с цветом,
+    /// иначе серым; `alpha` — насколько видно.
+    pub fn paint(&self, painter: &mut Painter, rect: Rect, colored: bool, alpha: f64) {
+        match self {
+            AppIcon::Svg(svg) => svg.paint_with(painter, rect, |c| {
+                let c = if colored { c } else { gray(c) };
+                c.fade(alpha)
+            }),
+            AppIcon::Image { color, gray } => {
+                let pixmap = if colored { color } else { gray };
+                let (w, h) = (f64::from(pixmap.width()), f64::from(pixmap.height()));
+                let s = (rect.width() / w).min(rect.height() / h);
+                let (dw, dh) = (w * s, h * s);
+                let at = Rect::new(
+                    rect.x0 + (rect.width() - dw) / 2.0,
+                    rect.y0 + (rect.height() - dh) / 2.0,
+                    rect.x0 + (rect.width() + dw) / 2.0,
+                    rect.y0 + (rect.height() + dh) / 2.0,
+                );
+                painter.image(pixmap, at, alpha as f32);
+            }
+        }
+    }
+
+    fn png(path: &Path) -> Result<Self> {
+        let file =
+            std::fs::File::open(path).with_context(|| format!("значок {}", path.display()))?;
+        let color = Pixmap::from_png(BufReader::new(file))
+            .with_context(|| format!("значок {}", path.display()))?;
+        let mut gray = color.clone();
+        // Пиксели уже умножены на прозрачность: яркость из них — тоже.
+        for px in gray.data_as_u8_slice_mut().chunks_exact_mut(4) {
+            let y =
+                (0.2126 * f64::from(px[0]) + 0.7152 * f64::from(px[1]) + 0.0722 * f64::from(px[2]))
+                    .round() as u8;
+            px[..3].fill(y);
+        }
+        Ok(AppIcon::Image {
+            color: Arc::new(color),
+            gray: Arc::new(gray),
+        })
+    }
+}
+
 /// Значки по имени, из темы и тех, от кого она наследует (в конце всегда
 /// hicolor). Ищутся по спецификации freedesktop: каталоги из
 /// `index.theme`, в `$XDG_DATA_HOME/icons` и `$XDG_DATA_DIRS/*/icons`.
@@ -162,6 +237,7 @@ pub struct Icons {
     /// Темы по порядку поиска; их каталоги с SVG.
     chain: Option<Vec<Vec<PathBuf>>>,
     cache: HashMap<String, Option<Rc<Svg>>>,
+    apps: HashMap<String, Option<AppIcon>>,
 }
 
 impl Icons {
@@ -170,7 +246,73 @@ impl Icons {
             theme: theme.into(),
             chain: None,
             cache: HashMap::new(),
+            apps: HashMap::new(),
         }
+    }
+
+    /// Значок программы (`Icon=` из .desktop): путь к файлу или имя в теме —
+    /// SVG, а нет его — самый подходящий PNG (около 64 точек), потом
+    /// `/usr/share/pixmaps`.
+    pub fn app(&mut self, name: &str) -> Option<AppIcon> {
+        if let Some(found) = self.apps.get(name) {
+            return found.clone();
+        }
+        let found = self.find_app(name);
+        if found.is_none() {
+            tracing::debug!(name, "значка программы нет");
+        }
+        self.apps.insert(name.into(), found.clone());
+        found
+    }
+
+    fn find_app(&mut self, name: &str) -> Option<AppIcon> {
+        let load = |path: &Path| -> Option<AppIcon> {
+            let loaded = match path.extension().and_then(|e| e.to_str()) {
+                Some("svg") => Svg::load(path).map(|svg| AppIcon::Svg(Rc::new(svg))),
+                Some("png") => AppIcon::png(path),
+                _ => return None,
+            };
+            loaded.inspect_err(|e| tracing::debug!("{e:#}")).ok()
+        };
+        if name.starts_with('/') {
+            return load(Path::new(name));
+        }
+        if let Some(svg) = self.get(name) {
+            return Some(AppIcon::Svg(svg));
+        }
+        let file = format!("{name}.png");
+        let theme = self.theme.clone();
+        let mut best: Option<(u32, PathBuf)> = None;
+        for dir in self
+            .chain
+            .get_or_insert_with(|| theme_chain(&theme))
+            .iter()
+            .flatten()
+        {
+            let path = dir.join(&file);
+            if !path.is_file() {
+                continue;
+            }
+            // «48x48/apps» → 48; без размера — как 48.
+            let size = dir
+                .iter()
+                .filter_map(|c| c.to_str()?.split('x').next()?.parse::<u32>().ok())
+                .next()
+                .unwrap_or(48);
+            let fit = |s: u32| if s >= 64 { s - 64 } else { (64 - s) * 2 };
+            if best.as_ref().is_none_or(|(b, _)| fit(size) < fit(*b)) {
+                best = Some((size, path));
+            }
+        }
+        if let Some((_, path)) = best {
+            return load(&path);
+        }
+        base_dirs()
+            .iter()
+            .filter_map(|icons| icons.parent())
+            .flat_map(|share| ["svg", "png"].map(|ext| share.join(format!("pixmaps/{name}.{ext}"))))
+            .find(|p| p.is_file())
+            .and_then(|p| load(&p))
     }
 
     /// Значок по имени: «audio-volume-high-symbolic». Нет — `None` (и
@@ -196,6 +338,7 @@ impl Icons {
     fn find(&mut self, name: &str) -> Option<PathBuf> {
         let file = format!("{name}.svg");
         let theme = self.theme.clone();
+        // У программ значки в hicolor, среди картинок — SVG тоже бывает.
         self.chain
             .get_or_insert_with(|| theme_chain(&theme))
             .iter()

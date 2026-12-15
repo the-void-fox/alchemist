@@ -29,7 +29,7 @@ use smithay_client_toolkit::{
 use tracing::{debug, warn};
 use vello_cpu::kurbo::Point;
 
-use super::App;
+use super::{Shell, SurfaceId};
 use crate::{
     dnd::{Drag, TEXT_MIMES},
     widget::{DropTarget, PasteTarget},
@@ -46,6 +46,8 @@ pub struct State {
     accepted: Option<String>,
     /// Что панель положила в буфер обмена: отдаём, пока его не заменят.
     copied: Option<(CopyPasteSource, Drag)>,
+    /// Над какой нашей поверхностью держат то, что тащат.
+    over: Option<SurfaceId>,
 }
 
 struct Outgoing {
@@ -54,23 +56,28 @@ struct Outgoing {
     icon: WlSurface,
 }
 
-impl App {
+impl Shell {
     /// Виджет попросил: начать перетаскивание со значком у курсора.
-    pub(super) fn start_drag(&mut self, qh: &QueueHandle<Self>, drag: Drag) {
+    pub(super) fn start_drag(&mut self, qh: &QueueHandle<Self>, id: SurfaceId, drag: Drag) {
+        let now = self.now();
         let (Some(manager), Some(device)) = (&self.data_devices, &self.data_device) else {
+            return;
+        };
+        let Some(view) = self.views.iter_mut().find(|v| v.id == id) else {
             return;
         };
         let source = manager.create_drag_and_drop_source(qh, drag.mimes.iter(), DndAction::Copy);
         let icon = self.compositor.create_surface(qh);
-        let now = self.now();
-        let (w, h) = self.ui.drag_icon_size(&drag, now);
-        let scale = self.scale;
+        let (w, h) = view.ui.drag_icon_size(&drag, now);
+        let scale = view.scale;
         let (bw, bh) = (w.ceil() as i32 * scale, h.ceil() as i32 * scale);
+        // Свой рисовальщик: у поверхности он под её размер.
+        let mut painter = crate::paint::Painter::new();
         match self.pool.create_buffer(bw, bh, bw * 4, self.format) {
             Ok((buffer, canvas)) => {
-                self.painter.begin(bw as u16, bh as u16, f64::from(scale));
-                self.ui.paint_drag_icon(&mut self.painter, &drag, now);
-                self.painter.finish(canvas);
+                painter.begin(bw as u16, bh as u16, f64::from(scale));
+                view.ui.paint_drag_icon(&mut painter, &drag, now);
+                painter.finish(canvas);
                 if self.format == wl_shm::Format::Argb8888 {
                     for px in canvas.chunks_exact_mut(4) {
                         px.swap(0, 2);
@@ -92,7 +99,7 @@ impl App {
         icon.commit();
         source.start_drag(
             device,
-            self.surface.wl_surface(),
+            view.surface.wl_surface(),
             Some(&icon),
             self.press_serial,
         );
@@ -122,14 +129,14 @@ impl App {
         let Some(offer) = self.drag_offer() else {
             return;
         };
-        let ours = &offer.surface == self.surface.wl_surface();
+        let over = self.view_of(&offer.surface);
+        self.dnd.over = over;
         let mimes = offer.with_mime_types(<[String]>::to_vec);
         let now = self.now();
-        let accepted = if ours {
-            self.ui.drag_motion(Point::new(x, y), &mimes, now)
-        } else {
-            None
-        };
+        let accepted = over.and_then(|id| self.view_mut(id)).and_then(|view| {
+            view.dirty = true;
+            view.ui.drag_motion(Point::new(x, y), &mimes, now)
+        });
         if entered || accepted != self.dnd.accepted {
             let action = if accepted.is_some() {
                 DndAction::Copy
@@ -140,7 +147,6 @@ impl App {
             offer.set_actions(action, action);
             self.dnd.accepted = accepted;
         }
-        self.dirty = true;
     }
 
     /// Положить текст в буфер обмена.
@@ -154,8 +160,13 @@ impl App {
         self.dnd.copied = Some((source, Drag::text(&text)));
     }
 
-    /// Взять текст из буфера обмена — для виджета `target`.
-    pub(super) fn paste(&mut self, target: PasteTarget) {
+    /// Буфер обмена всё ещё наш: никто не положил туда другое.
+    pub fn owns_clipboard(&self) -> bool {
+        self.dnd.copied.is_some()
+    }
+
+    /// Взять текст из буфера обмена — для виджета `target` поверхности `id`.
+    pub(super) fn paste(&mut self, id: SurfaceId, target: PasteTarget) {
         let Some(offer) = self
             .data_device
             .as_ref()
@@ -180,23 +191,26 @@ impl App {
                 return;
             }
         };
-        self.read_pipe(pipe, move |panel, data| {
+        self.read_pipe(pipe, move |shell, data| {
             let Some(data) = data else { return };
             let text = String::from_utf8_lossy(&data);
-            let now = panel.now();
-            let responses: Vec<_> = panel.ui.paste(target, &text, now).into_iter().collect();
-            panel.handle(responses);
-            panel.update_access();
-            panel.dirty = true;
+            let now = shell.now();
+            let Some(view) = shell.view_mut(id) else {
+                return;
+            };
+            let responses: Vec<_> = view.ui.paste(target, &text, now).into_iter().collect();
+            view.access_stale = true;
+            view.dirty = true;
+            shell.handle(id, responses);
         });
     }
 
     /// Прочитать чужую трубу понемногу в цикле событий — и отдать всё
     /// прочитанное `done` (`None` — не вышло или слишком много).
-    fn read_pipe(&self, pipe: ReadPipe, done: impl FnOnce(&mut App, Option<Vec<u8>>) + 'static) {
+    fn read_pipe(&self, pipe: ReadPipe, done: impl FnOnce(&mut Shell, Option<Vec<u8>>) + 'static) {
         let mut data = Vec::new();
         let mut done = Some(done);
-        let inserted = self.loop_handle.insert_source(pipe, move |_, file, panel| {
+        let inserted = self.loop_handle.insert_source(pipe, move |_, file, shell| {
             let mut chunk = [0; 16 * 1024];
             let end = match (&**file).read(&mut chunk) {
                 Ok(0) => Some(Some(std::mem::take(&mut data))),
@@ -225,7 +239,7 @@ impl App {
                 None => PostAction::Continue,
                 Some(data) => {
                     if let Some(done) = done.take() {
-                        done(panel, data);
+                        done(shell, data);
                     }
                     PostAction::Remove
                 }
@@ -236,20 +250,23 @@ impl App {
         }
     }
 
-    /// Данные брошенного дошли целиком.
-    fn dropped(&mut self, target: DropTarget, mime: &str, data: &[u8]) {
+    /// Данные брошенного на поверхность `id` дошли целиком.
+    fn dropped(&mut self, id: SurfaceId, target: DropTarget, mime: &str, data: &[u8]) {
         let now = self.now();
-        let responses: Vec<_> = self
+        let Some(view) = self.view_mut(id) else {
+            return;
+        };
+        let responses: Vec<_> = view
             .ui
             .drop_data(target, mime, data, now)
             .into_iter()
             .collect();
-        self.handle(responses);
-        self.dirty = true;
+        view.dirty = true;
+        self.handle(id, responses);
     }
 }
 
-impl DataDeviceHandler for App {
+impl DataDeviceHandler for Shell {
     fn enter(
         &mut self,
         _: &Connection,
@@ -265,9 +282,11 @@ impl DataDeviceHandler for App {
 
     fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {
         let now = self.now();
-        self.ui.drag_leave(now);
+        if let Some(view) = self.dnd.over.take().and_then(|id| self.view_mut(id)) {
+            view.ui.drag_leave(now);
+            view.dirty = true;
+        }
         self.dnd.accepted = None;
-        self.dirty = true;
     }
 
     fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice, x: f64, y: f64) {
@@ -281,9 +300,12 @@ impl DataDeviceHandler for App {
             return;
         };
         let now = self.now();
-        let target = self.ui.drop_target(now);
-        self.dirty = true;
-        let (Some(target), Some(mime)) = (target, self.dnd.accepted.take()) else {
+        let over = self.dnd.over.take();
+        let target = over.and_then(|id| self.view_mut(id)).and_then(|view| {
+            view.dirty = true;
+            view.ui.drop_target(now)
+        });
+        let (Some(id), Some(target), Some(mime)) = (over, target, self.dnd.accepted.take()) else {
             offer.destroy();
             return;
         };
@@ -295,19 +317,19 @@ impl DataDeviceHandler for App {
                 return;
             }
         };
-        self.read_pipe(pipe, move |panel, data| {
+        self.read_pipe(pipe, move |shell, data| {
             if data.is_some() {
                 offer.finish();
             }
             offer.destroy();
             if let Some(data) = data {
-                panel.dropped(target, &mime, &data);
+                shell.dropped(id, target, &mime, &data);
             }
         });
     }
 }
 
-impl DataOfferHandler for App {
+impl DataOfferHandler for Shell {
     fn source_actions(
         &mut self,
         _: &Connection,
@@ -327,7 +349,7 @@ impl DataOfferHandler for App {
     }
 }
 
-impl DataSourceHandler for App {
+impl DataSourceHandler for Shell {
     fn accept_mime(
         &mut self,
         _: &Connection,

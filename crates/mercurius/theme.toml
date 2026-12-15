@@ -2,33 +2,56 @@
 # ~/.config/mercurius/theme.toml: в ней достаточно того, что меняете, остальное
 # берётся отсюда. Её читают все программы на Mercurius — вид у них один.
 
+# Вид — монохромный, как бумага и тушь: чёрный лист, тёплые светлые чернила
+# разной силы, тонкие линии, почти без цвета. Цвет — только `signal`, для
+# того, что требует внимания (батарея садится, идёт запись).
+#
 # Цвета: "#rrggbb" или с прозрачностью "#rrggbbaa".
 [colors]
-background = "#111115e6"
-surface = "#1d1d24"
-surface-hover = "#2a2a34"
-surface-pressed = "#363642"
-text = "#e8e6e3"
-text-muted = "#9b98a6"
-accent = "#c9a43a"
-accent-text = "#111115"
+# Лист: под панелью и окном.
+background = "#000000"
+# Подложка поля, кнопки, списка — и она же под мышью и нажатая: те же
+# чернила на 5, 10 и 16 %.
+surface = "#0a0a0a"
+surface-hover = "#151413"
+surface-pressed = "#211f1e"
+# Чернила: текст, приглушённый (подписи) и бледный (метки, номера).
+text = "#cdc4ba"
+text-muted = "#958f87"
+text-faint = "#807a73"
+# Главное действие — светлая «кость» с чёрным текстом.
+accent = "#cdc4ba"
+accent-text = "#000000"
 # Рамка вокруг виджета в фокусе, когда работают с клавиатуры.
-focus = "#c9a43a"
-# Выделенный текст в поле ввода.
-selection = "#c9a43a66"
+focus = "#cdc4ba"
+# Выделенный текст в поле ввода, выбранная строка списка.
+selection = "#cdc4ba29"
 # Подложка карточки (группы с .card()) и линия-разделитель.
-card = "#17171d"
-separator = "#2a2a34"
+card = "#0a0a0a"
+separator = "#cdc4ba21"
+# Линии: рамки полей и карточек, и та, что заметнее.
+line = "#cdc4ba42"
+line-strong = "#cdc4ba6b"
+# Единственный цвет: тревога.
+signal = "#ce5e32"
 
 [font]
-# Семейство или список, как в CSS: "Inter, sans-serif".
-family = "sans-serif"
-size = 14.0
+# Семейство или список, как в CSS: "Inter, sans-serif". Чего нет в первом
+# (алхимические знаки ☿ 🜍 🜔), берётся из следующих.
+family = "Space Grotesk, Noto Sans Symbols, Noto Sans Symbols 2, sans-serif"
+size = 13.0
+# Моноширинный: метки, числа, часы, команды.
+mono = "Space Mono, JuliaMono, Noto Sans Symbols, monospace"
+# Заголовки с засечками.
+display = "Fraunces, Noto Sans Symbols, serif"
+# Знаки: алхимия (U+1F700) и прочие символы.
+symbols = "Noto Sans Symbols, Noto Sans Symbols 2, JuliaMono, sans-serif"
 
 [shape]
-radius = 8.0
-padding = 6.0
-spacing = 8.0
+# Углы почти прямые, воздуха много: шаг сетки — 4 точки.
+radius = 2.0
+padding = 8.0
+spacing = 12.0
 
 [icons]
 # Тема значков freedesktop (каталог в /usr/share/icons или
@@ -56,15 +79,25 @@ size = 16.0
 #   progress.move                       полоса
 #   list.scroll                         прокрутка списка
 #   input.hover, input.focus            поле ввода (граница)
+#   launcher.open, launcher.close       лаунчер появляется и прячется
+#   results.move, results.scroll        выбор и прокрутка в списке лаунчера
 #   chip.hover, chip.press, drop.hover  перетаскивание
 # И вид.focus у всего, что берёт фокус, — рамка фокуса: button.focus,
 # toggle.focus, list.focus и так далее.
+# Три скорости: щелчок — 90 мс, сдвиг — 170, перестановка — 210.
 [motion.default]
-duration = 140
+duration = 170
 curve = "ease-out-cubic"
 
+[motion.button]
+duration = 90
+
+# Лаунчер: появляется сдвигом, прячется быстрее.
+[motion."launcher.close"]
+duration = 90
+
 [motion."slider.move"]
-duration = 180
+duration = 210
 
 # Примеры:
 # [motion.default]

@@ -11,6 +11,7 @@ use vello_cpu::kurbo::{Point, Rect};
 
 use crate::{
     paint::Painter,
+    text::TextStyle,
     theme::Rgba,
     widget::{Cx, Grow, Input, Key, KeyName, Response, Widget},
 };
@@ -33,6 +34,11 @@ pub struct TextInput {
     scroll: f64,
     hover: Tween,
     focus: Tween,
+    /// Без подложки и рамки: поле — просто строка текста (лаунчер).
+    plain: bool,
+    text_style: TextStyle,
+    /// Текст задали из программы: курсор — в конец, когда дойдут руки.
+    to_end: bool,
 }
 
 impl TextInput {
@@ -51,7 +57,22 @@ impl TextInput {
             scroll: 0.0,
             hover: Tween::new(0.0),
             focus: Tween::new(0.0),
+            plain: false,
+            text_style: TextStyle::BODY,
+            to_end: false,
         }
+    }
+
+    /// Без подложки и рамки.
+    pub fn plain(mut self) -> Self {
+        self.plain = true;
+        self
+    }
+
+    /// Шрифт поля: крупнее, моноширинный (см. `TextStyle`).
+    pub fn style(mut self, style: TextStyle) -> Self {
+        self.text_style = style;
+        self
     }
 
     /// Растягиваться в ширину, если есть место.
@@ -64,26 +85,32 @@ impl TextInput {
         self.editor.text().to_string()
     }
 
+    /// Новый текст; курсор — в конец.
     pub fn set_text(&mut self, text: &str) {
         self.editor.set_text(text);
         self.scroll = 0.0;
+        self.to_end = true;
     }
 
-    fn style(&mut self, cx: &mut Cx) {
+    fn apply_style(&mut self, cx: &mut Cx) {
         if self.styled {
             return;
         }
         self.styled = true;
         let font = &cx.theme.font;
+        let style = self.text_style;
         self.editor.set_scale(1.0);
         let styles = self.editor.edit_styles();
         styles.insert(StyleProperty::FontFamily(FontFamily::Source(
-            font.family.clone().into(),
+            style.family(font).to_owned().into(),
         )));
-        styles.insert(StyleProperty::FontSize(font.size));
+        styles.insert(StyleProperty::FontSize(font.size * style.scale));
+        styles.insert(StyleProperty::FontWeight(parley::FontWeight::new(
+            style.weight,
+        )));
         styles.insert(StyleProperty::Brush(cx.theme.colors.text));
-        let muted = cx.theme.colors.text_muted;
-        let layout = cx.text(&self.placeholder, muted);
+        let muted = cx.theme.colors.text_faint;
+        let layout = cx.styled(&self.placeholder, style, muted);
         self.line = f64::from(layout.height().ceil());
         self.placeholder_layout = Some(layout);
     }
@@ -96,15 +123,23 @@ impl TextInput {
     /// Где в поле начинается текст: отступ слева, середина по высоте,
     /// минус прокрутка.
     fn origin(&self, rect: Rect, cx: &Cx) -> Point {
-        let pad = cx.theme.shape.padding;
+        let pad = if self.plain {
+            0.0
+        } else {
+            cx.theme.shape.padding
+        };
         Point::new(
             rect.x0 + pad * 2.0 - self.scroll,
             rect.y0 + (rect.height() - self.line) / 2.0,
         )
     }
 
-    fn inner(rect: Rect, cx: &Cx) -> Rect {
-        let pad = cx.theme.shape.padding;
+    fn inner(&self, rect: Rect, cx: &Cx) -> Rect {
+        let pad = if self.plain {
+            0.0
+        } else {
+            cx.theme.shape.padding
+        };
         Rect::new(rect.x0 + pad * 2.0, rect.y0, rect.x1 - pad * 2.0, rect.y1)
     }
 
@@ -131,25 +166,25 @@ impl Widget for TextInput {
         self.placeholder_layout = None;
     }
     fn measure(&mut self, cx: &mut Cx) -> (f64, f64) {
-        self.style(cx);
+        self.apply_style(cx);
         (self.width, self.line + cx.theme.shape.padding * 2.0)
     }
     fn paint(&mut self, cx: &mut Cx, painter: &mut Painter, rect: Rect) {
-        self.style(cx);
+        self.apply_style(cx);
+        if std::mem::take(&mut self.to_end) {
+            self.driver(cx).move_to_text_end();
+        }
         let c = cx.theme.colors.clone();
         let radius = cx.theme.shape.radius;
         let focus = self.focus.value(cx.now);
         let hover = self.hover.value(cx.now);
-        painter.fill(rect, radius, c.surface.mix(c.surface_hover, hover * 0.5));
-        painter.stroke(
-            rect.inset(-0.5),
-            radius,
-            1.0,
-            c.surface_hover.mix(c.accent, focus),
-        );
+        if !self.plain {
+            painter.fill(rect, radius, c.surface.mix(c.surface_hover, hover * 0.5));
+            painter.stroke(rect.inset(-0.5), radius, 1.0, c.line.mix(c.accent, focus));
+        }
 
         // Курсор должен быть виден: длинный текст уезжает влево.
-        let inner = Self::inner(rect, cx);
+        let inner = self.inner(rect, cx);
         let (font_cx, layout_cx) = cx.fonts.contexts();
         let text_width = f64::from(self.editor.layout(font_cx, layout_cx).width());
         if let Some(caret) = self.editor.cursor_geometry(1.5) {
@@ -235,6 +270,9 @@ impl Widget for TextInput {
             _ => None,
         }
     }
+    fn focus_ring(&self) -> bool {
+        !self.plain
+    }
     fn focusable(&self) -> bool {
         true
     }
@@ -246,6 +284,9 @@ impl Widget for TextInput {
     }
     fn key(&mut self, cx: &mut Cx, _: Rect, key: &Key) -> Option<Response> {
         let before = self.text();
+        if std::mem::take(&mut self.to_end) {
+            self.driver(cx).move_to_text_end();
+        }
         // Буфер обмена — до того, как занять шрифты редактором.
         if key.ctrl('c') || key.ctrl('x') {
             if let Some(selected) = self.editor.selected_text() {

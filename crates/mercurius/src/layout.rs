@@ -37,9 +37,11 @@ pub enum Align {
 pub struct Group {
     pub(crate) dir: Dir,
     gap: Option<f64>,
-    padding: Option<f64>,
+    /// Поперёк (слева и справа) и вдоль (сверху и снизу).
+    padding: Option<(f64, f64)>,
     align: Option<Align>,
     grow: bool,
+    share: bool,
     pub(crate) card: bool,
     pub(crate) items: Vec<Item>,
 }
@@ -60,6 +62,7 @@ impl Group {
             padding: None,
             align: None,
             grow: false,
+            share: false,
             card: false,
             items: Vec::new(),
         }
@@ -74,7 +77,14 @@ impl Group {
     /// Отступ внутри по краям. По умолчанию 0, а у корня и карточки —
     /// `padding` из темы.
     pub fn padding(mut self, padding: f64) -> Self {
-        self.padding = Some(padding);
+        self.padding = Some((padding, padding));
+        self
+    }
+
+    /// Отступ слева и справа `x`, сверху и снизу `y`: у панели воздух по
+    /// бокам, а высоту она отдаёт содержимому.
+    pub fn inset(mut self, x: f64, y: f64) -> Self {
+        self.padding = Some((x, y));
         self
     }
 
@@ -88,6 +98,13 @@ impl Group {
     /// Забрать свободное место у родителя.
     pub fn grow(mut self) -> Self {
         self.grow = true;
+        self
+    }
+
+    /// Делить место родителя поровну с такими же соседями, сколько бы ни
+    /// было внутри: края панели одной ширины, и середина — ровно посередине.
+    pub fn share(mut self) -> Self {
+        self.share = true;
         self
     }
 
@@ -143,8 +160,8 @@ pub(crate) fn compute(
         children: vec![Vec::new(); groups.len()],
         // Больше окна виджет не бывает: панель задаёт высоту, не он.
         cap: {
-            let pad = 2.0 * groups[0].padding.unwrap_or(shape.padding);
-            ((size.0 - pad).max(0.0), (size.1 - pad).max(0.0))
+            let (x, y) = groups[0].padding.unwrap_or((shape.padding, shape.padding));
+            ((size.0 - 2.0 * x).max(0.0), (size.1 - 2.0 * y).max(0.0))
         },
     };
     let root = build.group(0, Some(size));
@@ -204,11 +221,12 @@ impl Build<'_> {
             children.push(self.tree.new_leaf(style).expect("лист раскладки"));
         }
         let gap = len(group.gap.unwrap_or(self.shape.spacing));
-        let pad = len(group.padding.unwrap_or(if root.is_some() || group.card {
-            self.shape.padding
+        let (pad_x, pad_y) = group.padding.unwrap_or(if root.is_some() || group.card {
+            (self.shape.padding, self.shape.padding)
         } else {
-            0.0
-        }));
+            (0.0, 0.0)
+        });
+        let (pad_x, pad_y) = (len(pad_x), len(pad_y));
         let align = match group.align.unwrap_or(match group.dir {
             Dir::Row => Align::Center,
             Dir::Column => Align::Stretch,
@@ -229,12 +247,26 @@ impl Build<'_> {
                 height: gap,
             },
             padding: taffy::Rect {
-                left: pad,
-                right: pad,
-                top: pad,
-                bottom: pad,
+                left: pad_x,
+                right: pad_x,
+                top: pad_y,
+                bottom: pad_y,
             },
-            flex_grow: if group.grow { 1.0 } else { 0.0 },
+            flex_grow: if group.grow || group.share { 1.0 } else { 0.0 },
+            flex_basis: if group.share {
+                Dimension::length(0.0)
+            } else {
+                Dimension::auto()
+            },
+            // Поровну — значит поровну, даже если внутри тесно.
+            min_size: if group.share {
+                Size {
+                    width: LengthPercentageAuto::length(0.0),
+                    height: LengthPercentageAuto::length(0.0),
+                }
+            } else {
+                Size::auto()
+            },
             size: match root {
                 Some((w, h)) => Size {
                     width: Dimension::length(w as f32),
@@ -367,6 +399,30 @@ mod tests {
         assert_eq!(line.y0, a.y1 + 8.0);
         assert_eq!(slider.y0, line.y1 + 8.0);
         assert_eq!((slider.x0, slider.x1), (6.0, 294.0));
+    }
+
+    #[test]
+    fn shared_groups_split_evenly_whatever_inside() {
+        // Ряд из трёх «поровну»: в первом широкий виджет, в третьем — нет.
+        let mut root = Group::row().inset(10.0, 0.0).gap(0.0);
+        root.items = vec![Item::Group(1), Item::Group(2), Item::Group(3)];
+        let mut left = Group::row().share();
+        left.items = vec![Item::Widget(0)];
+        let mut middle = Group::row().share();
+        middle.items = vec![Item::Spacer, Item::Widget(1), Item::Spacer];
+        let right = Group::row().share();
+        let groups = [root, left, middle, right];
+        let placed = compute(
+            &groups,
+            &[(200.0, 20.0), (40.0, 20.0)],
+            &[Grow::NONE, Grow::NONE],
+            &shape(),
+            (320.0, 30.0),
+        );
+        let widths: Vec<f64> = placed.groups[1..].iter().map(|r| r.width()).collect();
+        assert_eq!(widths, vec![100.0, 100.0, 100.0]);
+        // Середина — ровно посередине окна.
+        assert_eq!(placed.widgets[1].center().x, 160.0);
     }
 
     #[test]

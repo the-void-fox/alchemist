@@ -363,14 +363,16 @@ mod tests {
         let items = (0..20)
             .map(|i| ListItem::new(&format!("строка {i}")).detail("деталь"))
             .collect();
-        let mut ui = Ui::new(Theme::default(), "test").root(Group::column());
+        let theme = Theme::default();
+        let pad = theme.shape.padding;
+        let mut ui = Ui::new(theme, "test").root(Group::column());
         ui.push(List::new("files", "Файлы", items).rows(4));
         // Места — ровно на четыре строки.
         let row = {
             ui.access_tree(T);
             ui.get_mut::<List>("files").unwrap().row
         };
-        ui.resize(300.0, row * 4.0 + 12.0);
+        ui.resize(300.0, row * 4.0 + 2.0 * pad);
         ui.keyboard_focus(true, T);
         ui
     }
