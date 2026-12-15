@@ -238,8 +238,8 @@ impl CirclePlan {
             orbits,
             glyph_r: rng.range(0.55, 0.85),
             glyph_speed: rng.range(-0.015, 0.015),
-            glyphs: rng.pick(SETS),
-            center: rng.pick(CENTERS),
+            glyphs: *rng.pick(SETS),
+            center: *rng.pick(CENTERS),
         }
     }
 
@@ -337,7 +337,7 @@ impl EmblemPlan {
             square_phase: rng.unit() * TAU,
             square_speed: -speed * rng.range(1.2, 1.8),
             ticks: *rng.pick(&[72, 120, 144]),
-            center: rng.pick(CENTERS),
+            center: *rng.pick(CENTERS),
         }
     }
 
@@ -369,7 +369,7 @@ impl Drawing {
         };
         Self {
             plan,
-            motto: rng.pick(MOTTOS),
+            motto: *rng.pick(MOTTOS),
         }
     }
 
