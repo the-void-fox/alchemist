@@ -1,0 +1,665 @@
+//! Уведомления: сервер org.freedesktop.Notifications на шине сеанса и
+//! карточки в углу экрана, каждая — своей поверхностью поверх окон (под
+//! мышью и клавиатурой не мешают остальному экрану). Новая — сверху,
+//! старые съезжают; закрылась — подтягиваются.
+//!
+//! `mercurius notify` — сервер; `mercurius notify send ЗАГОЛОВОК [ТЕКСТ]` —
+//! прислать уведомление (проверить), `dismiss` — закрыть все, `dnd
+//! [on|off|toggle]` — «не беспокоить»: карточки не показываются, кроме
+//! критических.
+
+mod card;
+
+use std::{
+    collections::HashMap,
+    io::{BufRead, BufReader, Write},
+    os::unix::net::{UnixListener, UnixStream},
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
+    time::Duration,
+};
+
+use anyhow::{Context, Result, bail};
+use mercurius::{
+    config::Layers,
+    layout::Group,
+    shell::{Button, Edges, KeyboardMode, LayerSpec, Level, Program, Shell, Spec, SurfaceId, run},
+    text::Fonts,
+    theme::ThemeSource,
+    ui::Ui,
+    widget::Response,
+};
+use serde::Deserialize;
+use tracing::{info, warn};
+use vello_cpu::kurbo::Point;
+use zbus::zvariant::{OwnedValue, Value};
+
+use self::card::{Card, Note};
+use crate::clock;
+
+const BUILTIN: &str = include_str!("../../notify.toml");
+const PATH: &str = "/org/freedesktop/Notifications";
+const IFACE: &str = "org.freedesktop.Notifications";
+
+const CONFIG: u64 = 1;
+/// Таймер карточки: `EXPIRE | id`.
+const EXPIRE: u64 = 1 << 40;
+/// Закрыть поверхность после анимации: `GONE | id`.
+const GONE: u64 = 2 << 40;
+
+/// Почему закрылось (по спецификации).
+#[derive(Clone, Copy)]
+enum Reason {
+    Expired = 1,
+    Dismissed = 2,
+    Closed = 3,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct Config {
+    width: u32,
+    position: Position,
+    /// От края экрана: по вертикали и по горизонтали.
+    margin: [i32; 2],
+    gap: i32,
+    timeout: f64,
+    critical_timeout: f64,
+    max: usize,
+    icons: bool,
+    do_not_disturb: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+enum Position {
+    TopRight,
+    TopLeft,
+    Top,
+    BottomRight,
+    BottomLeft,
+    Bottom,
+}
+
+impl Position {
+    fn top(self) -> bool {
+        matches!(self, Self::TopRight | Self::TopLeft | Self::Top)
+    }
+    fn edges(self) -> Edges {
+        let (top, bottom) = if self.top() {
+            (true, false)
+        } else {
+            (false, true)
+        };
+        let left = matches!(self, Self::TopLeft | Self::BottomLeft);
+        let right = matches!(self, Self::TopRight | Self::BottomRight);
+        Edges {
+            top,
+            bottom,
+            left,
+            right,
+        }
+    }
+}
+
+/// Что приходит в главный поток.
+enum Incoming {
+    Show(Note),
+    Close(u32),
+    Dismiss,
+    Dnd(Option<bool>),
+}
+
+/// Сервер на шине: отдаёт всё главному потоку.
+struct Server {
+    sender: mercurius::shell::Sender,
+    next: Arc<AtomicU32>,
+    config: Arc<std::sync::Mutex<Config>>,
+}
+
+fn hint_str(hints: &HashMap<String, OwnedValue>, key: &str) -> Option<String> {
+    match &**hints.get(key)? {
+        Value::Str(s) => Some(s.to_string()),
+        _ => None,
+    }
+}
+
+fn hint_u8(hints: &HashMap<String, OwnedValue>, key: &str) -> Option<u8> {
+    match &**hints.get(key)? {
+        Value::U8(v) => Some(*v),
+        Value::U32(v) => u8::try_from(*v).ok(),
+        Value::I32(v) => u8::try_from(*v).ok(),
+        _ => None,
+    }
+}
+
+#[zbus::interface(name = "org.freedesktop.Notifications")]
+impl Server {
+    #[allow(clippy::too_many_arguments)]
+    fn notify(
+        &self,
+        app_name: String,
+        replaces_id: u32,
+        app_icon: String,
+        summary: String,
+        body: String,
+        actions: Vec<String>,
+        hints: HashMap<String, OwnedValue>,
+        expire_timeout: i32,
+    ) -> u32 {
+        let id = if replaces_id != 0 {
+            replaces_id
+        } else {
+            self.next.fetch_add(1, Ordering::Relaxed)
+        };
+        let config = self.config.lock().map(|c| c.clone()).ok();
+        let critical = hint_u8(&hints, "urgency") == Some(2);
+        let seconds = |s: f64| (s > 0.0).then(|| Duration::from_secs_f64(s));
+        let timeout = match expire_timeout {
+            0 => None,
+            ms if ms > 0 => Some(Duration::from_millis(ms as u64)),
+            _ => config.as_ref().and_then(|c| {
+                if critical {
+                    seconds(c.critical_timeout)
+                } else {
+                    seconds(c.timeout)
+                }
+            }),
+        };
+        let icons = config.as_ref().is_none_or(|c| c.icons);
+        let icon = if !icons {
+            String::new()
+        } else if !app_icon.is_empty() {
+            app_icon
+        } else {
+            hint_str(&hints, "image-path")
+                .or_else(|| hint_str(&hints, "image_path"))
+                .or_else(|| hint_str(&hints, "desktop-entry"))
+                .unwrap_or_default()
+        };
+        let pairs: Vec<(String, String)> = actions
+            .chunks_exact(2)
+            .map(|p| (p[0].clone(), card::plain(&p[1])))
+            .collect();
+        let default_action = pairs.iter().any(|(k, _)| k == "default");
+        let t = clock::now();
+        let note = Note {
+            id,
+            app: if app_name.is_empty() {
+                "—".into()
+            } else {
+                app_name
+            },
+            icon: icon
+                .strip_prefix("file://")
+                .map_or(icon.clone(), String::from),
+            summary: card::plain(&summary),
+            body: card::plain(&body),
+            actions: pairs
+                .into_iter()
+                .filter(|(k, _)| k != "default")
+                .take(3)
+                .collect(),
+            default_action,
+            critical,
+            timeout,
+            time: format!("{:02}:{:02}", t.hour, t.minute),
+        };
+        let _ = self.sender.send(Box::new(Incoming::Show(note)));
+        id
+    }
+
+    fn close_notification(&self, id: u32) {
+        let _ = self.sender.send(Box::new(Incoming::Close(id)));
+    }
+
+    fn get_capabilities(&self) -> Vec<String> {
+        ["body", "actions", "icon-static"]
+            .map(String::from)
+            .to_vec()
+    }
+
+    fn get_server_information(&self) -> (String, String, String, String) {
+        (
+            "Mercurius".into(),
+            "Alchemist".into(),
+            env!("CARGO_PKG_VERSION").into(),
+            "1.2".into(),
+        )
+    }
+}
+
+struct Shown {
+    id: u32,
+    surface: SurfaceId,
+    height: i32,
+    /// Уходит: ждёт конца анимации.
+    leaving: bool,
+}
+
+struct Notify {
+    config: Config,
+    shared: Arc<std::sync::Mutex<Config>>,
+    layers: Layers,
+    bus: Option<zbus::blocking::Connection>,
+    fonts: Fonts,
+    /// Новые — в начале.
+    shown: Vec<Shown>,
+    dnd: bool,
+    next: Arc<AtomicU32>,
+}
+
+fn socket() -> Option<PathBuf> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
+    let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-0".into());
+    Some(PathBuf::from(dir).join(format!("mercurius-notify.{display}.sock")))
+}
+
+pub fn main(args: &[String], theme_path: Option<PathBuf>) -> Result<()> {
+    match args.first().map(String::as_str) {
+        None => {}
+        Some("send") => {
+            let summary = args.get(1).context("send ЗАГОЛОВОК [ТЕКСТ]")?;
+            let body = args.get(2).map_or("", String::as_str);
+            return send(summary, body);
+        }
+        Some(verb @ ("dismiss" | "dnd")) => {
+            let path = socket().context("нет XDG_RUNTIME_DIR")?;
+            let mut stream = UnixStream::connect(&path)
+                .with_context(|| format!("сервер уведомлений не запущен ({})", path.display()))?;
+            let arg = args.get(1).map_or("toggle", String::as_str);
+            let line = if verb == "dnd" {
+                format!("dnd {arg}\n")
+            } else {
+                "dismiss\n".into()
+            };
+            stream.write_all(line.as_bytes())?;
+            return Ok(());
+        }
+        Some(other) => bail!("уведомления: непонятный аргумент «{other}»; см. mercurius --help"),
+    }
+    let source = ThemeSource::new(theme_path);
+    let theme = source.load()?;
+    let layers = Layers::new("notify.toml", BUILTIN);
+    let config: Config = layers.load()?;
+    let notify = Notify {
+        dnd: config.do_not_disturb,
+        shared: Arc::new(std::sync::Mutex::new(config.clone())),
+        config,
+        layers,
+        bus: None,
+        fonts: Fonts::new(),
+        shown: Vec::new(),
+        next: Arc::new(AtomicU32::new(1)),
+    };
+    run(notify, theme, Some(source))
+}
+
+/// Прислать уведомление, как любая программа.
+fn send(summary: &str, body: &str) -> Result<()> {
+    let bus = zbus::blocking::Connection::session().context("шина сеанса")?;
+    let hints: HashMap<&str, Value> = HashMap::new();
+    let reply = bus.call_method(
+        Some(IFACE),
+        PATH,
+        Some(IFACE),
+        "Notify",
+        &(
+            "mercurius",
+            0u32,
+            "",
+            summary,
+            body,
+            Vec::<&str>::new(),
+            hints,
+            -1i32,
+        ),
+    )?;
+    let id: u32 = reply.body().deserialize()?;
+    println!("{id}");
+    Ok(())
+}
+
+impl Notify {
+    fn connect(&mut self, shell: &Shell) -> Result<()> {
+        let server = Server {
+            sender: shell.sender(),
+            next: self.next.clone(),
+            config: self.shared.clone(),
+        };
+        let bus = zbus::blocking::connection::Builder::session()?
+            .name(IFACE)?
+            .serve_at(PATH, server)?
+            .build()
+            .context("имя org.freedesktop.Notifications занято другим сервером уведомлений?")?;
+        info!("уведомления: слушаю на шине сеанса");
+        self.bus = Some(bus);
+        Ok(())
+    }
+
+    fn listen(&self, shell: &Shell) -> Result<()> {
+        let path = socket().context("нет XDG_RUNTIME_DIR")?;
+        let _ = std::fs::remove_file(&path);
+        let listener =
+            UnixListener::bind(&path).with_context(|| format!("сокет {}", path.display()))?;
+        let sender = shell.sender();
+        std::thread::Builder::new()
+            .name("notify-socket".into())
+            .spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    let mut line = String::new();
+                    if BufReader::new(stream).read_line(&mut line).is_err() {
+                        continue;
+                    }
+                    let incoming = match line.split_whitespace().collect::<Vec<_>>()[..] {
+                        ["dismiss"] => Incoming::Dismiss,
+                        ["dnd", "on"] => Incoming::Dnd(Some(true)),
+                        ["dnd", "off"] => Incoming::Dnd(Some(false)),
+                        ["dnd", ..] => Incoming::Dnd(None),
+                        _ => continue,
+                    };
+                    if sender.send(Box::new(incoming)).is_err() {
+                        return;
+                    }
+                }
+            })?;
+        Ok(())
+    }
+
+    fn signal(&self, name: &str, body: &(impl serde::Serialize + zbus::zvariant::DynamicType)) {
+        if let Some(bus) = &self.bus
+            && let Err(e) = bus.emit_signal(None::<&str>, PATH, IFACE, name, body)
+        {
+            warn!("уведомления: сигнал {name}: {e}");
+        }
+    }
+
+    fn show(&mut self, shell: &mut Shell, note: Note) {
+        if self.dnd && !note.critical {
+            return;
+        }
+        let now = shell.now();
+        let width = f64::from(self.config.width);
+        let height = card::height(&mut self.fonts, shell.theme(), &note, width).ceil() as i32;
+        let id = note.id;
+        let timeout = note.timeout;
+        // Заменить на месте: то же уведомление обновилось.
+        if let Some(i) = self.shown.iter().position(|s| s.id == id && !s.leaving) {
+            let surface = self.shown[i].surface;
+            if let Some(card) = shell.ui(surface).and_then(|ui| ui.get_mut::<Card>("card")) {
+                card.set_note(note);
+            }
+            self.shown[i].height = height;
+            shell.resize(surface, self.config.width, height as u32);
+            self.restack(shell);
+        } else {
+            let mut ui = Ui::new(shell.theme().clone(), "Уведомление")
+                .root(Group::column().padding(0.0).gap(0.0))
+                .frame();
+            ui.push(Card::new("card", note));
+            let motion = shell.theme().motion("notification", "open", "notification");
+            ui.set_revealed(0.0);
+            let rise = if self.config.position.top() {
+                -10.0
+            } else {
+                10.0
+            };
+            ui.reveal(1.0, rise, &motion, now);
+            let spec = LayerSpec {
+                namespace: "mercurius-notification".into(),
+                level: Level::Overlay,
+                edges: self.config.position.edges(),
+                width: self.config.width,
+                height: height as u32,
+                exclusive: 0,
+                margin: [0; 4],
+                keyboard: KeyboardMode::None,
+                output: None,
+            };
+            match shell.open(Spec::Layer(spec), ui) {
+                Ok(surface) => self.shown.insert(
+                    0,
+                    Shown {
+                        id,
+                        surface,
+                        height,
+                        leaving: false,
+                    },
+                ),
+                Err(e) => {
+                    warn!("уведомление не показать: {e:#}");
+                    return;
+                }
+            }
+            // Лишние — самые старые — уходят.
+            let alive: Vec<u32> = self
+                .shown
+                .iter()
+                .filter(|s| !s.leaving)
+                .map(|s| s.id)
+                .collect();
+            for &old in alive.iter().skip(self.config.max.max(1)) {
+                self.close(shell, old, Reason::Expired);
+            }
+            self.restack(shell);
+        }
+        if let Some(t) = timeout {
+            shell.after(t, EXPIRE | u64::from(id));
+        }
+    }
+
+    /// Расставить карточки одну под другой.
+    fn restack(&mut self, shell: &mut Shell) {
+        let [vertical, horizontal] = self.config.margin;
+        let top = self.config.position.top();
+        let mut offset = vertical;
+        for s in &self.shown {
+            let margin = if top {
+                [offset, horizontal, 0, horizontal]
+            } else {
+                [0, horizontal, offset, horizontal]
+            };
+            shell.set_margin(s.surface, margin);
+            if !s.leaving {
+                offset += s.height + self.config.gap;
+            }
+        }
+    }
+
+    fn close(&mut self, shell: &mut Shell, id: u32, reason: Reason) {
+        let Some(s) = self.shown.iter_mut().find(|s| s.id == id && !s.leaving) else {
+            return;
+        };
+        s.leaving = true;
+        let surface = s.surface;
+        let now = shell.now();
+        let motion = shell
+            .theme()
+            .motion("notification", "close", "notification");
+        let duration = if motion.enabled {
+            motion.duration
+        } else {
+            Duration::ZERO
+        };
+        if let Some(ui) = shell.ui(surface) {
+            ui.reveal(0.0, 0.0, &motion, now);
+        }
+        shell.after(duration + Duration::from_millis(16), GONE | u64::from(id));
+        self.signal("NotificationClosed", &(id, reason as u32));
+        self.restack(shell);
+    }
+
+    fn by_surface(&self, surface: SurfaceId) -> Option<u32> {
+        self.shown
+            .iter()
+            .find(|s| s.surface == surface && !s.leaving)
+            .map(|s| s.id)
+    }
+}
+
+impl Program for Notify {
+    fn start(&mut self, shell: &mut Shell) {
+        for watch in self.layers.watch() {
+            shell.watch(watch, CONFIG);
+        }
+        if let Err(e) = self.connect(shell) {
+            warn!("уведомления: {e:#}");
+            shell.exit();
+            return;
+        }
+        if let Err(e) = self.listen(shell) {
+            warn!("уведомления: {e:#}");
+        }
+    }
+
+    fn response(&mut self, shell: &mut Shell, surface: SurfaceId, _: &str, response: Response) {
+        let Some(id) = self.by_surface(surface) else {
+            return;
+        };
+        let note = self
+            .shown
+            .iter()
+            .find(|s| s.id == id)
+            .and_then(|s| shell.ui(s.surface))
+            .and_then(|ui| ui.get_mut::<Card>("card"))
+            .map(|c| c.note().clone());
+        let Some(note) = note else { return };
+        match response {
+            Response::Clicked => {
+                if note.default_action {
+                    self.signal("ActionInvoked", &(id, "default"));
+                }
+                self.close(shell, id, Reason::Dismissed);
+            }
+            Response::Selected(i) => {
+                if let Some((key, _)) = note.actions.get(i) {
+                    self.signal("ActionInvoked", &(id, key.as_str()));
+                }
+                self.close(shell, id, Reason::Dismissed);
+            }
+            _ => {}
+        }
+    }
+
+    fn click(&mut self, shell: &mut Shell, surface: SurfaceId, _: Point, button: Button) {
+        match button {
+            // Правой — закрыть, не делая ничего.
+            Button::Right => {
+                if let Some(id) = self.by_surface(surface) {
+                    self.close(shell, id, Reason::Dismissed);
+                }
+            }
+            // Средней — закрыть все.
+            Button::Middle => {
+                let ids: Vec<u32> = self.shown.iter().map(|s| s.id).collect();
+                for id in ids {
+                    self.close(shell, id, Reason::Dismissed);
+                }
+            }
+        }
+    }
+
+    fn closed(&mut self, shell: &mut Shell, surface: SurfaceId) {
+        shell.close(surface);
+        self.shown.retain(|s| s.surface != surface);
+        self.restack(shell);
+    }
+
+    fn timer(&mut self, shell: &mut Shell, token: u64) {
+        let id = (token & 0xffff_ffff) as u32;
+        if token & !0xffff_ffff == EXPIRE {
+            let Some(s) = self.shown.iter().find(|s| s.id == id && !s.leaving) else {
+                return;
+            };
+            // Мышь над карточкой — пусть читают.
+            let hovered = shell
+                .ui(s.surface)
+                .and_then(|ui| ui.get_mut::<Card>("card"))
+                .is_some_and(|c| c.hovered());
+            if hovered {
+                shell.after(Duration::from_secs(1), token);
+            } else {
+                self.close(shell, id, Reason::Expired);
+            }
+        } else if token & !0xffff_ffff == GONE
+            && let Some(i) = self.shown.iter().position(|s| s.id == id && s.leaving)
+        {
+            let s = self.shown.remove(i);
+            shell.close(s.surface);
+            self.restack(shell);
+        }
+    }
+
+    fn message(&mut self, shell: &mut Shell, message: Box<dyn std::any::Any + Send>) {
+        let Ok(incoming) = message.downcast::<Incoming>() else {
+            return;
+        };
+        match *incoming {
+            Incoming::Show(note) => self.show(shell, note),
+            Incoming::Close(id) => self.close(shell, id, Reason::Closed),
+            Incoming::Dismiss => {
+                let ids: Vec<u32> = self.shown.iter().map(|s| s.id).collect();
+                for id in ids {
+                    self.close(shell, id, Reason::Dismissed);
+                }
+            }
+            Incoming::Dnd(to) => {
+                self.dnd = to.unwrap_or(!self.dnd);
+                info!(
+                    "уведомления: не беспокоить — {}",
+                    if self.dnd { "да" } else { "нет" }
+                );
+            }
+        }
+    }
+
+    fn watched(&mut self, _: &mut Shell, token: u64) {
+        if token != CONFIG {
+            return;
+        }
+        match self.layers.load::<Config>() {
+            Ok(config) => {
+                info!("уведомления: настройки перечитаны");
+                if let Ok(mut shared) = self.shared.lock() {
+                    *shared = config.clone();
+                }
+                self.dnd = config.do_not_disturb;
+                self.config = config;
+            }
+            Err(e) => warn!("уведомления: настройки не перечитать: {e:#}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtin_config_parses() {
+        let config: Config = Layers::with_user(BUILTIN, PathBuf::from("/nonexistent"))
+            .load()
+            .unwrap();
+        assert!(config.width >= 200 && config.max >= 1);
+        assert_eq!(config.position.edges().top, config.position.top());
+    }
+
+    #[test]
+    fn hints_are_read() {
+        let mut hints = HashMap::new();
+        hints.insert("urgency".to_string(), OwnedValue::from(2u8));
+        hints.insert(
+            "image-path".to_string(),
+            OwnedValue::try_from(Value::from("/tmp/x.png")).unwrap(),
+        );
+        assert_eq!(hint_u8(&hints, "urgency"), Some(2));
+        assert_eq!(
+            hint_str(&hints, "image-path").as_deref(),
+            Some("/tmp/x.png")
+        );
+        assert_eq!(hint_str(&hints, "nope"), None);
+    }
+}

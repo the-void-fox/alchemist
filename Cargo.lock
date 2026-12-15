@@ -1646,9 +1646,11 @@ dependencies = [
  "accesskit",
  "accesskit_unix",
  "anyhow",
+ "libc",
  "parley",
  "sal",
  "serde",
+ "serde_json",
  "smithay-client-toolkit 0.21.1",
  "taffy",
  "toml",
@@ -1657,6 +1659,7 @@ dependencies = [
  "transmutatio",
  "usvg",
  "vello_cpu",
+ "zbus",
 ]
 
 [[package]]

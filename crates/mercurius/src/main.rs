@@ -1,5 +1,19 @@
 //! `mercurius` — программы на Mercurius в одном бинаре, как busybox: одна
-//! копия кода на диске и в памяти. Пока роли две: `demo` и `gallery`.
+//! копия кода на диске и в памяти. Роли: `bar` (панель), `launcher`,
+//! `wallpaper` (обои), `notify` (уведомления), `demo` и `gallery`.
+
+#[cfg(any(feature = "bar", feature = "launcher"))]
+mod alchemist;
+#[cfg(feature = "bar")]
+mod bar;
+#[cfg(any(feature = "bar", feature = "wallpaper", feature = "notify"))]
+mod clock;
+#[cfg(feature = "launcher")]
+mod launcher;
+#[cfg(feature = "notify")]
+mod notify;
+#[cfg(feature = "wallpaper")]
+mod wallpaper;
 
 use std::path::PathBuf;
 
@@ -18,6 +32,18 @@ use mercurius::{
 
 const HELP: &str = "\
 mercurius — виджеты для Wayland
+
+  mercurius launcher [toggle|show|hide] [--query СТРОКА]
+                                            лаунчер: открыть или закрыть
+                                            (у демона, если он запущен)
+  mercurius launcher --daemon               демон лаунчера: держится
+                                            спрятанным, открывается сразу
+  mercurius bar                             панель на каждом мониторе
+  mercurius wallpaper                       обои на каждом мониторе
+  mercurius notify                          сервер уведомлений
+  mercurius notify send ЗАГОЛОВОК [ТЕКСТ]   прислать уведомление
+  mercurius notify dismiss                  закрыть все
+  mercurius notify dnd [on|off|toggle]      не беспокоить
 
   mercurius demo [--theme ПУТЬ] [--bottom]   панель-образец: кнопка, поле,
                                              ползунок, перетаскивание (хоть
@@ -49,12 +75,27 @@ fn main() -> Result<()> {
     let role = args.next();
     let mut theme = None;
     let mut bottom = false;
+    let mut rest = Vec::new();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--theme" => theme = args.next().map(PathBuf::from),
             "--bottom" => bottom = true,
-            other => bail!("непонятный аргумент «{other}»; см. mercurius --help"),
+            _ => rest.push(arg),
         }
+    }
+    match role.as_deref() {
+        #[cfg(feature = "launcher")]
+        Some("launcher") => return launcher::main(&rest, theme),
+        #[cfg(feature = "bar")]
+        Some("bar") => return bar::main(&rest, theme),
+        #[cfg(feature = "wallpaper")]
+        Some("wallpaper") => return wallpaper::main(&rest, theme),
+        #[cfg(feature = "notify")]
+        Some("notify") => return notify::main(&rest, theme),
+        _ => {}
+    }
+    if let Some(other) = rest.first() {
+        bail!("непонятный аргумент «{other}»; см. mercurius --help");
     }
     let source = ThemeSource::new(theme);
     match role.as_deref() {

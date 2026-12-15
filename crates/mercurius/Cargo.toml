@@ -21,3 +21,53 @@ anyhow = "1.0.105"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 usvg = { version = "0.51", default-features = false }
+serde_json = "1.0.157"
+libc = "0.2.191"
+# Сервер уведомлений: тот же zbus, что уже тянет accesskit_unix.
+zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"], optional = true }
+
+# Плагины оболочки: роли и их источники и модули. Невыбранное не
+# собирается; включённое выключается ещё и в настройках роли.
+[features]
+default = [
+    "launcher",
+    "launcher-apps",
+    "launcher-calc",
+    "launcher-run",
+    "launcher-windows",
+    "launcher-power",
+    "launcher-symbols",
+    "bar",
+    "bar-workspaces",
+    "bar-title",
+    "bar-clock",
+    "bar-keyboard",
+    "bar-audio",
+    "bar-battery",
+    "bar-network",
+    "bar-system",
+    "wallpaper",
+    "notify",
+]
+# Лаунчер (mercurius launcher) и его источники.
+launcher = []
+launcher-apps = ["launcher"]
+launcher-calc = ["launcher"]
+launcher-run = ["launcher"]
+launcher-windows = ["launcher"]
+launcher-power = ["launcher"]
+launcher-symbols = ["launcher"]
+# Панель (mercurius bar) и её модули.
+bar = []
+bar-workspaces = ["bar"]
+bar-title = ["bar"]
+bar-clock = ["bar"]
+bar-keyboard = ["bar"]
+bar-audio = ["bar"]
+bar-battery = ["bar"]
+bar-network = ["bar"]
+bar-system = ["bar"]
+# Обои (mercurius wallpaper): рисунок, картинка или цвет.
+wallpaper = []
+# Уведомления (mercurius notify): сервер org.freedesktop.Notifications.
+notify = ["dep:zbus"]
