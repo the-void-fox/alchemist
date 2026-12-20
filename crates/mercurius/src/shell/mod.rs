@@ -66,6 +66,7 @@ use smithay_client_toolkit::{
     shm::{Shm, ShmHandler, slot::SlotPool},
 };
 use tracing::{debug, trace, warn};
+use transmutatio::{Motion, Tween};
 use vello_cpu::kurbo::Point;
 
 use crate::{
@@ -373,6 +374,75 @@ struct View {
     /// Диктору — новое дерево, когда дойдут руки.
     access_stale: bool,
     access: accesskit_unix::Adapter,
+    /// Отступы слоя от краёв; у окон их нет.
+    margin: Option<Margin>,
+}
+
+/// Отступы слоя (сверху, справа, снизу, слева), которые могут ехать к
+/// новым ([`Shell::slide_margin`]): с каждым кадром композитору уходят
+/// нынешние.
+struct Margin {
+    sides: [Tween; 4],
+    /// Что последним отдано слою.
+    sent: [i32; 4],
+    /// Едут: нужен следующий кадр, даже если картинка та же.
+    sliding: bool,
+}
+
+impl Margin {
+    fn at(margin: [i32; 4]) -> Self {
+        Self {
+            sides: margin.map(|m| Tween::new(f64::from(m))),
+            sent: margin,
+            sliding: false,
+        }
+    }
+
+    /// Ехать к `margin` анимацией `motion`. Туда уже едут — ничего.
+    fn go(&mut self, margin: [i32; 4], motion: &Motion, now: Duration) {
+        let same = (self.sides.iter())
+            .zip(margin)
+            .all(|(side, to)| side.target() == f64::from(to));
+        if same {
+            return;
+        }
+        for (side, to) in self.sides.iter_mut().zip(margin) {
+            side.go(f64::from(to), motion, now);
+        }
+        self.sliding = true;
+    }
+
+    /// Отступы к мгновению `now`: `Some` — не те, что отданы слою (их
+    /// надо отдать). Доехали — `sliding` гаснет.
+    fn step(&mut self, now: Duration) -> Option<[i32; 4]> {
+        let at = self.sides.map(|t| t.value(now).round() as i32);
+        let mut moving = false;
+        for side in &mut self.sides {
+            moving |= side.moving(now);
+        }
+        self.sliding = moving;
+        (at != self.sent).then(|| {
+            self.sent = at;
+            at
+        })
+    }
+}
+
+impl View {
+    /// Нужен кадр: картинка устарела или едут отступы.
+    fn wants_frame(&self) -> bool {
+        self.dirty || self.region.is_some() || self.margin.as_ref().is_some_and(|m| m.sliding)
+    }
+
+    /// Отдать слою отступы к мгновению `now`, если они едут.
+    fn slide(&mut self, now: Duration) {
+        if let (Surface::Layer(layer), Some(margin)) = (&self.surface, &mut self.margin)
+            && margin.sliding
+            && let Some([top, right, bottom, left]) = margin.step(now)
+        {
+            layer.set_margin(top, right, bottom, left);
+        }
+    }
 }
 
 /// Связь программы с композитором: поверхности, мышь, клавиатура,
@@ -661,7 +731,7 @@ impl Shell {
         let id = SurfaceId(self.next_id);
         self.next_id += 1;
         let wl_surface = self.compositor.create_surface(&self.qh);
-        let (surface, width, height) = match spec {
+        let (surface, width, height, margin) = match spec {
             Spec::Layer(spec) => {
                 let shell = (self.layer_shell.as_ref())
                     .context("композитор не умеет панели (layer-shell)")?;
@@ -701,7 +771,8 @@ impl Shell {
                     KeyboardMode::Exclusive => KeyboardInteractivity::Exclusive,
                 });
                 layer.commit();
-                (Surface::Layer(layer), spec.width, spec.height)
+                let margin = Margin::at(spec.margin);
+                (Surface::Layer(layer), spec.width, spec.height, Some(margin))
             }
             Spec::Window(spec) => {
                 let xdg =
@@ -713,7 +784,7 @@ impl Shell {
                 window.set_app_id(spec.app_id);
                 window.set_min_size(Some((160, 80)));
                 window.commit();
-                (Surface::Window(window), spec.width, spec.height)
+                (Surface::Window(window), spec.width, spec.height, None)
             }
         };
         let access = accesskit_unix::Adapter::new(
@@ -738,6 +809,7 @@ impl Shell {
             scratch: Vec::new(),
             access_stale: true,
             access,
+            margin,
         });
         Ok(id)
     }
@@ -801,16 +873,31 @@ impl Shell {
         }
     }
 
-    /// Сдвинуть слой от края: отступы сверху, справа, снизу, слева
-    /// (уведомления съезжают, когда соседнее закрылось).
+    /// Сдвинуть слой от края сразу: отступы сверху, справа, снизу, слева.
     pub fn set_margin(&mut self, id: SurfaceId, margin: [i32; 4]) {
         let Some(view) = self.view_mut(id) else {
             return;
         };
         if let Surface::Layer(layer) = &view.surface {
+            view.margin = Some(Margin::at(margin));
             let [top, right, bottom, left] = margin;
             layer.set_margin(top, right, bottom, left);
             layer.commit();
+        }
+    }
+
+    /// Сдвинуть слой от края плавно, анимацией `motion` (уведомления
+    /// съезжают, когда соседнее закрылось): отступы меняются с каждым
+    /// кадром, картинка при этом не перерисовывается. Выключенная анимация
+    /// — сразу.
+    pub fn slide_margin(&mut self, id: SurfaceId, margin: [i32; 4], motion: &Motion) {
+        let now = self.now();
+        let Some(view) = self.view_mut(id) else {
+            return;
+        };
+        // Первый шаг — после этого витка цикла (`flush`), дальше — по кадрам.
+        if let Some(m) = &mut view.margin {
+            m.go(margin, motion, now);
         }
     }
 
@@ -877,7 +964,7 @@ impl Shell {
                 let ui = &mut view.ui;
                 view.access.update_if_active(|| ui.access_tree(now));
             }
-            if (view.dirty || view.region.is_some()) && !view.frame_pending {
+            if view.wants_frame() && !view.frame_pending {
                 self.draw(i);
             }
         }
@@ -889,7 +976,17 @@ impl Shell {
         if !view.configured || view.width == 0 || view.height == 0 {
             return;
         }
-        if !view.dirty && view.region.is_some() {
+        view.slide(now);
+        if !view.dirty && view.region.is_none() {
+            // Едут только отступы: картинка та же, композитору — новые
+            // отступы и просьба сказать, когда показан кадр.
+            let surface = view.surface.wl_surface();
+            surface.frame(&self.qh, FrameCallbackData(surface.clone()));
+            view.surface.commit();
+            view.frame_pending = true;
+            return;
+        }
+        if !view.dirty {
             return self.draw_region(index);
         }
         view.region = None;
@@ -1137,7 +1234,7 @@ impl CompositorHandler for Shell {
             return;
         };
         self.views[index].frame_pending = false;
-        if self.views[index].dirty || self.views[index].region.is_some() {
+        if self.views[index].wants_frame() {
             self.draw(index);
         }
     }
@@ -1201,15 +1298,20 @@ impl LayerShellHandler for Shell {
             return;
         };
         let (w, h) = configure.new_size;
-        if w > 0 {
-            view.width = w;
-        }
-        if h > 0 {
-            view.height = h;
-        }
+        let size = (
+            if w > 0 { w } else { view.width },
+            if h > 0 { h } else { view.height },
+        );
+        // Тот же размер — картинка цела. Композитор присылает configure и
+        // на каждый сдвиг отступов: перерисовывать на каждый — лишние
+        // кадры не в такт монитору.
+        let first = !view.configured;
         view.configured = true;
-        view.dirty = true;
-        view.frame_pending = false;
+        if first || size != (view.width, view.height) {
+            (view.width, view.height) = size;
+            view.dirty = true;
+            view.frame_pending = false;
+        }
     }
 }
 
@@ -1504,3 +1606,39 @@ impl ProvidesRegistryState for Shell {
 
 delegate_registry!(Shell);
 delegate_dispatch2!(Shell);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MS: Duration = Duration::from_millis(1);
+
+    #[test]
+    fn margin_slides_frame_by_frame() {
+        let motion = Motion::default();
+        let length = motion.length();
+        let mut m = Margin::at([12, 12, 0, 12]);
+        m.go([12, 12, 0, 12], &motion, Duration::ZERO);
+        assert!(!m.sliding, "уже на месте");
+        m.go([120, 12, 0, 12], &motion, Duration::ZERO);
+        assert!(m.sliding);
+        let [top, ..] = m.step(length / 2).expect("сдвинулся");
+        assert!(top > 12 && top < 120, "на середине — {top}");
+        assert!(m.sliding);
+        assert_eq!(m.step(length), Some([120, 12, 0, 12]));
+        assert!(!m.sliding, "доехал");
+        assert_eq!(m.step(length + 20 * MS), None);
+    }
+
+    #[test]
+    fn margin_jumps_when_motion_is_off() {
+        let off = Motion {
+            enabled: false,
+            ..Motion::default()
+        };
+        let mut m = Margin::at([12, 12, 0, 12]);
+        m.go([120, 12, 0, 12], &off, Duration::ZERO);
+        assert_eq!(m.step(Duration::ZERO), Some([120, 12, 0, 12]));
+        assert!(!m.sliding);
+    }
+}

@@ -239,6 +239,8 @@ struct Shown {
     height: i32,
     /// Уходит: ждёт конца анимации.
     leaving: bool,
+    /// Уже стоит на своём месте: дальше съезжает плавно, а не прыгает.
+    placed: bool,
 }
 
 struct Notify {
@@ -473,6 +475,7 @@ impl Notify {
                         surface,
                         height,
                         leaving: false,
+                        placed: false,
                     },
                 ),
                 Err(e) => {
@@ -497,20 +500,18 @@ impl Notify {
         }
     }
 
-    /// Расставить карточки одну под другой.
+    /// Расставить карточки одну под другой. Новая встаёт на место сразу,
+    /// остальные съезжают анимацией `notification.move`: на место
+    /// ушедшей, вниз под новую, за выросшей соседкой.
     fn restack(&mut self, shell: &mut Shell) {
-        let [vertical, horizontal] = self.config.margin;
-        let top = self.config.position.top();
-        let mut offset = vertical;
-        for s in &self.shown {
-            let margin = if top {
-                [offset, horizontal, 0, horizontal]
+        let motion = shell.theme().motion("notification", "move", "notification");
+        let stack: Vec<_> = self.shown.iter().map(|s| (s.height, s.leaving)).collect();
+        for (s, margin) in self.shown.iter_mut().zip(margins(&self.config, &stack)) {
+            if s.placed {
+                shell.slide_margin(s.surface, margin, &motion);
             } else {
-                [0, horizontal, offset, horizontal]
-            };
-            shell.set_margin(s.surface, margin);
-            if !s.leaving {
-                offset += s.height + self.config.gap;
+                shell.set_margin(s.surface, margin);
+                s.placed = true;
             }
         }
     }
@@ -525,15 +526,14 @@ impl Notify {
         let motion = shell
             .theme()
             .motion("notification", "close", "notification");
-        let duration = if motion.enabled {
-            motion.duration
-        } else {
-            Duration::ZERO
-        };
         if let Some(ui) = shell.ui(surface) {
             ui.reveal(0.0, 0.0, &motion, now);
         }
-        shell.after(duration + Duration::from_millis(16), GONE | u64::from(id));
+        // `length` — с замедлением (`slowdown`): иначе закроется на полпути.
+        shell.after(
+            motion.length() + Duration::from_millis(16),
+            GONE | u64::from(id),
+        );
         self.signal("NotificationClosed", &(id, reason as u32));
         self.restack(shell);
     }
@@ -544,6 +544,27 @@ impl Notify {
             .find(|s| s.surface == surface && !s.leaving)
             .map(|s| s.id)
     }
+}
+
+/// Отступы карточек (сверху, справа, снизу, слева) по порядку, от
+/// новой: каждая — под предыдущей. Уходящая (`true`) остаётся, где была, и
+/// места не занимает — следующие встают на её место.
+fn margins(config: &Config, stack: &[(i32, bool)]) -> Vec<[i32; 4]> {
+    let [vertical, horizontal] = config.margin;
+    let top = config.position.top();
+    let mut offset = vertical;
+    let mut out = Vec::with_capacity(stack.len());
+    for &(height, leaving) in stack {
+        out.push(if top {
+            [offset, horizontal, 0, horizontal]
+        } else {
+            [0, horizontal, offset, horizontal]
+        });
+        if !leaving {
+            offset += height + config.gap;
+        }
+    }
+    out
 }
 
 impl Program for Notify {
@@ -697,6 +718,24 @@ mod tests {
             .unwrap();
         assert!(config.width >= 200 && config.max >= 1);
         assert_eq!(config.position.edges().top, config.position.top());
+    }
+
+    #[test]
+    fn cards_close_the_gap() {
+        let config: Config = Layers::with_user(BUILTIN, PathBuf::from("/nonexistent"))
+            .load()
+            .unwrap();
+        let [v, h] = config.margin;
+        let gap = config.gap;
+        let at = |m: [i32; 4]| if config.position.top() { m[0] } else { m[2] };
+        let all = margins(&config, &[(100, false), (90, false), (80, false)]);
+        let tops: Vec<i32> = all.iter().map(|&m| at(m)).collect();
+        assert_eq!(tops, [v, v + 100 + gap, v + 190 + 2 * gap]);
+        assert!(all.iter().all(|m| m[1] == h && m[3] == h));
+        // Верхняя уходит: она гаснет на месте, остальные встают выше.
+        let leaving = margins(&config, &[(100, true), (90, false), (80, false)]);
+        let tops: Vec<i32> = leaving.iter().map(|&m| at(m)).collect();
+        assert_eq!(tops, [v, v, v + 90 + gap]);
     }
 
     #[test]

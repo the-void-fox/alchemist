@@ -80,6 +80,9 @@ size = 16.0
 #   list.scroll                         прокрутка списка
 #   input.hover, input.focus            поле ввода (граница)
 #   launcher.open, launcher.close       лаунчер появляется и прячется
+#   notification.open, notification.close   уведомление появляется и уходит
+#   notification.move                   карточки съезжают на место ушедшей
+#   osd.open, osd.close                 указатель громкости и яркости
 #   results.move, results.scroll        выбор и прокрутка в списке лаунчера
 #   chip.hover, chip.press, drop.hover  перетаскивание
 # И вид.focus у всего, что берёт фокус, — рамка фокуса: button.focus,

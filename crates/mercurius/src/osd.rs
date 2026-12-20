@@ -278,15 +278,14 @@ impl Program for Osd {
             self.hiding = true;
             let now = shell.now();
             let motion = shell.theme().motion("osd", "close", "osd");
-            let duration = if motion.enabled {
-                motion.duration
-            } else {
-                Duration::ZERO
-            };
             if let Some(ui) = shell.ui(id) {
                 ui.reveal(0.0, 0.0, &motion, now);
             }
-            shell.after(duration + Duration::from_millis(16), GONE | self.shows);
+            // `length` — с замедлением (`slowdown`): иначе закроется на полпути.
+            shell.after(
+                motion.length() + Duration::from_millis(16),
+                GONE | self.shows,
+            );
         } else if token == GONE | self.shows && self.hiding {
             if let Some(id) = self.surface.take() {
                 shell.close(id);
