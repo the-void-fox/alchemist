@@ -17,6 +17,7 @@
         feature = "bar-audio",
         feature = "bar-battery",
         feature = "bar-network",
+        feature = "bar-vpn",
         feature = "bar-system",
         feature = "bar-tray"
     )),
@@ -82,6 +83,7 @@ struct Config {
     audio: AudioConfig,
     battery: BatteryConfig,
     network: NetworkConfig,
+    vpn: VpnConfig,
     cpu: Plain,
     memory: Plain,
     dnd: DndConfig,
@@ -194,6 +196,15 @@ struct NetworkConfig {
     on_click: String,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct VpnConfig {
+    label: String,
+    /// Знак перед именем туннеля.
+    glyph: String,
+    on_click: String,
+}
+
 impl Config {
     fn uses(&self, module: &str) -> bool {
         [&self.left, &self.center, &self.right]
@@ -214,6 +225,7 @@ impl Config {
             "audio" => &self.audio.on_click,
             "battery" => &self.battery.on_click,
             "network" => &self.network.on_click,
+            "vpn" => &self.vpn.on_click,
             "cpu" => &self.cpu.on_click,
             "memory" => &self.memory.on_click,
             "dnd" => &self.dnd.on_click,
@@ -235,6 +247,7 @@ fn built(module: &str) -> bool {
         "audio" => cfg!(feature = "bar-audio"),
         "battery" => cfg!(feature = "bar-battery"),
         "network" => cfg!(feature = "bar-network"),
+        "vpn" => cfg!(feature = "bar-vpn"),
         "cpu" | "memory" => cfg!(feature = "bar-system"),
         "dnd" => cfg!(feature = "bar-dnd"),
         "tray" => cfg!(feature = "bar-tray"),
@@ -346,11 +359,12 @@ impl Bar {
             memory: c.uses("memory") && built("memory"),
             network: c.uses("network") && built("network"),
             battery: c.uses("battery") && built("battery"),
+            vpn: c.uses("vpn") && built("vpn"),
             audio: c.uses("audio") && built("audio"),
         };
         // Старый поток кончится сам, когда отпустим его отправитель.
         self.poke = None;
-        if want.cpu || want.memory || want.network || want.battery || want.audio {
+        if want.cpu || want.memory || want.network || want.battery || want.vpn || want.audio {
             let interval = Duration::from_secs_f64(c.interval.clamp(0.25, 60.0));
             self.poke = Some(sys::start(shell.sender(), want, interval));
         }
@@ -504,6 +518,9 @@ impl Bar {
                     &c.network.label,
                 ));
             }
+            "vpn" => {
+                ui.push(label(Cell::new("vpn").reserve("mullvad +9"), &c.vpn.label));
+            }
             "cpu" => {
                 ui.push(label(Cell::new("cpu").reserve("100%"), &c.cpu.label));
             }
@@ -593,6 +610,24 @@ impl Bar {
                     ),
                 },
                 None => set("network", String::new(), Ink::Full),
+            }
+            // VPN: нет туннелей — ячейки не видно.
+            if let Some(cell) = ui.get_mut::<Cell>("vpn") {
+                match s.vpn.split_first() {
+                    Some((first, rest)) => {
+                        let text = if rest.is_empty() {
+                            first.clone()
+                        } else {
+                            format!("{first} +{}", rest.len())
+                        };
+                        cell.set_glyph(Some(&c.vpn.glyph));
+                        cell.set(text, Ink::Full);
+                    }
+                    None => {
+                        cell.set_glyph(None);
+                        cell.set(String::new(), Ink::Full);
+                    }
+                }
             }
             // Не беспокоить.
             if let Some(cell) = ui.get_mut::<Cell>("dnd") {
@@ -1242,6 +1277,7 @@ mod tests {
                         | "audio"
                         | "battery"
                         | "network"
+                        | "vpn"
                         | "cpu"
                         | "memory"
                         | "dnd"

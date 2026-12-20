@@ -49,6 +49,7 @@ default = [
     "bar-audio",
     "bar-battery",
     "bar-network",
+    "bar-vpn",
     "bar-system",
     "bar-dnd",
     "bar-tray",
@@ -74,6 +75,8 @@ bar-keyboard = ["bar"]
 bar-audio = ["bar"]
 bar-battery = ["bar"]
 bar-network = ["bar"]
+# VPN на панели: WireGuard, Tailscale, Mullvad — по /sys/class/net.
+bar-vpn = ["bar"]
 bar-system = ["bar"]
 # «Не беспокоить» уведомлений на панели.
 bar-dnd = ["bar"]

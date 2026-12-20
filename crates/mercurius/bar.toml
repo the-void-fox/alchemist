@@ -19,7 +19,7 @@ interval = 2
 # Три части ряда одной ширины; середина — ровно посередине экрана.
 left = ["sigil", "workspaces", "mode", "title"]
 center = ["clock"]
-right = ["tray", "dnd", "network", "cpu", "memory", "audio", "keyboard", "battery"]
+right = ["tray", "dnd", "vpn", "network", "cpu", "memory", "audio", "keyboard", "battery"]
 
 # У каждого модуля есть `label` — подпись перед значением (пусто — без
 # неё) — и `on-click` — команда оболочки на щелчок вместо обычного
@@ -86,6 +86,14 @@ on-click = ""
 # имя интерфейса.
 label = "сеть"
 speed = true
+on-click = ""
+
+[vpn]
+# Поднятые туннели: WireGuard (по имени интерфейса), Tailscale, Mullvad;
+# если их несколько — первый и «+N». Читается /sys/class/net, в сеть не
+# ходит. Туннелей нет — модуля не видно.
+label = ""
+glyph = "🜔"
 on-click = ""
 
 [cpu]
