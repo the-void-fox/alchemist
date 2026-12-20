@@ -20,18 +20,21 @@
         feature = "bar-vpn",
         feature = "bar-system",
         feature = "bar-tray",
-        feature = "bar-media"
+        feature = "bar-media",
+        feature = "bar-bluetooth"
     )),
     allow(dead_code, unused_imports, unused_variables)
 )]
 
+#[cfg(feature = "bar-bluetooth")]
+mod bluetooth;
 mod cell;
 #[cfg(feature = "bar-media")]
 mod media;
 mod sys;
 #[cfg(feature = "bar-tray")]
 mod tray;
-#[cfg(feature = "bar-tray")]
+#[cfg(any(feature = "bar-tray", feature = "bar-bluetooth"))]
 mod tray_view;
 #[cfg(feature = "bar-workspaces")]
 mod workspaces;
@@ -92,6 +95,18 @@ struct Config {
     dnd: DndConfig,
     tray: TrayConfig,
     media: MediaConfig,
+    bluetooth: BluetoothConfig,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct BluetoothConfig {
+    /// Знак: алхимический символ.
+    glyph: String,
+    label: String,
+    /// Дольше этого имя единственного устройства обрезается.
+    max_name: usize,
+    on_click: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -246,6 +261,7 @@ impl Config {
             "memory" => &self.memory.on_click,
             "dnd" => &self.dnd.on_click,
             "media" => &self.media.on_click,
+            "bluetooth" => &self.bluetooth.on_click,
             _ => "",
         }
     }
@@ -269,6 +285,7 @@ fn built(module: &str) -> bool {
         "dnd" => cfg!(feature = "bar-dnd"),
         "tray" => cfg!(feature = "bar-tray"),
         "media" => cfg!(feature = "bar-media"),
+        "bluetooth" => cfg!(feature = "bar-bluetooth"),
         _ => false,
     }
 }
@@ -340,6 +357,10 @@ struct Bar {
     tray: TrayState,
     #[cfg(feature = "bar-media")]
     media: MediaState,
+    #[cfg(any(feature = "bar-tray", feature = "bar-bluetooth"))]
+    menu: MenuState,
+    #[cfg(feature = "bar-bluetooth")]
+    bluetooth: BluetoothState,
     subscribed: bool,
     /// Номер очередного тика часов: перечитали настройки — старый тик
     /// не заводит второй.
@@ -367,6 +388,10 @@ pub fn main(args: &[String], theme_path: Option<PathBuf>) -> Result<()> {
         tray: TrayState::default(),
         #[cfg(feature = "bar-media")]
         media: MediaState::default(),
+        #[cfg(any(feature = "bar-tray", feature = "bar-bluetooth"))]
+        menu: MenuState::default(),
+        #[cfg(feature = "bar-bluetooth")]
+        bluetooth: BluetoothState::default(),
         subscribed: false,
         ticks: 0,
     };
@@ -559,6 +584,13 @@ impl Bar {
                     &c.media.label,
                 ));
             }
+            #[cfg(feature = "bar-bluetooth")]
+            "bluetooth" => {
+                ui.push(label(
+                    Cell::new("bluetooth").clickable().glyph(&c.bluetooth.glyph),
+                    &c.bluetooth.label,
+                ));
+            }
             #[cfg(feature = "bar-tray")]
             "tray" => {
                 ui.push(tray_view::TrayIcons::new("tray", c.tray.size, c.tray.gray));
@@ -692,6 +724,20 @@ impl Bar {
                     None => {
                         cell.set_glyph(None);
                         cell.set(String::new(), Ink::Full);
+                    }
+                }
+            }
+            #[cfg(feature = "bar-bluetooth")]
+            if let Some(cell) = ui.get_mut::<Cell>("bluetooth") {
+                match self.bluetooth.state.bar_text(c.bluetooth.max_name) {
+                    // Нет адаптера — ячейки не видно.
+                    None => {
+                        cell.set_glyph(None);
+                        cell.set(String::new(), Ink::Faint);
+                    }
+                    Some((powered, text)) => {
+                        cell.set_glyph(Some(&c.bluetooth.glyph));
+                        cell.set(text, if powered { Ink::Full } else { Ink::Faint });
                     }
                 }
             }
@@ -880,11 +926,37 @@ struct TrayState {
     asks: Option<StdSender<tray::Ask>>,
     items: Vec<tray::Item>,
     icons: Option<mercurius::icons::Icons>,
-    /// Меню на экране: его поверхность и чей значок.
-    menu: Option<(SurfaceId, String)>,
-    /// Где щёлкнули по значку последний раз: панель и середина значка —
-    /// меню встанет под ним.
+}
+
+/// Чьё меню на экране.
+#[cfg(any(feature = "bar-tray", feature = "bar-bluetooth"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MenuOwner {
+    #[cfg(feature = "bar-tray")]
+    Tray,
+    #[cfg(feature = "bar-bluetooth")]
+    Bluetooth,
+}
+
+/// Меню на экране — одно на всю панель, трея или Bluetooth.
+#[cfg(any(feature = "bar-tray", feature = "bar-bluetooth"))]
+#[derive(Default)]
+struct MenuState {
+    /// Поверхность меню, чьё оно и ключ владельца (значок трея).
+    shown: Option<(SurfaceId, MenuOwner, String)>,
+    /// Где щёлкнули последний раз: панель и середина ячейки — меню
+    /// встанет под ней.
     clicked: Option<(SurfaceId, Point)>,
+}
+
+/// Bluetooth: поток шины, состояние от него и просьбы меню на экране.
+#[cfg(feature = "bar-bluetooth")]
+#[derive(Default)]
+struct BluetoothState {
+    asks: Option<StdSender<bluetooth::Ask>>,
+    state: bluetooth::State,
+    /// Что делает каждый пункт открытого меню (id пункта — номер здесь).
+    menu: Vec<bluetooth::Ask>,
 }
 
 /// Значок `name` в своей папке программы (IconThemePath): SVG, иначе PNG.
@@ -993,7 +1065,7 @@ impl Bar {
             return;
         };
         let at = Point::new(rect.center().x, rect.y1);
-        self.tray.clicked = Some((surface, at));
+        self.menu.clicked = Some((surface, at));
         let (x, y) = (at.x as i32, at.y as i32);
         let ask = match button {
             None => tray::Ask::Activate(key, x, y),
@@ -1015,17 +1087,26 @@ impl Bar {
             let _ = asks.send(tray::Ask::Scroll(key, (-steps * 120.0) as i32));
         }
     }
+}
 
+#[cfg(any(feature = "bar-tray", feature = "bar-bluetooth"))]
+impl Bar {
     fn close_menu(&mut self, shell: &mut Shell) {
-        if let Some((id, _)) = self.tray.menu.take() {
+        if let Some((id, _, _)) = self.menu.shown.take() {
             shell.close(id);
         }
     }
 
-    fn open_menu(&mut self, shell: &mut Shell, ready: tray::MenuReady) {
+    fn open_menu(
+        &mut self,
+        shell: &mut Shell,
+        owner: MenuOwner,
+        key: String,
+        entries: &[tray_view::Entry],
+    ) {
         use mercurius::shell::{Edges, KeyboardMode, Level};
         self.close_menu(shell);
-        let Some((panel, at)) = self.tray.clicked else {
+        let Some((panel, at)) = self.menu.clicked else {
             return;
         };
         let output = self.output_of(panel);
@@ -1047,7 +1128,7 @@ impl Bar {
         let mut ui = Ui::new(shell.theme().clone(), "Меню")
             .transparent()
             .root(Group::column().padding(0.0).gap(0.0));
-        ui.push(tray_view::Menu::new("menu", &ready.entries, anchor, bottom));
+        ui.push(tray_view::Menu::new("menu", entries, anchor, bottom));
         ui.set_revealed(0.0);
         ui.reveal(1.0, if bottom { 6.0 } else { -6.0 }, &motion, now);
         let spec = LayerSpec {
@@ -1062,21 +1143,37 @@ impl Bar {
             output,
         };
         match shell.open(Spec::Layer(spec), ui) {
-            Ok(id) => self.tray.menu = Some((id, ready.key)),
-            Err(e) => warn!("трей: меню: {e:#}"),
+            Ok(id) => self.menu.shown = Some((id, owner, key)),
+            Err(e) => warn!("панель: меню: {e:#}"),
         }
     }
 
     fn menu_pick(&mut self, shell: &mut Shell, row: usize) {
-        let Some((id, key)) = self.tray.menu.clone() else {
+        let Some((id, owner, key)) = self.menu.shown.clone() else {
             return;
         };
         let entry = shell
             .peek(id)
             .and_then(|ui| ui.get_mut::<tray_view::Menu>("menu"))
             .and_then(|m| m.entry(row));
-        if let (Some(entry), Some(asks)) = (entry, &self.tray.asks) {
-            let _ = asks.send(tray::Ask::Clicked(key, entry));
+        if let Some(entry) = entry {
+            match owner {
+                #[cfg(feature = "bar-tray")]
+                MenuOwner::Tray => {
+                    if let Some(asks) = &self.tray.asks {
+                        let _ = asks.send(tray::Ask::Clicked(key, entry));
+                    }
+                }
+                #[cfg(feature = "bar-bluetooth")]
+                MenuOwner::Bluetooth => {
+                    let ask = usize::try_from(entry)
+                        .ok()
+                        .and_then(|i| self.bluetooth.menu.get(i).cloned());
+                    if let (Some(ask), Some(asks)) = (ask, &self.bluetooth.asks) {
+                        let _ = asks.send(ask);
+                    }
+                }
+            }
         }
         self.close_menu(shell);
     }
@@ -1091,7 +1188,7 @@ impl Bar {
 
     fn menu_key(&mut self, shell: &mut Shell, key: &mercurius::widget::Key) -> bool {
         use mercurius::widget::KeyName;
-        let Some((id, _)) = self.tray.menu.clone() else {
+        let Some((id, _, _)) = self.menu.shown.clone() else {
             return false;
         };
         match key.name {
@@ -1117,6 +1214,27 @@ impl Bar {
             _ => return false,
         }
         true
+    }
+}
+
+#[cfg(feature = "bar-bluetooth")]
+impl Bar {
+    /// Щелчок по ячейке: меню сопряжённых устройств под ней.
+    fn bluetooth_menu(&mut self, shell: &mut Shell, surface: SurfaceId) {
+        let Some(rect) = shell
+            .peek(surface)
+            .and_then(|ui| ui.get_mut::<Cell>("bluetooth"))
+            .map(|c| c.rect())
+        else {
+            return;
+        };
+        let (entries, asks) = self.bluetooth.state.menu();
+        if entries.is_empty() {
+            return;
+        }
+        self.bluetooth.menu = asks;
+        self.menu.clicked = Some((surface, Point::new(rect.center().x, rect.y1)));
+        self.open_menu(shell, MenuOwner::Bluetooth, String::new(), &entries);
     }
 }
 
@@ -1155,6 +1273,10 @@ impl Program for Bar {
         if self.config.uses("media") && self.media.asks.is_none() {
             self.media.asks = Some(media::start(shell.sender()));
         }
+        #[cfg(feature = "bar-bluetooth")]
+        if self.config.uses("bluetooth") && self.bluetooth.asks.is_none() {
+            self.bluetooth.asks = Some(bluetooth::start(shell.sender(), bluetooth::Bus::System));
+        }
         self.start_poll(shell);
         self.tick(shell);
         self.sync_panels(shell);
@@ -1167,15 +1289,25 @@ impl Program for Bar {
     fn closed(&mut self, shell: &mut Shell, surface: SurfaceId) {
         shell.close(surface);
         self.panels.retain(|p| p.id != surface);
-        #[cfg(feature = "bar-tray")]
-        if self.tray.menu.as_ref().is_some_and(|(m, _)| *m == surface) {
-            self.tray.menu = None;
+        #[cfg(any(feature = "bar-tray", feature = "bar-bluetooth"))]
+        if self
+            .menu
+            .shown
+            .as_ref()
+            .is_some_and(|(m, _, _)| *m == surface)
+        {
+            self.menu.shown = None;
         }
     }
 
     fn response(&mut self, shell: &mut Shell, surface: SurfaceId, id: &str, response: Response) {
-        #[cfg(feature = "bar-tray")]
-        if self.tray.menu.as_ref().is_some_and(|(m, _)| *m == surface) {
+        #[cfg(any(feature = "bar-tray", feature = "bar-bluetooth"))]
+        if self
+            .menu
+            .shown
+            .as_ref()
+            .is_some_and(|(m, _, _)| *m == surface)
+        {
             self.menu_response(shell, response);
             return;
         }
@@ -1215,6 +1347,8 @@ impl Program for Bar {
                 self.long_date = !self.long_date;
                 self.refresh(shell);
             }
+            #[cfg(feature = "bar-bluetooth")]
+            ("bluetooth", Response::Clicked) => self.bluetooth_menu(shell, surface),
             #[cfg(feature = "bar-tray")]
             ("tray", Response::Selected(i)) => self.tray_click(shell, surface, i, None),
             #[cfg(feature = "bar-tray")]
@@ -1266,8 +1400,13 @@ impl Program for Bar {
     }
 
     fn key(&mut self, shell: &mut Shell, surface: SurfaceId, key: &mercurius::widget::Key) -> bool {
-        #[cfg(feature = "bar-tray")]
-        if self.tray.menu.as_ref().is_some_and(|(m, _)| *m == surface) {
+        #[cfg(any(feature = "bar-tray", feature = "bar-bluetooth"))]
+        if self
+            .menu
+            .shown
+            .as_ref()
+            .is_some_and(|(m, _, _)| *m == surface)
+        {
             return self.menu_key(shell, key);
         }
         false
@@ -1289,7 +1428,8 @@ impl Program for Bar {
             }
             Err(other) => other,
         };
-        let message = match message.downcast::<Polled>() {
+        #[allow(unused_mut)]
+        let mut message = match message.downcast::<Polled>() {
             Ok(polled) => {
                 self.sys = polled.0;
                 self.refresh(shell);
@@ -1298,17 +1438,19 @@ impl Program for Bar {
             Err(other) => other,
         };
         #[cfg(feature = "bar-media")]
-        let message = match message.downcast::<media::Playing>() {
-            Ok(playing) => {
-                self.media.now = playing.0;
-                self.refresh(shell);
-                return;
-            }
-            Err(other) => other,
-        };
+        {
+            message = match message.downcast::<media::Playing>() {
+                Ok(playing) => {
+                    self.media.now = playing.0;
+                    self.refresh(shell);
+                    return;
+                }
+                Err(other) => other,
+            };
+        }
         #[cfg(feature = "bar-tray")]
         {
-            let message = match message.downcast::<tray::Items>() {
+            message = match message.downcast::<tray::Items>() {
                 Ok(items) => {
                     self.tray.items = items.0;
                     self.fill_tray(shell);
@@ -1316,11 +1458,20 @@ impl Program for Bar {
                 }
                 Err(other) => other,
             };
-            if let Ok(ready) = message.downcast::<tray::MenuReady>() {
-                self.open_menu(shell, *ready);
+            match message.downcast::<tray::MenuReady>() {
+                Ok(ready) => {
+                    self.open_menu(shell, MenuOwner::Tray, ready.key, &ready.entries);
+                    return;
+                }
+                Err(other) => message = other,
             }
         }
-        #[cfg(not(feature = "bar-tray"))]
+        #[cfg(feature = "bar-bluetooth")]
+        if let Ok(changed) = message.downcast::<bluetooth::Changed>() {
+            self.bluetooth.state = changed.0;
+            self.refresh(shell);
+            return;
+        }
         let _ = message;
     }
 
@@ -1382,6 +1533,7 @@ mod tests {
                         | "dnd"
                         | "tray"
                         | "media"
+                        | "bluetooth"
                 ),
                 "{m}"
             );

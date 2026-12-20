@@ -16,7 +16,17 @@ use parley::Layout;
 use transmutatio::Tween;
 use vello_cpu::kurbo::{Point, Rect};
 
-use super::tray::Entry;
+/// Пункт меню: из dbusmenu трея или из списка устройств Bluetooth.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    pub id: i32,
+    pub label: String,
+    pub enabled: bool,
+    pub separator: bool,
+    /// Флажок или переключатель: включён ли.
+    pub toggle: Option<bool>,
+    pub children: Vec<Entry>,
+}
 
 /// Значок, готовый к показу.
 #[derive(Clone)]

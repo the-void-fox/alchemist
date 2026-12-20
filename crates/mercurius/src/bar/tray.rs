@@ -24,6 +24,8 @@ use zbus::{
     zvariant::{OwnedValue, Value},
 };
 
+use super::tray_view::Entry;
+
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 const WATCHER_PATH: &str = "/StatusNotifierWatcher";
 const ITEM: &str = "org.kde.StatusNotifierItem";
@@ -46,18 +48,6 @@ pub struct Item {
     pub menu: Option<String>,
     /// Щелчок — показать меню, а не «открыть программу».
     pub item_is_menu: bool,
-}
-
-/// Пункт меню dbusmenu.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Entry {
-    pub id: i32,
-    pub label: String,
-    pub enabled: bool,
-    pub separator: bool,
-    /// Флажок или переключатель: включён ли.
-    pub toggle: Option<bool>,
-    pub children: Vec<Entry>,
 }
 
 /// Панели: значки сейчас.

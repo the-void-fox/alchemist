@@ -19,7 +19,7 @@ interval = 2
 # Три части ряда одной ширины; середина — ровно посередине экрана.
 left = ["sigil", "workspaces", "mode", "title"]
 center = ["clock"]
-right = ["media", "tray", "dnd", "vpn", "network", "cpu", "memory", "audio", "keyboard", "battery"]
+right = ["media", "tray", "dnd", "bluetooth", "vpn", "network", "cpu", "memory", "audio", "keyboard", "battery"]
 
 # У каждого модуля есть `label` — подпись перед значением (пусто — без
 # неё) — и `on-click` — команда оболочки на щелчок вместо обычного
@@ -135,3 +135,14 @@ size = 16
 gray = true
 # Показывать и «спящие» значки (Status = Passive).
 passive = false
+
+[bluetooth]
+# Bluetooth (BlueZ по D-Bus, без опроса: по сигналам). Нет адаптера —
+# модуля не видно; адаптер выключен — знак тусклый. Включён: знак, число
+# подключённых, а если подключено одно — его имя и заряд. Щелчок — меню
+# сопряжённых устройств: подключить, отключить, выключить адаптер.
+glyph = "🜁"
+label = ""
+# Имя единственного устройства длиннее этого обрезается.
+max-name = 16
+on-click = ""

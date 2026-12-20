@@ -137,6 +137,11 @@ impl Cell {
         self.rect.contains(p)
     }
 
+    /// Где ячейка нарисована в последний раз: от неё открывается меню.
+    pub fn rect(&self) -> Rect {
+        self.rect
+    }
+
     fn hidden(&self) -> bool {
         self.value.is_empty() && self.glyph.is_none()
     }

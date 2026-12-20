@@ -54,6 +54,7 @@ default = [
     "bar-dnd",
     "bar-tray",
     "bar-media",
+    "bar-bluetooth",
     "wallpaper",
     "notify",
     "osd",
@@ -85,6 +86,8 @@ bar-dnd = ["bar"]
 bar-tray = ["bar", "dep:zbus"]
 # Плеер: что играет по MPRIS (org.mpris.MediaPlayer2.*), управление.
 bar-media = ["bar", "dep:zbus"]
+# Bluetooth: BlueZ по D-Bus (org.bluez), меню сопряжённых устройств.
+bar-bluetooth = ["bar", "dep:zbus"]
 # Обои (mercurius wallpaper): рисунок, картинка или цвет.
 wallpaper = []
 # Уведомления (mercurius notify): сервер org.freedesktop.Notifications.
