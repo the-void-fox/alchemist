@@ -150,7 +150,7 @@ impl ThemeSource {
     pub fn load(&self) -> Result<Theme> {
         let mut table: toml::Table = toml::from_str(DEFAULT).context("встроенная тема")?;
         for path in &self.system {
-            layer(&mut table, &path.display().to_string(), read_toml(path));
+            layer_file(&mut table, path);
         }
         if let Some(path) = &self.user {
             let name = path.display().to_string();
@@ -161,7 +161,7 @@ impl ThemeSource {
                 Theme::from_table(next.clone()).with_context(|| format!("тема {name}"))?;
                 table = next;
             } else {
-                layer(&mut table, &name, read_toml(path));
+                layer_file(&mut table, path);
             }
         }
         if let Some(values) = &self.sal {
@@ -215,6 +215,52 @@ fn layer(table: &mut toml::Table, name: &str, over: Result<Option<toml::Table>>)
     match Theme::from_table(next.clone()) {
         Ok(_) => *table = next,
         Err(e) => warn!("тема: {name} пропущен: {e:#}"),
+    }
+}
+
+/// Файл-слой темы: как `layer`, но ошибка идёт в `report` (журнал и
+/// уведомление с файлом, строкой и подсказкой).
+fn layer_file(table: &mut toml::Table, path: &Path) {
+    use crate::config_error::{Problem, report};
+
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => {
+            warn!("тема: {} пропущен: {e}", path.display());
+            return;
+        }
+    };
+    let over: toml::Table = match toml::from_str(&text) {
+        Ok(over) => over,
+        Err(e) => {
+            report(&Problem {
+                path,
+                text: &text,
+                message: e.message(),
+                span: e.span(),
+                over: None,
+                builtin: DEFAULT,
+            });
+            return;
+        }
+    };
+    let mut next = table.clone();
+    merge(&mut next, over.clone());
+    match Theme::from_table(next.clone()) {
+        Ok(_) => *table = next,
+        Err(e) => {
+            let typed = e.downcast_ref::<toml::de::Error>();
+            let message = typed.map_or_else(|| format!("{e:#}"), |t| t.message().to_string());
+            report(&Problem {
+                path,
+                text: &text,
+                message: &message,
+                span: typed.and_then(|t| t.span()),
+                over: Some(&over),
+                builtin: DEFAULT,
+            });
+        }
     }
 }
 

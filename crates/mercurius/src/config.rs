@@ -17,6 +17,8 @@ use anyhow::{Context, Result};
 use serde::de::DeserializeOwned;
 use tracing::{debug, warn};
 
+use crate::config_error::{Problem, report};
+
 pub struct Layers {
     builtin: &'static str,
     /// Главная папка — последней: она ложится сверху.
@@ -52,19 +54,40 @@ impl Layers {
             .try_into::<T>()
             .context("встроенные настройки")?;
         for path in self.system.iter().chain(&self.user) {
-            let over = match read_toml(path) {
-                Ok(Some(over)) => over,
-                Ok(None) => continue,
+            let text = match std::fs::read_to_string(path) {
+                Ok(text) => text,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                 Err(e) => {
-                    warn!("{} пропущен: {e:#}", path.display());
+                    warn!("{} пропущен: {e}", path.display());
+                    continue;
+                }
+            };
+            let over: toml::Table = match toml::from_str(&text) {
+                Ok(over) => over,
+                Err(e) => {
+                    report(&Problem {
+                        path,
+                        text: &text,
+                        message: e.message(),
+                        span: e.span(),
+                        over: None,
+                        builtin: self.builtin,
+                    });
                     continue;
                 }
             };
             let mut next = table.clone();
-            merge(&mut next, over);
+            merge(&mut next, over.clone());
             match toml::Value::Table(next.clone()).try_into::<T>() {
                 Ok(_) => table = next,
-                Err(e) => warn!("{} пропущен: {e}", path.display()),
+                Err(e) => report(&Problem {
+                    path,
+                    text: &text,
+                    message: e.message(),
+                    span: e.span(),
+                    over: Some(&over),
+                    builtin: self.builtin,
+                }),
             }
         }
         Ok(toml::Value::Table(table).try_into()?)

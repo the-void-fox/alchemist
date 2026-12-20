@@ -2,6 +2,7 @@
 //! настройки у всех программ на нём, тема — в `theme.toml`.
 
 pub mod config;
+mod config_error;
 pub mod dnd;
 pub mod icons;
 pub mod layout;

@@ -58,6 +58,7 @@ default = [
     "wallpaper",
     "notify",
     "osd",
+    "config-notify",
 ]
 # Лаунчер (mercurius launcher) и его источники.
 launcher = []
@@ -94,6 +95,8 @@ wallpaper = []
 notify = ["dep:zbus"]
 # Указатель громкости и яркости (mercurius osd); яркость — через logind.
 osd = ["dep:zbus"]
+# Уведомление об ошибке в файле настроек (иначе — только журнал).
+config-notify = ["dep:zbus"]
 
 # Значок для проверки трея: cargo run --example tray-item.
 [[example]]
