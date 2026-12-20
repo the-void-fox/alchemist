@@ -13,7 +13,7 @@ use mercurius::{
 };
 use parley::Layout;
 use transmutatio::Tween;
-use vello_cpu::kurbo::Rect;
+use vello_cpu::kurbo::{Point, Rect};
 
 /// Насколько заметно значение.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -48,6 +48,8 @@ pub struct Cell {
     clickable: bool,
     grow: bool,
     layouts: Option<Texts>,
+    /// Где нарисована в последний раз (пустой — не видна).
+    rect: Rect,
     hover: Tween,
     pressed: bool,
 }
@@ -68,6 +70,7 @@ impl Cell {
             clickable: false,
             grow: false,
             layouts: None,
+            rect: Rect::ZERO,
             hover: Tween::new(0.0),
             pressed: false,
         }
@@ -126,6 +129,12 @@ impl Cell {
             self.label = label.map(String::from);
             self.layouts = None;
         }
+    }
+
+    /// Точка (координаты поверхности) на ячейке? Для правой и средней
+    /// кнопок, которые виджеты не получают.
+    pub fn contains(&self, p: Point) -> bool {
+        self.rect.contains(p)
     }
 
     fn hidden(&self) -> bool {
@@ -202,8 +211,10 @@ impl Widget for Cell {
     }
     fn paint(&mut self, cx: &mut Cx, painter: &mut Painter, rect: Rect) {
         if self.hidden() {
+            self.rect = Rect::ZERO;
             return;
         }
+        self.rect = rect;
         self.ensure(cx);
         let hover = self.hover.value(cx.now);
         if hover > 0.0 && self.clickable {

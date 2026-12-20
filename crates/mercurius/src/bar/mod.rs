@@ -19,12 +19,15 @@
         feature = "bar-network",
         feature = "bar-vpn",
         feature = "bar-system",
-        feature = "bar-tray"
+        feature = "bar-tray",
+        feature = "bar-media"
     )),
     allow(dead_code, unused_imports, unused_variables)
 )]
 
 mod cell;
+#[cfg(feature = "bar-media")]
+mod media;
 mod sys;
 #[cfg(feature = "bar-tray")]
 mod tray;
@@ -88,6 +91,7 @@ struct Config {
     memory: Plain,
     dnd: DndConfig,
     tray: TrayConfig,
+    media: MediaConfig,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -99,6 +103,18 @@ struct TrayConfig {
     gray: bool,
     /// Показывать и «спящие» значки (Status = Passive).
     passive: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct MediaConfig {
+    label: String,
+    /// Длиннее этого числа символов — обрезать с «…» (0 — не обрезать).
+    max_width: usize,
+    /// Знак, пока играет, и знак на паузе.
+    glyph_playing: String,
+    glyph_paused: String,
+    on_click: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -229,6 +245,7 @@ impl Config {
             "cpu" => &self.cpu.on_click,
             "memory" => &self.memory.on_click,
             "dnd" => &self.dnd.on_click,
+            "media" => &self.media.on_click,
             _ => "",
         }
     }
@@ -251,6 +268,7 @@ fn built(module: &str) -> bool {
         "cpu" | "memory" => cfg!(feature = "bar-system"),
         "dnd" => cfg!(feature = "bar-dnd"),
         "tray" => cfg!(feature = "bar-tray"),
+        "media" => cfg!(feature = "bar-media"),
         _ => false,
     }
 }
@@ -320,6 +338,8 @@ struct Bar {
     dnd: Option<bool>,
     #[cfg(feature = "bar-tray")]
     tray: TrayState,
+    #[cfg(feature = "bar-media")]
+    media: MediaState,
     subscribed: bool,
     /// Номер очередного тика часов: перечитали настройки — старый тик
     /// не заводит второй.
@@ -345,6 +365,8 @@ pub fn main(args: &[String], theme_path: Option<PathBuf>) -> Result<()> {
         dnd: None,
         #[cfg(feature = "bar-tray")]
         tray: TrayState::default(),
+        #[cfg(feature = "bar-media")]
+        media: MediaState::default(),
         subscribed: false,
         ticks: 0,
     };
@@ -530,6 +552,13 @@ impl Bar {
             "dnd" => {
                 ui.push(Cell::new("dnd").clickable());
             }
+            #[cfg(feature = "bar-media")]
+            "media" => {
+                ui.push(label(
+                    Cell::new("media").clickable().plain(),
+                    &c.media.label,
+                ));
+            }
             #[cfg(feature = "bar-tray")]
             "tray" => {
                 ui.push(tray_view::TrayIcons::new("tray", c.tray.size, c.tray.gray));
@@ -643,6 +672,26 @@ impl Bar {
                     _ => {
                         cell.set_glyph(None);
                         cell.set(String::new(), Ink::Faint);
+                    }
+                }
+            }
+            // Плеер: нет плееров — ячейки не видно.
+            #[cfg(feature = "bar-media")]
+            if let Some(cell) = ui.get_mut::<Cell>("media") {
+                match &self.media.now {
+                    Some(now) => {
+                        let glyph = if now.playing {
+                            &c.media.glyph_playing
+                        } else {
+                            &c.media.glyph_paused
+                        };
+                        cell.set_glyph(Some(glyph));
+                        let ink = if now.playing { Ink::Full } else { Ink::Muted };
+                        cell.set(media::text(now, c.media.max_width), ink);
+                    }
+                    None => {
+                        cell.set_glyph(None);
+                        cell.set(String::new(), Ink::Full);
                     }
                 }
             }
@@ -804,6 +853,23 @@ impl Bar {
         self.dnd = notify_file("dnd")
             .and_then(|p| std::fs::read_to_string(p).ok())
             .map(|s| s.trim() == "on");
+    }
+}
+
+/// Плеер: поток шины и что он последним прислал.
+#[cfg(feature = "bar-media")]
+#[derive(Default)]
+struct MediaState {
+    asks: Option<StdSender<media::Ask>>,
+    now: Option<media::Now>,
+}
+
+#[cfg(feature = "bar-media")]
+impl Bar {
+    fn media_ask(&self, ask: media::Ask) {
+        if let Some(asks) = &self.media.asks {
+            let _ = asks.send(ask);
+        }
     }
 }
 
@@ -1085,6 +1151,10 @@ impl Program for Bar {
             let size = (self.config.tray.size * 2.0).round() as u32;
             self.tray.asks = Some(tray::start(shell.sender(), size));
         }
+        #[cfg(feature = "bar-media")]
+        if self.config.uses("media") && self.media.asks.is_none() {
+            self.media.asks = Some(media::start(shell.sender()));
+        }
         self.start_poll(shell);
         self.tick(shell);
         self.sync_panels(shell);
@@ -1149,6 +1219,14 @@ impl Program for Bar {
             ("tray", Response::Selected(i)) => self.tray_click(shell, surface, i, None),
             #[cfg(feature = "bar-tray")]
             ("tray", Response::Changed(steps)) => self.tray_scroll(shell, surface, steps),
+            #[cfg(feature = "bar-media")]
+            ("media", Response::Clicked) => self.media_ask(media::Ask::PlayPause),
+            #[cfg(feature = "bar-media")]
+            ("media", Response::Changed(steps)) => self.media_ask(if steps > 0.0 {
+                media::Ask::Next
+            } else {
+                media::Ask::Previous
+            }),
             ("dnd", Response::Clicked) => {
                 // Ответ не ждём: файл поменяется — значок тоже.
                 if let Some(path) = notify_file("sock")
@@ -1163,6 +1241,18 @@ impl Program for Bar {
     }
 
     fn click(&mut self, shell: &mut Shell, surface: SurfaceId, at: Point, button: Button) {
+        // Правый щелчок на плеере: следующий плеер по кругу (меню выбора
+        // будет, когда появятся всплывающие меню).
+        #[cfg(feature = "bar-media")]
+        if button == Button::Right
+            && self.media.now.is_some()
+            && shell
+                .peek(surface)
+                .and_then(|ui| ui.get_mut::<Cell>("media"))
+                .is_some_and(|cell| cell.contains(at))
+        {
+            self.media_ask(media::Ask::Cycle);
+        }
         #[cfg(feature = "bar-tray")]
         {
             let hit = shell
@@ -1202,6 +1292,15 @@ impl Program for Bar {
         let message = match message.downcast::<Polled>() {
             Ok(polled) => {
                 self.sys = polled.0;
+                self.refresh(shell);
+                return;
+            }
+            Err(other) => other,
+        };
+        #[cfg(feature = "bar-media")]
+        let message = match message.downcast::<media::Playing>() {
+            Ok(playing) => {
+                self.media.now = playing.0;
                 self.refresh(shell);
                 return;
             }
@@ -1282,6 +1381,7 @@ mod tests {
                         | "memory"
                         | "dnd"
                         | "tray"
+                        | "media"
                 ),
                 "{m}"
             );

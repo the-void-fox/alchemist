@@ -53,6 +53,7 @@ default = [
     "bar-system",
     "bar-dnd",
     "bar-tray",
+    "bar-media",
     "wallpaper",
     "notify",
     "osd",
@@ -82,6 +83,8 @@ bar-system = ["bar"]
 bar-dnd = ["bar"]
 # Трей: значки программ по StatusNotifierItem и их меню (dbusmenu).
 bar-tray = ["bar", "dep:zbus"]
+# Плеер: что играет по MPRIS (org.mpris.MediaPlayer2.*), управление.
+bar-media = ["bar", "dep:zbus"]
 # Обои (mercurius wallpaper): рисунок, картинка или цвет.
 wallpaper = []
 # Уведомления (mercurius notify): сервер org.freedesktop.Notifications.
