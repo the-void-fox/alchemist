@@ -11,6 +11,12 @@
 //!
 //! Клавиатуру панель получает по требованию: композитор отдаёт её, когда по
 //! панели щёлкнули (или его сочетанием), и не отнимает у окон просто так.
+//!
+//! Меню — всплывающие поверхности (xdg_popup, [`PopupSpec`]) от панели или
+//! от другого всплывающего (подменю): композитор ставит их у якоря и сам
+//! двигает от края монитора. С захватом ввода клавиатура у верхнего из них,
+//! а щелчок мимо закрывает всю цепочку — программа узнаёт об этом в
+//! [`Program::closed`].
 
 mod dnd;
 mod keys;
@@ -23,7 +29,7 @@ use std::{
 use accesskit::{ActionHandler, ActionRequest, ActivationHandler, DeactivationHandler, TreeUpdate};
 use anyhow::{Context, Result};
 use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState, FrameCallbackData},
+    compositor::{CompositorHandler, CompositorState, FrameCallbackData, Region},
     data_device_manager::{DataDeviceManagerState, data_device::DataDevice},
     delegate_dispatch2, delegate_registry,
     output::{OutputHandler, OutputState},
@@ -39,8 +45,11 @@ use smithay_client_toolkit::{
             globals::registry_queue_init,
             protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
         },
-        protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{
-            Shape, WpCursorShapeDeviceV1,
+        protocols::{
+            wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{
+                Shape, WpCursorShapeDeviceV1,
+            },
+            xdg::shell::client::xdg_positioner,
         },
     },
     registry::{ProvidesRegistryState, RegistryState},
@@ -59,7 +68,8 @@ use smithay_client_toolkit::{
             LayerSurfaceConfigure,
         },
         xdg::{
-            XdgShell,
+            XdgPositioner, XdgShell, XdgSurface,
+            popup::{Popup, PopupConfigure, PopupHandler},
             window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
         },
     },
@@ -67,7 +77,7 @@ use smithay_client_toolkit::{
 };
 use tracing::{debug, trace, warn};
 use transmutatio::{Motion, Tween};
-use vello_cpu::kurbo::Point;
+use vello_cpu::kurbo::{Point, Rect};
 
 use crate::{
     paint::Painter,
@@ -106,6 +116,16 @@ pub enum KeyboardMode {
     OnDemand,
     /// Вся клавиатура — ей, пока она на экране: лаунчер, меню.
     Exclusive,
+}
+
+impl KeyboardMode {
+    fn interactivity(self) -> KeyboardInteractivity {
+        match self {
+            KeyboardMode::None => KeyboardInteractivity::None,
+            KeyboardMode::OnDemand => KeyboardInteractivity::OnDemand,
+            KeyboardMode::Exclusive => KeyboardInteractivity::Exclusive,
+        }
+    }
 }
 
 /// Края монитора, к которым прижата поверхность. Ни одного — по центру;
@@ -256,11 +276,109 @@ pub struct WindowSpec {
     pub height: u32,
 }
 
-/// Что открыть: слой или окно.
+/// С какой стороны якоря встаёт всплывающее. Места не хватает —
+/// композитор переносит его на другую сторону или сдвигает вдоль края.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// Под якорем, по его середине: меню панели вверху экрана.
+    Below,
+    /// Над якорем, по середине: меню панели внизу.
+    Above,
+    /// Справа, вровень с верхом якоря: подменю.
+    Right,
+    /// Слева, вровень с верхом.
+    Left,
+}
+
+/// Всплывающая поверхность (xdg_popup) от другой поверхности программы:
+/// меню от панели, подменю от меню. Где именно она встанет, решает
+/// композитор: у якоря, с нужной стороны, не уходя за край монитора.
+#[derive(Clone, Debug)]
+pub struct PopupSpec {
+    /// Родитель: слой, окно или другое всплывающее.
+    pub parent: SurfaceId,
+    /// Прямоугольник на родителе (его логические точки), у которого
+    /// встать: ячейка панели, пункт меню.
+    pub anchor: Rect,
+    pub side: Side,
+    /// Размер поверхности в логических точках, с полями под тень.
+    pub width: u32,
+    pub height: u32,
+    /// Сдвиг от места у якоря, точки: зазор от панели, выравнивание
+    /// подменю по пункту.
+    pub offset: (i32, i32),
+    /// Поля по краям под тень: к якорю композитор прикладывает то, что
+    /// внутри них, и щелчок по ним уходит мимо поверхности.
+    pub shadow: u32,
+    /// Захватить ввод (меню): клавиатура — ей, щелчок мимо закрывает её и
+    /// всех её родителей-всплывающих с захватом.
+    pub grab: bool,
+}
+
+/// Что открыть: слой, окно или всплывающее.
 #[derive(Clone, Debug)]
 pub enum Spec {
     Layer(LayerSpec),
     Window(WindowSpec),
+    Popup(PopupSpec),
+}
+
+/// Как сказать композитору, где поставить всплывающее: всё для
+/// xdg_positioner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Placement {
+    /// Якорь: x, y, ширина, высота — от начала содержимого родителя.
+    rect: (i32, i32, i32, i32),
+    anchor: xdg_positioner::Anchor,
+    gravity: xdg_positioner::Gravity,
+    adjust: xdg_positioner::ConstraintAdjustment,
+    offset: (i32, i32),
+    /// Размер содержимого, без полей под тень.
+    size: (i32, i32),
+}
+
+/// Какие поверхности закрыть сразу перед новым меню с захватом: гаснущие
+/// с захватом, верхние раньше. `views` — номер, захват, гаснет ли.
+fn fading_grabs(views: impl DoubleEndedIterator<Item = (SurfaceId, bool, bool)>) -> Vec<SurfaceId> {
+    views
+        .rev()
+        .filter(|&(_, grab, closing)| grab && closing)
+        .map(|(id, ..)| id)
+        .collect()
+}
+
+impl Placement {
+    /// `origin` — где у родителя начинается содержимое (поля под тень у
+    /// всплывающего, ноль у слоя): якорь композитор считает от него.
+    fn new(spec: &PopupSpec, origin: i32) -> Self {
+        use xdg_positioner::{Anchor as A, ConstraintAdjustment as C, Gravity as G};
+        let r = spec.anchor;
+        let (x0, y0) = (r.x0.floor() as i32, r.y0.floor() as i32);
+        let (x1, y1) = (r.x1.ceil() as i32, r.y1.ceil() as i32);
+        let rect = (x0 - origin, y0 - origin, (x1 - x0).max(1), (y1 - y0).max(1));
+        let (anchor, gravity, adjust) = match spec.side {
+            Side::Below => (A::Bottom, G::Bottom, C::SlideX | C::FlipY | C::SlideY),
+            Side::Above => (A::Top, G::Top, C::SlideX | C::FlipY | C::SlideY),
+            Side::Right => (
+                A::TopRight,
+                G::BottomRight,
+                C::FlipX | C::SlideX | C::SlideY,
+            ),
+            Side::Left => (A::TopLeft, G::BottomLeft, C::FlipX | C::SlideX | C::SlideY),
+        };
+        let s = 2 * spec.shadow as i32;
+        Self {
+            rect,
+            anchor,
+            gravity,
+            adjust,
+            offset: spec.offset,
+            size: (
+                (spec.width as i32 - s).max(1),
+                (spec.height as i32 - s).max(1),
+            ),
+        }
+    }
 }
 
 /// Монитор, как его видит программа.
@@ -299,8 +417,9 @@ pub trait Program: 'static {
     /// Мониторы появились, пропали или поменялись.
     fn outputs_changed(&mut self, _shell: &mut Shell) {}
 
-    /// Композитор закрыл поверхность (монитор отключили) или окно
-    /// попросили закрыть. По умолчанию — закрыть её.
+    /// Композитор закрыл поверхность (монитор отключили), окно попросили
+    /// закрыть или всплывающее с захватом убрали щелчком мимо него. По
+    /// умолчанию — закрыть её (и всплывающие от неё).
     fn closed(&mut self, shell: &mut Shell, surface: SurfaceId) {
         shell.close(surface);
     }
@@ -325,10 +444,11 @@ pub enum Button {
 /// Отправить программе сообщение из другого потока.
 pub type Sender = channel::Sender<Box<dyn Any + Send>>;
 
-/// На чём рисуем: панель или окно.
+/// На чём рисуем: панель, окно или всплывающее.
 enum Surface {
     Layer(LayerSurface),
     Window(Window),
+    Popup(Popup),
 }
 
 impl Surface {
@@ -336,6 +456,7 @@ impl Surface {
         match self {
             Surface::Layer(layer) => layer.wl_surface(),
             Surface::Window(window) => window.wl_surface(),
+            Surface::Popup(popup) => popup.wl_surface(),
         }
     }
 
@@ -365,7 +486,7 @@ struct View {
     frame_pending: bool,
     /// Перерисовать только этот кусок (логические точки), если остальное
     /// цело (`dirty` нет): [`Shell::redraw_region`].
-    region: Option<vello_cpu::kurbo::Rect>,
+    region: Option<Rect>,
     /// Прошлый кадр — основа для перерисовки куска. Держится, только пока
     /// программа просит куски (`region_painter` есть).
     last: Vec<u8>,
@@ -376,6 +497,22 @@ struct View {
     access: accesskit_unix::Adapter,
     /// Отступы слоя от краёв; у окон их нет.
     margin: Option<Margin>,
+    /// От какой поверхности всплыла.
+    parent: Option<SurfaceId>,
+    /// Поля под тень по краям: содержимое начинается в стольких точках от
+    /// края. У всплывающих; у остальных — 0.
+    shadow: i32,
+    /// Всплывающее с захватом ввода.
+    grab: bool,
+    /// Гаснет перед закрытием ([`Shell::dismiss`]): ввода ей больше нет.
+    closing: bool,
+    /// Как слой берёт клавиатуру по своему описанию; у остальных — нет.
+    keyboard: Option<KeyboardMode>,
+    /// Слою отдана вся клавиатура на время меню от него
+    /// ([`Shell::grab_keyboard_for`]).
+    keyboard_lent: bool,
+    /// Где композитор поставил всплывающее — от рамки родителя.
+    placed: Option<(i32, i32)>,
 }
 
 /// Отступы слоя (сверху, справа, снизу, слева), которые могут ехать к
@@ -460,6 +597,11 @@ pub struct Shell {
     xdg_shell: Option<XdgShell>,
     pointer: Option<wl_pointer::WlPointer>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
+    /// Место (мышь и клавиатура), у которого всплывающие берут захват.
+    seat: Option<wl_seat::WlSeat>,
+    /// Номер последнего нажатия кнопки мыши или клавиши: с ним композитор
+    /// даст всплывающему захват.
+    input_serial: u32,
     mods: Modifiers,
     /// Номер последнего нажатия клавиши: с ним композитор разрешит положить
     /// в буфер обмена.
@@ -569,6 +711,8 @@ pub fn run(program: impl Program, theme: Theme, source: Option<ThemeSource>) -> 
         dnd: dnd::State::default(),
         pointer: None,
         keyboard: None,
+        seat: None,
+        input_serial: 0,
         mods: Modifiers::default(),
         key_serial: 0,
         format,
@@ -728,9 +872,25 @@ impl Shell {
 
     /// Открыть поверхность с виджетами `ui`.
     pub fn open(&mut self, spec: Spec, ui: Ui) -> Result<SurfaceId> {
+        if let Spec::Popup(popup) = &spec
+            && !self
+                .views
+                .iter()
+                .any(|v| v.id == popup.parent && !v.closing)
+        {
+            anyhow::bail!("всплывающее: родителя {:?} уже нет", popup.parent);
+        }
+        if let Spec::Popup(popup) = &spec
+            && popup.grab
+        {
+            self.drop_fading_grabs();
+        }
         let id = SurfaceId(self.next_id);
         self.next_id += 1;
         let wl_surface = self.compositor.create_surface(&self.qh);
+        let mut popup_of = None;
+        let mut scale = 1;
+        let mut keyboard = None;
         let (surface, width, height, margin) = match spec {
             Spec::Layer(spec) => {
                 let shell = (self.layer_shell.as_ref())
@@ -765,13 +925,10 @@ impl Shell {
                 layer.set_exclusive_zone(spec.exclusive);
                 let [top, right, bottom, left] = spec.margin;
                 layer.set_margin(top, right, bottom, left);
-                layer.set_keyboard_interactivity(match spec.keyboard {
-                    KeyboardMode::None => KeyboardInteractivity::None,
-                    KeyboardMode::OnDemand => KeyboardInteractivity::OnDemand,
-                    KeyboardMode::Exclusive => KeyboardInteractivity::Exclusive,
-                });
+                layer.set_keyboard_interactivity(spec.keyboard.interactivity());
                 layer.commit();
                 let margin = Margin::at(spec.margin);
+                keyboard = Some(spec.keyboard);
                 (Surface::Layer(layer), spec.width, spec.height, Some(margin))
             }
             Spec::Window(spec) => {
@@ -786,6 +943,33 @@ impl Shell {
                 window.commit();
                 (Surface::Window(window), spec.width, spec.height, None)
             }
+            Spec::Popup(spec) => {
+                let popup = match self.create_popup(wl_surface.clone(), &spec) {
+                    Ok(popup) => popup,
+                    Err(e) => {
+                        wl_surface.destroy();
+                        return Err(e);
+                    }
+                };
+                if spec.grab {
+                    self.grab_keyboard_for(spec.parent);
+                }
+                // Масштаб — как у родителя, пока композитор не скажет свой:
+                // первый кадр сразу чёткий.
+                scale = self
+                    .views
+                    .iter()
+                    .find(|v| v.id == spec.parent)
+                    .map_or(1, |v| v.scale);
+                popup.wl_surface().set_buffer_scale(scale);
+                popup.wl_surface().commit();
+                popup_of = Some(spec);
+                (Surface::Popup(popup), 0, 0, None)
+            }
+        };
+        let (width, height, parent, shadow, grab) = match &popup_of {
+            Some(p) => (p.width, p.height, Some(p.parent), p.shadow as i32, p.grab),
+            None => (width, height, None, 0, false),
         };
         let access = accesskit_unix::Adapter::new(
             Activation(self.access_tx.clone(), id),
@@ -800,7 +984,7 @@ impl Shell {
             configured: false,
             width,
             height,
-            scale: 1,
+            scale,
             dirty: true,
             frame_pending: false,
             region: None,
@@ -810,13 +994,140 @@ impl Shell {
             access_stale: true,
             access,
             margin,
+            parent,
+            shadow,
+            grab,
+            closing: false,
+            keyboard,
+            keyboard_lent: false,
+            placed: None,
         });
         Ok(id)
     }
 
-    /// Закрыть поверхность. Уже закрытую — ничего.
+    /// Меню с захватом от `parent`: слою внизу цепочки, если он не берёт
+    /// клавиатуру сам, — вся клавиатура, пока меню открыто. По протоколу
+    /// её и так получает меню, но wlroots (sway) оставляет её там, где
+    /// была, а слою без клавиатуры не даёт вовсе.
+    fn grab_keyboard_for(&mut self, parent: SurfaceId) {
+        let mut root = parent;
+        while let Some(up) = self
+            .views
+            .iter()
+            .find(|v| v.id == root)
+            .and_then(|v| v.parent)
+        {
+            root = up;
+        }
+        let Some(view) = self.view_mut(root) else {
+            return;
+        };
+        if let Surface::Layer(layer) = &view.surface
+            && view.keyboard != Some(KeyboardMode::Exclusive)
+            && !view.keyboard_lent
+        {
+            view.keyboard_lent = true;
+            layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+            layer.commit();
+        }
+    }
+
+    /// Гаснущие меню с захватом ещё живы, и для композитора верхние — они.
+    /// Новое меню с захватом от панели было бы «не от верхнего»: ошибка
+    /// протокола, клиента отключают (Smithay). Поэтому гаснущие — сразу.
+    fn drop_fading_grabs(&mut self) {
+        let views = self.views.iter().map(|v| (v.id, v.grab, v.closing));
+        for id in fading_grabs(views) {
+            self.close(id);
+        }
+    }
+
+    /// Меню от слоя закрылись — клавиатура слоя как была. Пока меню гаснет,
+    /// она ещё одолжена: вернуть её раньше — композитор (Alchemist) решит,
+    /// что фокус ушёл, и снимет меню, не дав погаснуть.
+    fn return_keyboard(&mut self) {
+        let lent: Vec<SurfaceId> = (self.views.iter())
+            .filter(|v| v.keyboard_lent)
+            .map(|v| v.id)
+            .collect();
+        for id in lent {
+            let busy = (self.views.iter()).any(|v| v.grab && v.id != id && self.within(v.id, id));
+            if busy {
+                continue;
+            }
+            let Some(view) = self.view_mut(id) else {
+                continue;
+            };
+            view.keyboard_lent = false;
+            if let (Surface::Layer(layer), Some(mode)) = (&view.surface, view.keyboard) {
+                layer.set_keyboard_interactivity(mode.interactivity());
+                layer.commit();
+            }
+        }
+    }
+
+    /// Всплывающее от родителя `spec.parent`: место — xdg_positioner,
+    /// родитель — слой (get_popup слоя), окно или другое всплывающее. Ещё
+    /// не показано: первый коммит — у вызывающего.
+    fn create_popup(&self, wl_surface: wl_surface::WlSurface, spec: &PopupSpec) -> Result<Popup> {
+        let xdg =
+            (self.xdg_shell.as_ref()).context("композитор не умеет всплывающие (xdg-shell)")?;
+        let parent = (self.views.iter().find(|v| v.id == spec.parent))
+            .context("всплывающее: родителя уже нет")?;
+        let place = Placement::new(spec, parent.shadow);
+        let positioner = XdgPositioner::new(xdg).context("всплывающее: xdg_positioner")?;
+        positioner.set_size(place.size.0, place.size.1);
+        let (x, y, w, h) = place.rect;
+        positioner.set_anchor_rect(x, y, w, h);
+        positioner.set_anchor(place.anchor);
+        positioner.set_gravity(place.gravity);
+        positioner.set_constraint_adjustment(place.adjust);
+        positioner.set_offset(place.offset.0, place.offset.1);
+        let parent_xdg = match &parent.surface {
+            Surface::Layer(_) => None,
+            Surface::Window(window) => Some(window.xdg_surface()),
+            Surface::Popup(popup) => Some(popup.xdg_surface()),
+        };
+        let popup = Popup::from_surface(parent_xdg, &positioner, &self.qh, wl_surface, xdg)
+            .context("всплывающее")?;
+        if let Surface::Layer(layer) = &parent.surface {
+            layer.get_popup(popup.xdg_popup());
+        }
+        // Тень — не часть меню: к якорю прикладывается содержимое, щелчки
+        // по полям уходят мимо.
+        let s = spec.shadow as i32;
+        let (w, h) = place.size;
+        popup.xdg_surface().set_window_geometry(s, s, w, h);
+        if s > 0
+            && let Ok(region) = Region::new(&self.compositor)
+        {
+            region.add(s, s, w, h);
+            popup
+                .wl_surface()
+                .set_input_region(Some(region.wl_region()));
+        }
+        if spec.grab {
+            match &self.seat {
+                Some(seat) => popup.xdg_popup().grab(seat, self.input_serial),
+                None => warn!("всплывающее: мыши и клавиатуры нет — без захвата"),
+            }
+        }
+        Ok(popup)
+    }
+
+    /// Закрыть поверхность и всплывающие от неё. Уже закрытую — ничего.
     pub fn close(&mut self, id: SurfaceId) {
+        // Сначала всплывающие от неё, верхние раньше: композитор убирает
+        // их только сверху вниз.
+        let children: Vec<SurfaceId> = (self.views.iter())
+            .filter(|v| v.parent == Some(id))
+            .map(|v| v.id)
+            .collect();
+        for child in children.into_iter().rev() {
+            self.close(child);
+        }
         self.views.retain(|v| v.id != id);
+        self.return_keyboard();
         if self.pointer_on == Some(id) {
             self.pointer_on = None;
         }
@@ -825,9 +1136,102 @@ impl Shell {
         }
     }
 
-    /// Открыта ли ещё поверхность.
+    /// Убрать поверхность анимацией: она гаснет (`Ui::reveal` к нулю, на
+    /// `rise` точек ниже) и закрывается, когда погасла; ввода ей больше
+    /// нет. Всплывающие от неё гаснут вместе с ней. Выключенная анимация
+    /// или поверхность, которую ещё не показали, — закрыть сразу.
+    pub fn dismiss(&mut self, id: SurfaceId, rise: f64, motion: &Motion) {
+        let now = self.now();
+        let length = motion.length();
+        let Some(view) = self.view_mut(id) else {
+            return;
+        };
+        if length.is_zero() || !view.ui.was_committed() {
+            return self.close(id);
+        }
+        if view.closing {
+            return;
+        }
+        view.closing = true;
+        view.ui.reveal(0.0, rise, motion, now);
+        view.dirty = true;
+        let children: Vec<SurfaceId> = (self.views.iter())
+            .filter(|v| v.parent == Some(id))
+            .map(|v| v.id)
+            .collect();
+        for child in children {
+            self.dismiss(child, rise, motion);
+        }
+        if self.pointer_on == Some(id) {
+            self.pointer_on = None;
+        }
+        // Закрыть, когда анимация кончится; кадр на запас.
+        let inserted = self.loop_handle.insert_source(
+            Timer::from_duration(length + Duration::from_millis(16)),
+            move |_, _, shell| {
+                if shell.views.iter().any(|v| v.id == id && v.closing) {
+                    shell.close(id);
+                }
+                TimeoutAction::Drop
+            },
+        );
+        if let Err(e) = inserted {
+            warn!("таймер: {e}");
+            self.close(id);
+        }
+    }
+
+    /// Открыта ли ещё поверхность (и не гаснет перед закрытием).
     pub fn is_open(&self, id: SurfaceId) -> bool {
-        self.views.iter().any(|v| v.id == id)
+        self.views.iter().any(|v| v.id == id && !v.closing)
+    }
+
+    /// Верхнее всплывающее с захватом: ему — клавиатура, что бы ни
+    /// говорил композитор.
+    fn grab_top(&self) -> Option<SurfaceId> {
+        (self.views.iter().rev())
+            .find(|v| v.grab && !v.closing)
+            .map(|v| v.id)
+    }
+
+    /// `id` — это `root` или всплыло от него (через сколько угодно
+    /// родителей).
+    fn within(&self, mut id: SurfaceId, root: SurfaceId) -> bool {
+        loop {
+            if id == root {
+                return true;
+            }
+            match self
+                .views
+                .iter()
+                .find(|v| v.id == id)
+                .and_then(|v| v.parent)
+            {
+                Some(parent) => id = parent,
+                None => return false,
+            }
+        }
+    }
+
+    /// Нажали на свою же поверхность `at` мимо всплывающих с захватом:
+    /// композитор отдаёт такое нажатие нам, а не закрывает их сам. Закрыть
+    /// их, как закрыл бы он: программе — [`Program::closed`] для начала
+    /// каждой цепочки. `true` — было что закрывать, нажатие съедено.
+    fn press_outside_grabs(&mut self, at: SurfaceId) -> bool {
+        let roots: Vec<SurfaceId> = (self.views.iter())
+            .filter(|v| v.grab && !v.closing)
+            .filter(|v| {
+                let parent = v.parent.and_then(|p| self.views.iter().find(|w| w.id == p));
+                !parent.is_some_and(|p| p.grab)
+            })
+            .map(|v| v.id)
+            .filter(|&root| !self.within(at, root))
+            .collect();
+        for &root in &roots {
+            debug!(?root, "нажали мимо всплывающего — закрыть");
+            self.with_program(|program, shell| program.closed(shell, root));
+        }
+        !roots.is_empty()
     }
 
     /// Виджеты поверхности, чтобы поменять: она перерисуется.
@@ -852,7 +1256,7 @@ impl Shell {
     /// круг посреди неподвижного экрана. Композитору отдаётся тоже только
     /// кусок. Пока программа так делает, поверхность держит копию прошлого
     /// кадра; если с тех пор поменялось что-то ещё, кадр рисуется целиком.
-    pub fn redraw_region(&mut self, id: SurfaceId, rect: vello_cpu::kurbo::Rect) {
+    pub fn redraw_region(&mut self, id: SurfaceId, rect: Rect) {
         let Some(view) = self.view_mut(id) else {
             return;
         };
@@ -899,6 +1303,12 @@ impl Shell {
         if let Some(m) = &mut view.margin {
             m.go(margin, motion, now);
         }
+    }
+
+    /// Где композитор поставил всплывающее `id`: сдвиг от рамки родителя
+    /// (без полей под тень). Отрицательный `x` — перенёс налево.
+    pub fn placed(&self, id: SurfaceId) -> Option<(i32, i32)> {
+        self.views.iter().find(|v| v.id == id)?.placed
     }
 
     /// Логический размер поверхности, какой дал композитор.
@@ -1110,11 +1520,16 @@ impl Shell {
         }
     }
 
-    /// Клавиша нажата или повторяется, пока её держат.
+    /// Клавиша нажата или повторяется, пока её держат. Открыто всплывающее
+    /// с захватом — ей ему, даже если композитор оставил клавиатуру у
+    /// родителя.
     fn on_key(&mut self, event: KeyEvent) {
-        let Some(id) = self.keyboard_on else {
+        let Some(id) = self.keyboard_on.map(|on| self.grab_top().unwrap_or(on)) else {
             return;
         };
+        if self.views.iter().any(|v| v.id == id && v.closing) {
+            return;
+        }
         let key = keys::key(&event, &self.mods);
         let mut taken = false;
         self.with_program(|program, shell| taken = program.key(shell, id, &key));
@@ -1315,6 +1730,46 @@ impl LayerShellHandler for Shell {
     }
 }
 
+impl PopupHandler for Shell {
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        popup: &Popup,
+        configure: PopupConfigure,
+    ) {
+        let Some(view) = self
+            .views
+            .iter_mut()
+            .find(|v| v.surface.wl_surface() == popup.wl_surface())
+        else {
+            return;
+        };
+        // Композитор говорит размер содержимого — поля под тень сверху.
+        let pad = 2 * view.shadow.max(0) as u32;
+        let size = (
+            u32::try_from(configure.width).map_or(view.width, |w| w + pad),
+            u32::try_from(configure.height).map_or(view.height, |h| h + pad),
+        );
+        let first = !view.configured;
+        view.configured = true;
+        view.placed = Some(configure.position);
+        if first || size != (view.width, view.height) {
+            (view.width, view.height) = size;
+            view.dirty = true;
+            view.frame_pending = false;
+        }
+    }
+
+    fn done(&mut self, _: &Connection, _: &QueueHandle<Self>, popup: &Popup) {
+        let Some(id) = self.view_of(popup.wl_surface()) else {
+            return;
+        };
+        debug!(?id, "композитор убрал всплывающее");
+        self.with_program(|program, shell| program.closed(shell, id));
+    }
+}
+
 impl WindowHandler for Shell {
     fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, window: &Window) {
         let Some(id) = self.view_of(window.wl_surface()) else {
@@ -1363,6 +1818,7 @@ impl SeatHandler for Shell {
         seat: wl_seat::WlSeat,
         capability: Capability,
     ) {
+        self.seat.get_or_insert_with(|| seat.clone());
         if capability == Capability::Pointer && self.pointer.is_none() {
             match self.seats.get_pointer(qh, &seat) {
                 Ok(pointer) => {
@@ -1435,6 +1891,16 @@ impl PointerHandler for Shell {
             let Some(id) = self.view_of(&event.surface) else {
                 continue;
             };
+            // Гаснущей перед закрытием ввода нет.
+            if self.views.iter().any(|v| v.id == id && v.closing) {
+                continue;
+            }
+            if let PointerEventKind::Press { serial, .. } = event.kind {
+                self.input_serial = serial;
+                if self.press_outside_grabs(id) {
+                    continue;
+                }
+            }
             let at = Point::new(event.position.0, event.position.1);
             let input = match event.kind {
                 PointerEventKind::Enter { serial } => {
@@ -1551,6 +2017,7 @@ impl KeyboardHandler for Shell {
         event: KeyEvent,
     ) {
         self.key_serial = serial;
+        self.input_serial = serial;
         self.on_key(event);
     }
 
@@ -1614,6 +2081,21 @@ mod tests {
     const MS: Duration = Duration::from_millis(1);
 
     #[test]
+    fn new_menu_drops_only_fading_grabs_topmost_first() {
+        let views = [
+            (SurfaceId(1), false, false), // панель
+            (SurfaceId(2), true, true),   // гаснущее меню
+            (SurfaceId(3), true, true),   // его подменю
+            (SurfaceId(4), true, false),  // живое меню на другой панели
+            (SurfaceId(5), false, true),  // гаснущее без захвата
+        ];
+        assert_eq!(
+            fading_grabs(views.into_iter()),
+            vec![SurfaceId(3), SurfaceId(2)]
+        );
+    }
+
+    #[test]
     fn margin_slides_frame_by_frame() {
         let motion = Motion::default();
         let length = motion.length();
@@ -1628,6 +2110,59 @@ mod tests {
         assert_eq!(m.step(length), Some([120, 12, 0, 12]));
         assert!(!m.sliding, "доехал");
         assert_eq!(m.step(length + 20 * MS), None);
+    }
+
+    fn popup(side: Side, anchor: Rect) -> PopupSpec {
+        PopupSpec {
+            parent: SurfaceId(0),
+            anchor,
+            side,
+            width: 240,
+            height: 140,
+            offset: (0, 6),
+            shadow: 20,
+            grab: true,
+        }
+    }
+
+    #[test]
+    fn menu_under_top_bar_and_over_bottom_bar() {
+        use xdg_positioner::{Anchor as A, ConstraintAdjustment as C, Gravity as G};
+        // Ячейка панели вверху: меню под её серединой, места нет — вверх
+        // или вдоль края, но не за монитор.
+        let cell = Rect::new(1200.4, 3.0, 1260.0, 27.0);
+        let p = Placement::new(&popup(Side::Below, cell), 0);
+        assert_eq!(p.rect, (1200, 3, 60, 24));
+        assert_eq!((p.anchor, p.gravity), (A::Bottom, G::Bottom));
+        assert!(p.adjust.contains(C::SlideX | C::FlipY | C::SlideY));
+        assert_eq!(p.offset, (0, 6));
+        // Размер — без полей под тень.
+        assert_eq!(p.size, (200, 100));
+        // Панель внизу: над ячейкой.
+        let spec = PopupSpec {
+            offset: (0, -6),
+            ..popup(Side::Above, cell)
+        };
+        let p = Placement::new(&spec, 0);
+        assert_eq!((p.anchor, p.gravity), (A::Top, G::Top));
+        assert_eq!(p.offset, (0, -6));
+    }
+
+    #[test]
+    fn submenu_beside_item_counts_from_parent_content() {
+        use xdg_positioner::{Anchor as A, ConstraintAdjustment as C, Gravity as G};
+        // Пункт в меню с полями 20: якорь — от края карточки, не поверхности.
+        let item = Rect::new(20.0, 65.0, 220.0, 95.0);
+        let p = Placement::new(&popup(Side::Right, item), 20);
+        assert_eq!(p.rect, (0, 45, 200, 30));
+        assert_eq!((p.anchor, p.gravity), (A::TopRight, G::BottomRight));
+        // У правого края — налево, у нижнего — вверх.
+        assert!(p.adjust.contains(C::FlipX | C::SlideY));
+        let p = Placement::new(&popup(Side::Left, item), 20);
+        assert_eq!((p.anchor, p.gravity), (A::TopLeft, G::BottomLeft));
+        // Пустой якорь — хотя бы точка: протокол не терпит нулевой.
+        let p = Placement::new(&popup(Side::Right, Rect::new(5.0, 5.0, 5.0, 5.0)), 0);
+        assert_eq!(p.rect, (5, 5, 1, 1));
     }
 
     #[test]

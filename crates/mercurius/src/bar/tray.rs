@@ -24,7 +24,7 @@ use zbus::{
     zvariant::{OwnedValue, Value},
 };
 
-use super::tray_view::Entry;
+use super::menu::Entry;
 
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 const WATCHER_PATH: &str = "/StatusNotifierWatcher";
@@ -544,38 +544,22 @@ impl Tray {
             self.call(key, "ContextMenu", &(x, y));
             return;
         };
-        let (bus, _) = split_key(key);
-        let _ = self.conn.call_method(
-            Some(bus),
-            menu.as_str(),
-            Some(MENU),
-            "AboutToShow",
-            &(0i32,),
-        );
-        let reply = self.conn.call_method(
-            Some(bus),
-            menu.as_str(),
-            Some(MENU),
-            "GetLayout",
-            &(0i32, -1i32, Vec::<String>::new()),
-        );
-        let entries = match reply {
-            // (u(ia{sv}av)): корень — сам по себе не пункт, нужны дети.
-            Ok(reply) => match reply
-                .body()
-                .deserialize::<(u32, (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>))>()
-            {
-                Ok((_, (_, _, children))) => children.iter().filter_map(|c| entry(c)).collect(),
-                Err(e) => {
-                    debug!("трей: меню {key}: {e}");
-                    Vec::new()
-                }
-            },
-            Err(e) => {
-                debug!("трей: меню {key}: {e}");
-                Vec::new()
+        let mut lazy = Vec::new();
+        let mut entries = self.layout(key, &menu, 0, &mut lazy);
+        // Подменю, которые программа заполняет только перед показом
+        // (children-display = submenu, а детей нет): спросить их заранее,
+        // на пару уровней вглубь.
+        for _ in 0..3 {
+            if lazy.is_empty() {
+                break;
             }
-        };
+            for id in std::mem::take(&mut lazy) {
+                let children = self.layout(key, &menu, id, &mut lazy);
+                if let Some(e) = find_mut(&mut entries, id) {
+                    e.children = children;
+                }
+            }
+        }
         if entries.is_empty() {
             self.call(key, "ContextMenu", &(x, y));
             return;
@@ -585,6 +569,49 @@ impl Tray {
             entries,
         }));
     }
+
+    /// Пункты под пунктом `parent` меню (0 — корень, само меню) — со всеми
+    /// уровнями, какие программа отдаёт сразу. Перед этим — AboutToShow:
+    /// программа обновляет пункты. Пустые подменю, которые она заполнит
+    /// только перед показом, — в `lazy`.
+    fn layout(&self, key: &str, menu: &str, parent: i32, lazy: &mut Vec<i32>) -> Vec<Entry> {
+        let (bus, _) = split_key(key);
+        let _ = self
+            .conn
+            .call_method(Some(bus), menu, Some(MENU), "AboutToShow", &(parent,));
+        let reply = self.conn.call_method(
+            Some(bus),
+            menu,
+            Some(MENU),
+            "GetLayout",
+            &(parent, -1i32, Vec::<String>::new()),
+        );
+        // (u(ia{sv}av)): сам `parent` не пункт, нужны его дети.
+        let parsed = reply.and_then(|r| {
+            r.body()
+                .deserialize::<(u32, (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>))>()
+        });
+        match parsed {
+            Ok((_, (_, _, children))) => children.iter().filter_map(|c| entry(c, lazy)).collect(),
+            Err(e) => {
+                debug!("трей: меню {key} ({parent}): {e}");
+                Vec::new()
+            }
+        }
+    }
+}
+
+/// Пункт `id` где угодно в дереве.
+fn find_mut(entries: &mut [Entry], id: i32) -> Option<&mut Entry> {
+    for e in entries {
+        if e.id == id {
+            return Some(e);
+        }
+        if let Some(found) = find_mut(&mut e.children, id) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 /// «:1.42/org/ayatana/NotificationItem/x» → шина и путь.
@@ -595,10 +622,11 @@ fn split_key(key: &str) -> (&str, &str) {
     }
 }
 
-/// Пункт меню из (ia{sv}av), с детьми.
-fn entry(value: &Value) -> Option<Entry> {
+/// Пункт меню из (ia{sv}av), с детьми. Подменю без детей, которое
+/// программа заполнит перед показом, — его id в `lazy`.
+fn entry(value: &Value, lazy: &mut Vec<i32>) -> Option<Entry> {
     let s = match value {
-        Value::Value(inner) => return entry(inner),
+        Value::Value(inner) => return entry(inner, lazy),
         Value::Structure(s) => s,
         _ => return None,
     };
@@ -610,6 +638,7 @@ fn entry(value: &Value) -> Option<Entry> {
     let mut label = String::new();
     let (mut enabled, mut visible, mut separator) = (true, true, false);
     let (mut toggle_type, mut toggle_state) = (String::new(), -1);
+    let mut submenu = false;
     if let Some(Value::Dict(props)) = fields.get(1) {
         for (k, v) in props.iter() {
             let (Value::Str(k), v) = (k, v) else { continue };
@@ -624,6 +653,7 @@ fn entry(value: &Value) -> Option<Entry> {
                 ("type", Value::Str(s)) => separator = s.as_str() == "separator",
                 ("toggle-type", Value::Str(s)) => toggle_type = s.to_string(),
                 ("toggle-state", Value::I32(n)) => toggle_state = *n,
+                ("children-display", Value::Str(s)) => submenu = s.as_str() == "submenu",
                 _ => {}
             }
         }
@@ -631,10 +661,13 @@ fn entry(value: &Value) -> Option<Entry> {
     if !visible {
         return None;
     }
-    let children = match fields.get(2) {
-        Some(Value::Array(a)) => a.inner().iter().filter_map(entry).collect(),
+    let children: Vec<Entry> = match fields.get(2) {
+        Some(Value::Array(a)) => a.inner().iter().filter_map(|c| entry(c, lazy)).collect(),
         _ => Vec::new(),
     };
+    if submenu && children.is_empty() {
+        lazy.push(id);
+    }
     Some(Entry {
         id,
         label,
@@ -725,6 +758,69 @@ mod tests {
             split_key("org.kde.StatusNotifierItem-1-1/StatusNotifierItem"),
             ("org.kde.StatusNotifierItem-1-1", "/StatusNotifierItem")
         );
+    }
+
+    /// Пункт dbusmenu (ia{sv}av), как его присылает программа.
+    fn node(
+        id: i32,
+        props: &[(&str, Value<'static>)],
+        children: Vec<Value<'static>>,
+    ) -> Value<'static> {
+        let props: HashMap<String, Value> = props
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), v.clone()))
+            .collect();
+        let children: Vec<Value> = children
+            .into_iter()
+            .map(|c| Value::Value(Box::new(c)))
+            .collect();
+        Value::from((id, props, zbus::zvariant::Array::from(children)))
+    }
+
+    #[test]
+    fn menu_tree_keeps_submenus_and_finds_lazy_ones() {
+        let open = node(1, &[("label", Value::from("_Открыть"))], Vec::new());
+        let hidden = node(2, &[("visible", Value::from(false))], Vec::new());
+        let more = node(
+            3,
+            &[
+                ("label", Value::from("Ещё")),
+                ("children-display", Value::from("submenu")),
+            ],
+            vec![node(
+                4,
+                &[
+                    ("toggle-type", Value::from("checkmark")),
+                    ("toggle-state", Value::from(1i32)),
+                ],
+                Vec::new(),
+            )],
+        );
+        // Подменю, которое программа заполнит перед показом.
+        let lazy_one = node(
+            5,
+            &[
+                ("label", Value::from("Недавние")),
+                ("children-display", Value::from("submenu")),
+            ],
+            Vec::new(),
+        );
+        let mut lazy = Vec::new();
+        let entries: Vec<Entry> = [open, hidden, more, lazy_one]
+            .iter()
+            .filter_map(|v| entry(v, &mut lazy))
+            .collect();
+        let ids: Vec<i32> = entries.iter().map(|e| e.id).collect();
+        assert_eq!(ids, [1, 3, 5], "невидимый пропущен");
+        assert_eq!(entries[0].label, "Открыть");
+        assert_eq!(entries[1].children.len(), 1);
+        assert_eq!(entries[1].children[0].toggle, Some(true));
+        assert_eq!(lazy, [5]);
+        // Детей подставляют по id, где бы пункт ни был.
+        let mut entries = entries;
+        find_mut(&mut entries, 4).unwrap().label = "Вид".into();
+        assert_eq!(entries[1].children[0].label, "Вид");
+        assert!(find_mut(&mut entries, 42).is_none());
     }
 
     #[test]

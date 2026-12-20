@@ -4,7 +4,8 @@
 //! Вся работа с шиной — в своём потоке и без опроса: список плееров берётся
 //! один раз при старте, дальше — сигналы `NameOwnerChanged` (плеер пришёл,
 //! ушёл) и `PropertiesChanged` (песня, пауза). Панели поток присылает
-//! готовое [`Playing`], от панели получает просьбы [`Ask`].
+//! готовое [`Playing`] (что показать и из каких плееров выбрать), от панели
+//! получает просьбы [`Ask`].
 
 use std::{
     collections::HashMap,
@@ -23,11 +24,30 @@ use zbus::{
 const PREFIX: &str = "org.mpris.MediaPlayer2.";
 const PATH: &str = "/org/mpris/MediaPlayer2";
 const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
+const ROOT: &str = "org.mpris.MediaPlayer2";
 const PROPS: &str = "org.freedesktop.DBus.Properties";
 const DBUS: &str = "org.freedesktop.DBus";
 
-/// Что показывать на панели; `None` — плееров нет.
-pub struct Playing(pub Option<Now>);
+/// Панели: что показывать и из каких плееров выбирать.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Playing {
+    /// Показанный плеер; `None` — плееров нет.
+    pub now: Option<Now>,
+    /// Все плееры — для меню выбора.
+    pub players: Vec<Choice>,
+}
+
+/// Плеер в меню выбора.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Choice {
+    /// Имя на шине: по нему просят показать этот плеер ([`Ask::Pick`]).
+    pub name: String,
+    /// Как назвать: `Identity` плеера («Firefox», «mpv»).
+    pub label: String,
+    pub now: Now,
+    /// Он сейчас на панели.
+    pub shown: bool,
+}
 
 /// Выбранный плеер, как он сейчас.
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -38,13 +58,13 @@ pub struct Now {
 }
 
 /// От панели.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ask {
     PlayPause,
     Next,
     Previous,
-    /// Показывать следующий плеер по кругу.
-    Cycle,
+    /// Показывать этот плеер (имя на шине), пока другой не начнёт играть.
+    Pick(String),
 }
 
 /// Внутри потока.
@@ -63,6 +83,8 @@ struct Player {
     name: String,
     /// Уникальная шина: сигналы приходят от неё.
     owner: String,
+    /// Как назвать в меню.
+    label: String,
     now: Now,
     /// Когда начал играть или был выбран: больше — свежее. 0 — не играл.
     stamp: u64,
@@ -83,6 +105,13 @@ fn pick(players: &[Player], pinned: Option<&str>) -> Option<usize> {
         }
     }
     best
+}
+
+/// Имя плеера, если он сам не назвался: `org.mpris.MediaPlayer2.firefox.instance_1_2`
+/// → «firefox».
+fn short_name(bus: &str) -> String {
+    let rest = bus.strip_prefix(PREFIX).unwrap_or(bus);
+    rest.split('.').next().unwrap_or(rest).to_string()
 }
 
 /// Название и исполнитель из свойства `Metadata`.
@@ -138,8 +167,8 @@ pub fn start(sender: Sender) -> StdSender<Ask> {
     std::thread::Builder::new()
         .name("media".into())
         .spawn(move || {
-            let push = move |now: Option<Now>| {
-                let _ = sender.send(Box::new(Playing(now)));
+            let push = move |playing: Playing| {
+                let _ = sender.send(Box::new(playing));
             };
             if let Err(e) = run(push, events, rx) {
                 warn!("плеер: {e:#}");
@@ -149,11 +178,7 @@ pub fn start(sender: Sender) -> StdSender<Ask> {
     asks
 }
 
-fn run(
-    push: impl Fn(Option<Now>),
-    events: StdSender<Event>,
-    rx: Receiver<Event>,
-) -> zbus::Result<()> {
+fn run(push: impl Fn(Playing), events: StdSender<Event>, rx: Receiver<Event>) -> zbus::Result<()> {
     let conn = Connection::session()?;
     listen(&conn, events)?;
     let mut media = Media {
@@ -243,7 +268,7 @@ struct Media {
     /// Плеер, выбранный рукой: показывается, пока другой не начнёт играть.
     pinned: Option<String>,
     /// Что отправили панели в прошлый раз.
-    shown: Option<Option<Now>>,
+    shown: Option<Playing>,
 }
 
 impl Media {
@@ -308,6 +333,18 @@ impl Media {
         self.counter
     }
 
+    /// Как плеер себя называет (`Identity`): «Firefox», «mpv».
+    fn identity(&self, bus: &str) -> Option<String> {
+        let reply = self
+            .conn
+            .call_method(Some(bus), PATH, Some(PROPS), "Get", &(ROOT, "Identity"))
+            .ok()?;
+        let value: OwnedValue = reply.body().deserialize().ok()?;
+        String::try_from(value)
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+    }
+
     fn add(&mut self, name: &str) {
         let (Some(owner), Some(now)) = (self.owner(name), self.fetch(name)) else {
             debug!("плеер: {name} не прочитать");
@@ -315,10 +352,12 @@ impl Media {
         };
         self.players.retain(|p| p.name != name);
         let stamp = if now.playing { self.stamp() } else { 0 };
-        debug!(name, "плеер");
+        let label = self.identity(name).unwrap_or_else(|| short_name(name));
+        debug!(name, label, "плеер");
         self.players.push(Player {
             name: name.into(),
             owner,
+            label,
             now,
             stamp,
         });
@@ -339,19 +378,19 @@ impl Media {
     }
 
     fn ask(&mut self, ask: Ask) {
-        let Some(i) = pick(&self.players, self.pinned.as_deref()) else {
-            return;
-        };
-        if ask == Ask::Cycle {
-            let next = (i + 1) % self.players.len();
-            self.pinned = Some(self.players[next].name.clone());
-            return;
-        }
         let method = match ask {
             Ask::PlayPause => "PlayPause",
             Ask::Next => "Next",
             Ask::Previous => "Previous",
-            Ask::Cycle => return,
+            Ask::Pick(name) => {
+                if self.players.iter().any(|p| p.name == name) {
+                    self.pinned = Some(name);
+                }
+                return;
+            }
+        };
+        let Some(i) = pick(&self.players, self.pinned.as_deref()) else {
+            return;
         };
         let name = &self.players[i].name;
         if let Err(e) = self
@@ -362,12 +401,28 @@ impl Media {
         }
     }
 
-    /// Панели — только если показанное поменялось.
-    fn report(&mut self, push: &impl Fn(Option<Now>)) {
-        let now = pick(&self.players, self.pinned.as_deref()).map(|i| self.players[i].now.clone());
-        if self.shown.as_ref() != Some(&now) {
-            self.shown = Some(now.clone());
-            push(now);
+    /// Что показать и из чего выбрать.
+    fn playing(&self) -> Playing {
+        let shown = pick(&self.players, self.pinned.as_deref());
+        Playing {
+            now: shown.map(|i| self.players[i].now.clone()),
+            players: (self.players.iter().enumerate())
+                .map(|(i, p)| Choice {
+                    name: p.name.clone(),
+                    label: p.label.clone(),
+                    now: p.now.clone(),
+                    shown: Some(i) == shown,
+                })
+                .collect(),
+        }
+    }
+
+    /// Панели — только если что-то поменялось.
+    fn report(&mut self, push: &impl Fn(Playing)) {
+        let playing = self.playing();
+        if self.shown.as_ref() != Some(&playing) {
+            self.shown = Some(playing.clone());
+            push(playing);
         }
     }
 }
@@ -389,6 +444,7 @@ mod tests {
         Player {
             name: name.into(),
             owner: name.into(),
+            label: name.into(),
             now: Now {
                 playing,
                 ..Now::default()
@@ -408,6 +464,15 @@ mod tests {
         assert_eq!(text(&now("abcdefghijk", ""), 10), "abcdefghi…");
         // Считаем символы, а не байты; пробел перед «…» не оставляем.
         assert_eq!(text(&now("Привет мир большой", ""), 8), "Привет…");
+    }
+
+    #[test]
+    fn names_without_identity() {
+        assert_eq!(short_name("org.mpris.MediaPlayer2.mpv"), "mpv");
+        assert_eq!(
+            short_name("org.mpris.MediaPlayer2.firefox.instance_1_23"),
+            "firefox"
+        );
     }
 
     #[test]
@@ -502,22 +567,28 @@ mod tests {
             .build()
             .unwrap();
 
-        let (shown, shown_rx) = channel::<Option<Now>>();
+        let (shown, shown_rx) = channel::<Playing>();
         let (events, rx) = channel::<Event>();
         let thread_events = events.clone();
         std::thread::spawn(move || {
             let _ = run(
-                move |now| {
-                    let _ = shown.send(now);
+                move |playing| {
+                    let _ = shown.send(playing);
                 },
                 thread_events,
                 rx,
             );
         });
-        let found = shown_rx
+        let playing = shown_rx
             .recv_timeout(Duration::from_secs(5))
-            .expect("поток что-то прислал")
-            .expect("плеер найден");
+            .expect("поток что-то прислал");
+        let found = playing.now.expect("плеер найден");
+        // Свой Identity поддельный не назвал — имя из имени на шине.
+        let me = (playing.players.iter())
+            .find(|p| p.name == name)
+            .expect("в списке выбора");
+        assert!(me.shown);
+        assert_eq!(me.label, format!("mercurius_test_{}", std::process::id()));
         assert_eq!(found.title, "Песня");
         assert_eq!(found.artist, "Группа");
         assert!(found.playing);

@@ -31,10 +31,12 @@ mod bluetooth;
 mod cell;
 #[cfg(feature = "bar-media")]
 mod media;
+#[cfg(any(feature = "bar-tray", feature = "bar-bluetooth", feature = "bar-media"))]
+mod menu;
 mod sys;
 #[cfg(feature = "bar-tray")]
 mod tray;
-#[cfg(any(feature = "bar-tray", feature = "bar-bluetooth"))]
+#[cfg(feature = "bar-tray")]
 mod tray_view;
 #[cfg(feature = "bar-workspaces")]
 mod workspaces;
@@ -45,7 +47,7 @@ use anyhow::{Result, bail};
 use mercurius::{
     config::Layers,
     layout::{Align, Group},
-    shell::{Button, LayerSpec, Program, Shell, Spec, SurfaceId, run},
+    shell::{Button, LayerSpec, PopupSpec, Program, Shell, Side, Spec, SurfaceId, run},
     theme::ThemeSource,
     ui::{Frame, Ui},
     widget::Response,
@@ -53,7 +55,7 @@ use mercurius::{
 use serde::Deserialize;
 use serde_json::json;
 use tracing::{info, warn};
-use vello_cpu::kurbo::Point;
+use vello_cpu::kurbo::{Point, Rect};
 
 use self::{
     cell::{Cell, Ink},
@@ -69,6 +71,8 @@ const BUILTIN: &str = include_str!("../../bar.toml");
 const CONFIG: u64 = 1;
 const DND: u64 = 2;
 const CLOCK: u64 = 1 << 32;
+/// Наведение на пункт меню выждало задержку: открыть подменю.
+const MENU_HOVER: u64 = 1 << 40;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -96,6 +100,14 @@ struct Config {
     tray: TrayConfig,
     media: MediaConfig,
     bluetooth: BluetoothConfig,
+    menu: MenuConfig,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct MenuConfig {
+    /// Сколько держать курсор на пункте, чтобы открылось подменю, мс.
+    submenu_delay: u64,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -357,7 +369,7 @@ struct Bar {
     tray: TrayState,
     #[cfg(feature = "bar-media")]
     media: MediaState,
-    #[cfg(any(feature = "bar-tray", feature = "bar-bluetooth"))]
+    #[cfg(any(feature = "bar-tray", feature = "bar-bluetooth", feature = "bar-media"))]
     menu: MenuState,
     #[cfg(feature = "bar-bluetooth")]
     bluetooth: BluetoothState,
@@ -388,7 +400,7 @@ pub fn main(args: &[String], theme_path: Option<PathBuf>) -> Result<()> {
         tray: TrayState::default(),
         #[cfg(feature = "bar-media")]
         media: MediaState::default(),
-        #[cfg(any(feature = "bar-tray", feature = "bar-bluetooth"))]
+        #[cfg(any(feature = "bar-tray", feature = "bar-bluetooth", feature = "bar-media"))]
         menu: MenuState::default(),
         #[cfg(feature = "bar-bluetooth")]
         bluetooth: BluetoothState::default(),
@@ -442,6 +454,8 @@ impl Bar {
             }
             keep
         });
+        #[cfg(any(feature = "bar-tray", feature = "bar-bluetooth", feature = "bar-media"))]
+        self.forget_closed_menu(shell);
         for output in outputs {
             if self.panels.iter().any(|p| p.output == output) {
                 continue;
@@ -467,6 +481,8 @@ impl Bar {
     }
 
     fn close_all(&mut self, shell: &mut Shell) {
+        #[cfg(any(feature = "bar-tray", feature = "bar-bluetooth", feature = "bar-media"))]
+        self.close_menu(shell, false);
         for p in self.panels.drain(..) {
             shell.close(p.id);
         }
@@ -908,6 +924,11 @@ impl Bar {
 struct MediaState {
     asks: Option<StdSender<media::Ask>>,
     now: Option<media::Now>,
+    /// Из каких плееров выбрать (правый щелчок).
+    players: Vec<media::Choice>,
+    /// Плееры открытого меню по именам на шине (id пункта — номер здесь):
+    /// список сменится, пока меню открыто, — выберется всё равно тот.
+    menu: Vec<String>,
 }
 
 #[cfg(feature = "bar-media")]
@@ -916,6 +937,34 @@ impl Bar {
         if let Some(asks) = &self.media.asks {
             let _ = asks.send(ask);
         }
+    }
+
+    /// Правый щелчок по плееру: меню плееров, показанный отмечен.
+    fn media_menu(&mut self, shell: &mut Shell, surface: SurfaceId, cell: Rect) {
+        let entries: Vec<menu::Entry> = (self.media.players.iter().enumerate())
+            .map(|(i, p)| {
+                let playing = media::text(&p.now, 32);
+                let label = if playing.is_empty() {
+                    p.label.clone()
+                } else {
+                    format!("{} · {playing}", p.label)
+                };
+                menu::Entry {
+                    id: i as i32,
+                    label,
+                    enabled: true,
+                    separator: false,
+                    toggle: Some(p.shown),
+                    children: Vec::new(),
+                }
+            })
+            .collect();
+        if entries.is_empty() {
+            return;
+        }
+        self.media.menu = self.media.players.iter().map(|p| p.name.clone()).collect();
+        self.menu.clicked = Some((surface, cell));
+        self.open_menu(shell, MenuOwner::Media, String::new(), entries);
     }
 }
 
@@ -929,24 +978,57 @@ struct TrayState {
 }
 
 /// Чьё меню на экране.
-#[cfg(any(feature = "bar-tray", feature = "bar-bluetooth"))]
+#[cfg(any(feature = "bar-tray", feature = "bar-bluetooth", feature = "bar-media"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MenuOwner {
     #[cfg(feature = "bar-tray")]
     Tray,
     #[cfg(feature = "bar-bluetooth")]
     Bluetooth,
+    #[cfg(feature = "bar-media")]
+    Media,
 }
 
-/// Меню на экране — одно на всю панель, трея или Bluetooth.
-#[cfg(any(feature = "bar-tray", feature = "bar-bluetooth"))]
+#[cfg(any(feature = "bar-tray", feature = "bar-bluetooth", feature = "bar-media"))]
+impl MenuOwner {
+    /// Имя для анимаций: `#tray.open` в теме.
+    fn name(self) -> &'static str {
+        match self {
+            #[cfg(feature = "bar-tray")]
+            MenuOwner::Tray => "tray",
+            #[cfg(feature = "bar-bluetooth")]
+            MenuOwner::Bluetooth => "bluetooth",
+            #[cfg(feature = "bar-media")]
+            MenuOwner::Media => "media",
+        }
+    }
+}
+
+/// Поля под тень вокруг карточки меню.
+#[cfg(any(feature = "bar-tray", feature = "bar-bluetooth", feature = "bar-media"))]
+const MENU_SHADOW: u32 = 20;
+/// Зазор между панелью и меню, между меню и подменю.
+#[cfg(any(feature = "bar-tray", feature = "bar-bluetooth", feature = "bar-media"))]
+const MENU_GAP: i32 = 6;
+#[cfg(any(feature = "bar-tray", feature = "bar-bluetooth", feature = "bar-media"))]
+const SUBMENU_GAP: f64 = 4.0;
+
+/// Меню на экране — одно на всю панель: трея, Bluetooth или плееров.
+/// Каждый открытый уровень — своё всплывающее.
+#[cfg(any(feature = "bar-tray", feature = "bar-bluetooth", feature = "bar-media"))]
 #[derive(Default)]
 struct MenuState {
-    /// Поверхность меню, чьё оно и ключ владельца (значок трея).
-    shown: Option<(SurfaceId, MenuOwner, String)>,
-    /// Где щёлкнули последний раз: панель и середина ячейки — меню
-    /// встанет под ней.
-    clicked: Option<(SurfaceId, Point)>,
+    /// Чьё меню и ключ владельца (значок трея).
+    owner: Option<(MenuOwner, String)>,
+    /// Все пункты, с подменю.
+    entries: Vec<menu::Entry>,
+    /// Открытые уровни снизу вверх: поверхность и путь к её пунктам.
+    levels: Vec<(SurfaceId, Vec<usize>)>,
+    /// Где щёлкнули последний раз: панель и ячейка — меню встанет у неё.
+    clicked: Option<(SurfaceId, Rect)>,
+    /// Наведение ждёт задержки: уровень, строка и номер таймера.
+    hover: Option<(usize, usize, u64)>,
+    hovers: u64,
 }
 
 /// Bluetooth: поток шины, состояние от него и просьбы меню на экране.
@@ -1064,9 +1146,8 @@ impl Bar {
         let (Some(key), Some(rect)) = (t.key(i).map(String::from), t.rect(i)) else {
             return;
         };
-        let at = Point::new(rect.center().x, rect.y1);
-        self.menu.clicked = Some((surface, at));
-        let (x, y) = (at.x as i32, at.y as i32);
+        self.menu.clicked = Some((surface, rect));
+        let (x, y) = (rect.center().x as i32, rect.y1 as i32);
         let ask = match button {
             None => tray::Ask::Activate(key, x, y),
             Some(Button::Middle) => tray::Ask::Secondary(key, x, y),
@@ -1089,131 +1170,341 @@ impl Bar {
     }
 }
 
-#[cfg(any(feature = "bar-tray", feature = "bar-bluetooth"))]
+#[cfg(any(feature = "bar-tray", feature = "bar-bluetooth", feature = "bar-media"))]
 impl Bar {
-    fn close_menu(&mut self, shell: &mut Shell) {
-        if let Some((id, _, _)) = self.menu.shown.take() {
-            shell.close(id);
+    /// На сколько точек ниже меню, пока не видно целиком: к панели.
+    fn menu_rise(&self) -> f64 {
+        if self.config.position == Position::Bottom {
+            6.0
+        } else {
+            -6.0
         }
     }
 
+    /// Уровень меню на поверхности `surface`.
+    fn menu_level(&self, surface: SurfaceId) -> Option<usize> {
+        self.menu.levels.iter().position(|(id, _)| *id == surface)
+    }
+
+    /// Виджет уровня `level`, чтобы поменять (уровень перерисуется).
+    fn menu_widget<'a>(&self, shell: &'a mut Shell, level: usize) -> Option<&'a mut menu::Menu> {
+        let (id, _) = self.menu.levels.get(level)?;
+        shell.ui(*id)?.get_mut::<menu::Menu>("menu")
+    }
+
+    /// Виджет уровня `level` — узнать что-то, не перерисовывая.
+    fn menu_peek<'a>(&self, shell: &'a mut Shell, level: usize) -> Option<&'a mut menu::Menu> {
+        let (id, _) = self.menu.levels.get(level)?;
+        shell.peek(*id)?.get_mut::<menu::Menu>("menu")
+    }
+
+    /// Закрыть меню целиком: `animated` — гаснет (выбрали пункт, Esc),
+    /// иначе сразу.
+    fn close_menu(&mut self, shell: &mut Shell, animated: bool) {
+        let owner = self.menu.owner.take();
+        if let Some(&(root, _)) = self.menu.levels.first() {
+            if animated {
+                let name = owner.map_or("menu", |(o, _)| o.name());
+                let motion = shell.theme().motion("menu", "close", name);
+                shell.dismiss(root, self.menu_rise(), &motion);
+            } else {
+                shell.close(root);
+            }
+        }
+        self.menu.levels.clear();
+        self.menu.entries.clear();
+        self.menu.hover = None;
+    }
+
+    /// Панель с меню закрылась — и меню с ней.
+    fn forget_closed_menu(&mut self, shell: &mut Shell) {
+        if let Some(&(root, _)) = self.menu.levels.first()
+            && !shell.is_open(root)
+        {
+            self.close_menu(shell, false);
+        }
+    }
+
+    /// Закрыть уровни выше `level`: подменю, открытые от него.
+    fn close_menu_above(&mut self, shell: &mut Shell, level: usize) {
+        while self.menu.levels.len() > level + 1 {
+            if let Some((id, _)) = self.menu.levels.pop() {
+                shell.close(id);
+            }
+        }
+        if let Some(m) = self.menu_widget(shell, level) {
+            m.set_open(None);
+        }
+    }
+
+    /// Меню `owner` с пунктами `entries` — под ячейкой, по которой щёлкнули
+    /// (над ней, если панель внизу).
     fn open_menu(
         &mut self,
         shell: &mut Shell,
         owner: MenuOwner,
         key: String,
-        entries: &[tray_view::Entry],
+        entries: Vec<menu::Entry>,
     ) {
-        use mercurius::shell::{Edges, KeyboardMode, Level};
-        self.close_menu(shell);
-        let Some((panel, at)) = self.menu.clicked else {
+        self.close_menu(shell, false);
+        let Some((panel, cell)) = self.menu.clicked else {
             return;
         };
-        let output = self.output_of(panel);
         let bottom = self.config.position == Position::Bottom;
-        let height = f64::from(self.config.height);
-        let anchor = if bottom {
-            // Поверхность меню — во весь монитор: низ панели — его низ.
-            let screen = shell
-                .outputs()
-                .into_iter()
-                .find(|o| Some(&o.name) == output.as_ref())
-                .map_or(1080.0, |o| f64::from(o.height));
-            Point::new(at.x, screen - height - 6.0)
+        let (side, gap) = if bottom {
+            (Side::Above, -MENU_GAP)
         } else {
-            Point::new(at.x, height + 6.0)
+            (Side::Below, MENU_GAP)
         };
+        self.menu.owner = Some((owner, key));
+        self.menu.entries = entries;
+        let rise = self.menu_rise();
+        // Якорь — ячейка во всю высоту панели: меню встаёт от края панели.
+        let anchor = Rect::new(cell.x0, 0.0, cell.x1, f64::from(self.config.height));
+        if self
+            .open_level(shell, panel, anchor, side, (0, gap), rise, Vec::new())
+            .is_none()
+        {
+            self.close_menu(shell, false);
+        }
+    }
+
+    /// Открыть уровень `path` всплывающим от `parent` у прямоугольника
+    /// `anchor`.
+    #[allow(clippy::too_many_arguments)]
+    fn open_level(
+        &mut self,
+        shell: &mut Shell,
+        parent: SurfaceId,
+        anchor: Rect,
+        side: Side,
+        offset: (i32, i32),
+        rise: f64,
+        path: Vec<usize>,
+    ) -> Option<SurfaceId> {
+        let entries = menu::level(&self.menu.entries, &path)?;
         let now = shell.now();
-        let motion = shell.theme().motion("menu", "open", "tray");
         let mut ui = Ui::new(shell.theme().clone(), "Меню")
             .transparent()
             .root(Group::column().padding(0.0).gap(0.0));
-        ui.push(tray_view::Menu::new("menu", entries, anchor, bottom));
+        ui.push(menu::Menu::new("menu", entries, f64::from(MENU_SHADOW)));
+        let (w, h) = ui.measure("menu", now)?;
+        let name = self.menu.owner.as_ref().map_or("menu", |(o, _)| o.name());
+        let motion = shell.theme().motion("menu", "open", name);
+        // Появится с первым кадром: см. `Ui::reveal`.
         ui.set_revealed(0.0);
-        ui.reveal(1.0, if bottom { 6.0 } else { -6.0 }, &motion, now);
-        let spec = LayerSpec {
-            namespace: "mercurius-tray-menu".into(),
-            level: Level::Overlay,
-            edges: Edges::ALL,
-            width: 0,
-            height: 0,
-            exclusive: -1,
-            margin: [0; 4],
-            keyboard: KeyboardMode::Exclusive,
-            output,
+        ui.reveal(1.0, rise, &motion, now);
+        let spec = PopupSpec {
+            parent,
+            anchor,
+            side,
+            width: w.ceil() as u32,
+            height: h.ceil() as u32,
+            offset,
+            shadow: MENU_SHADOW,
+            grab: true,
         };
-        match shell.open(Spec::Layer(spec), ui) {
-            Ok(id) => self.menu.shown = Some((id, owner, key)),
-            Err(e) => warn!("панель: меню: {e:#}"),
+        match shell.open(Spec::Popup(spec), ui) {
+            Ok(id) => {
+                self.menu.levels.push((id, path));
+                Some(id)
+            }
+            Err(e) => {
+                warn!("панель: меню: {e:#}");
+                None
+            }
         }
     }
 
-    fn menu_pick(&mut self, shell: &mut Shell, row: usize) {
-        let Some((id, owner, key)) = self.menu.shown.clone() else {
+    /// Подменю пункта в строке `row` уровня `level` — сбоку от пункта.
+    /// `first` — сразу встать на его первый пункт (открыли с клавиатуры).
+    fn open_submenu(&mut self, shell: &mut Shell, level: usize, row: usize, first: bool) {
+        let Some((parent, path)) = self.menu.levels.get(level).cloned() else {
             return;
         };
-        let entry = shell
-            .peek(id)
-            .and_then(|ui| ui.get_mut::<tray_view::Menu>("menu"))
-            .and_then(|m| m.entry(row));
-        if let Some(entry) = entry {
-            match owner {
-                #[cfg(feature = "bar-tray")]
-                MenuOwner::Tray => {
-                    if let Some(asks) = &self.tray.asks {
-                        let _ = asks.send(tray::Ask::Clicked(key, entry));
-                    }
+        let Some((index, anchor)) = self
+            .menu_peek(shell, level)
+            .and_then(|m| Some((m.entry(row)?, m.anchor(row)?)))
+        else {
+            return;
+        };
+        let mut sub = path;
+        sub.push(index);
+        let open = self
+            .menu
+            .levels
+            .get(level + 1)
+            .is_some_and(|(_, p)| *p == sub);
+        if !open {
+            self.close_menu_above(shell, level);
+            if menu::level(&self.menu.entries, &sub).is_none_or(<[menu::Entry]>::is_empty) {
+                return;
+            }
+            // Зазор — в самом якоре, а не в сдвиге: перенесёт композитор
+            // подменю налево — зазор тот же. Первая строка — вровень с
+            // пунктом. Этот уровень уже перенесён налево (не влез у края) —
+            // следующий тоже налево, а не обратно поверх прежних.
+            let anchor = anchor.inflate(SUBMENU_GAP, 0.0);
+            let offset = (0, -(menu::FIRST_ROW as i32));
+            let side = if level > 0 && shell.placed(parent).is_some_and(|(x, _)| x < 0) {
+                Side::Left
+            } else {
+                Side::Right
+            };
+            if self
+                .open_level(shell, parent, anchor, side, offset, 0.0, sub)
+                .is_none()
+            {
+                return;
+            }
+            if let Some(m) = self.menu_widget(shell, level) {
+                m.set_open(Some(row));
+            }
+        }
+        if first && let Some(m) = self.menu_widget(shell, level + 1) {
+            m.step(true);
+        }
+    }
+
+    /// Курсор на строке `row` уровня `level`: подменю — после задержки,
+    /// если он там задержится (проехать мимо пунктов к подменю можно).
+    fn menu_hover(&mut self, shell: &mut Shell, level: usize, row: usize) {
+        self.menu.hovers += 1;
+        self.menu.hover = Some((level, row, self.menu.hovers));
+        let delay = Duration::from_millis(self.config.menu.submenu_delay);
+        shell.after(delay, MENU_HOVER | self.menu.hovers);
+    }
+
+    /// Задержка наведения вышла: курсор всё там же — открыть его подменю
+    /// (или закрыть чужое).
+    fn menu_hover_done(&mut self, shell: &mut Shell, token: u64) {
+        let Some((level, row, n)) = self.menu.hover else {
+            return;
+        };
+        if token != MENU_HOVER | n {
+            return;
+        }
+        self.menu.hover = None;
+        let Some(m) = self.menu_peek(shell, level) else {
+            return;
+        };
+        if m.hovered() != Some(row) {
+            return;
+        }
+        if m.submenu(row) {
+            self.open_submenu(shell, level, row, false);
+        } else {
+            self.close_menu_above(shell, level);
+        }
+    }
+
+    /// Строку `row` уровня `level` выбрали: подменю — открыть, пункт —
+    /// сделать.
+    fn menu_activate(&mut self, shell: &mut Shell, level: usize, row: usize, by_key: bool) {
+        let Some(m) = self.menu_peek(shell, level) else {
+            return;
+        };
+        if m.submenu(row) {
+            return self.open_submenu(shell, level, row, by_key);
+        }
+        let Some(index) = m.entry(row) else {
+            return;
+        };
+        let Some(path) = self.menu.levels.get(level).map(|(_, p)| p) else {
+            return;
+        };
+        let Some(entry) = menu::level(&self.menu.entries, path).and_then(|l| l.get(index)) else {
+            return;
+        };
+        let id = entry.id;
+        self.menu_pick(shell, id);
+    }
+
+    /// Пункт `entry` выбран: сказать владельцу, меню — погасить.
+    fn menu_pick(&mut self, shell: &mut Shell, entry: i32) {
+        let Some((owner, key)) = self.menu.owner.clone() else {
+            return;
+        };
+        match owner {
+            #[cfg(feature = "bar-tray")]
+            MenuOwner::Tray => {
+                if let Some(asks) = &self.tray.asks {
+                    let _ = asks.send(tray::Ask::Clicked(key, entry));
                 }
-                #[cfg(feature = "bar-bluetooth")]
-                MenuOwner::Bluetooth => {
-                    let ask = usize::try_from(entry)
-                        .ok()
-                        .and_then(|i| self.bluetooth.menu.get(i).cloned());
-                    if let (Some(ask), Some(asks)) = (ask, &self.bluetooth.asks) {
-                        let _ = asks.send(ask);
-                    }
+            }
+            #[cfg(feature = "bar-bluetooth")]
+            MenuOwner::Bluetooth => {
+                let ask = usize::try_from(entry)
+                    .ok()
+                    .and_then(|i| self.bluetooth.menu.get(i).cloned());
+                if let (Some(ask), Some(asks)) = (ask, &self.bluetooth.asks) {
+                    let _ = asks.send(ask);
+                }
+            }
+            #[cfg(feature = "bar-media")]
+            MenuOwner::Media => {
+                let name = usize::try_from(entry)
+                    .ok()
+                    .and_then(|i| self.media.menu.get(i).cloned());
+                if let Some(name) = name {
+                    self.media_ask(media::Ask::Pick(name));
                 }
             }
         }
-        self.close_menu(shell);
+        let _ = key;
+        self.close_menu(shell, true);
     }
 
-    fn menu_response(&mut self, shell: &mut Shell, response: Response) {
+    fn menu_response(&mut self, shell: &mut Shell, level: usize, response: Response) {
         match response {
-            Response::Selected(row) => self.menu_pick(shell, row),
-            Response::Clicked => self.close_menu(shell),
+            Response::Selected(row) => self.menu_activate(shell, level, row, false),
+            Response::Hovered(row) => self.menu_hover(shell, level, row),
             _ => {}
         }
     }
 
+    /// Клавиша, пока меню открыто: всегда о верхнем уровне.
     fn menu_key(&mut self, shell: &mut Shell, key: &mercurius::widget::Key) -> bool {
-        use mercurius::widget::KeyName;
-        let Some((id, _, _)) = self.menu.shown.clone() else {
+        use menu::KeyAction;
+        let depth = self.menu.levels.len();
+        let Some(top) = depth.checked_sub(1) else {
             return false;
         };
-        match key.name {
-            KeyName::Escape => self.close_menu(shell),
-            KeyName::Up | KeyName::Down => {
-                if let Some(m) = shell
-                    .ui(id)
-                    .and_then(|ui| ui.get_mut::<tray_view::Menu>("menu"))
-                {
-                    m.step(key.name == KeyName::Down);
+        let Some(m) = self.menu_peek(shell, top) else {
+            return false;
+        };
+        let row = m.hovered();
+        let selected = row.map(|r| m.submenu(r));
+        match menu::key_action(key.name, depth, selected) {
+            KeyAction::Step(down) => {
+                if let Some(m) = self.menu_widget(shell, top) {
+                    m.step(down);
                 }
             }
-            KeyName::Enter => {
-                let row = shell
-                    .peek(id)
-                    .and_then(|ui| ui.get_mut::<tray_view::Menu>("menu"))
-                    .and_then(|m| m.hovered());
-                match row {
-                    Some(row) => self.menu_pick(shell, row),
-                    None => self.close_menu(shell),
+            KeyAction::Open | KeyAction::Pick => {
+                if let Some(row) = row {
+                    self.menu_activate(shell, top, row, true);
                 }
             }
-            _ => return false,
+            KeyAction::Back => {
+                self.close_menu_above(shell, top - 1);
+                if let Some(m) = self.menu_widget(shell, top - 1) {
+                    let open = m.open_row().or(m.hovered());
+                    m.select(open);
+                }
+            }
+            KeyAction::Close => self.close_menu(shell, true),
+            KeyAction::Ignore => return false,
         }
         true
+    }
+
+    /// Композитор убрал уровень (щелчок мимо) — его и всё, что выше.
+    fn menu_closed(&mut self, shell: &mut Shell, level: usize) {
+        if level == 0 {
+            return self.close_menu(shell, false);
+        }
+        self.close_menu_above(shell, level - 1);
     }
 }
 
@@ -1233,8 +1524,8 @@ impl Bar {
             return;
         }
         self.bluetooth.menu = asks;
-        self.menu.clicked = Some((surface, Point::new(rect.center().x, rect.y1)));
-        self.open_menu(shell, MenuOwner::Bluetooth, String::new(), &entries);
+        self.menu.clicked = Some((surface, rect));
+        self.open_menu(shell, MenuOwner::Bluetooth, String::new(), entries);
     }
 }
 
@@ -1287,29 +1578,20 @@ impl Program for Bar {
     }
 
     fn closed(&mut self, shell: &mut Shell, surface: SurfaceId) {
+        #[cfg(any(feature = "bar-tray", feature = "bar-bluetooth", feature = "bar-media"))]
+        if let Some(level) = self.menu_level(surface) {
+            return self.menu_closed(shell, level);
+        }
         shell.close(surface);
         self.panels.retain(|p| p.id != surface);
-        #[cfg(any(feature = "bar-tray", feature = "bar-bluetooth"))]
-        if self
-            .menu
-            .shown
-            .as_ref()
-            .is_some_and(|(m, _, _)| *m == surface)
-        {
-            self.menu.shown = None;
-        }
+        #[cfg(any(feature = "bar-tray", feature = "bar-bluetooth", feature = "bar-media"))]
+        self.forget_closed_menu(shell);
     }
 
     fn response(&mut self, shell: &mut Shell, surface: SurfaceId, id: &str, response: Response) {
-        #[cfg(any(feature = "bar-tray", feature = "bar-bluetooth"))]
-        if self
-            .menu
-            .shown
-            .as_ref()
-            .is_some_and(|(m, _, _)| *m == surface)
-        {
-            self.menu_response(shell, response);
-            return;
+        #[cfg(any(feature = "bar-tray", feature = "bar-bluetooth", feature = "bar-media"))]
+        if let Some(level) = self.menu_level(surface) {
+            return self.menu_response(shell, level, response);
         }
         let Some(output) = self.output_of(surface) else {
             return;
@@ -1375,17 +1657,17 @@ impl Program for Bar {
     }
 
     fn click(&mut self, shell: &mut Shell, surface: SurfaceId, at: Point, button: Button) {
-        // Правый щелчок на плеере: следующий плеер по кругу (меню выбора
-        // будет, когда появятся всплывающие меню).
+        // Правый щелчок на плеере: меню плееров.
         #[cfg(feature = "bar-media")]
         if button == Button::Right
             && self.media.now.is_some()
-            && shell
+            && let Some(cell) = shell
                 .peek(surface)
                 .and_then(|ui| ui.get_mut::<Cell>("media"))
-                .is_some_and(|cell| cell.contains(at))
+                .filter(|cell| cell.contains(at))
+                .map(|cell| cell.rect())
         {
-            self.media_ask(media::Ask::Cycle);
+            self.media_menu(shell, surface, cell);
         }
         #[cfg(feature = "bar-tray")]
         {
@@ -1399,20 +1681,20 @@ impl Program for Bar {
         }
     }
 
-    fn key(&mut self, shell: &mut Shell, surface: SurfaceId, key: &mercurius::widget::Key) -> bool {
-        #[cfg(any(feature = "bar-tray", feature = "bar-bluetooth"))]
-        if self
-            .menu
-            .shown
-            .as_ref()
-            .is_some_and(|(m, _, _)| *m == surface)
-        {
+    fn key(&mut self, shell: &mut Shell, _: SurfaceId, key: &mercurius::widget::Key) -> bool {
+        // Клавиатура у меню (shell отдаёт её верхнему всплывающему).
+        #[cfg(any(feature = "bar-tray", feature = "bar-bluetooth", feature = "bar-media"))]
+        if !self.menu.levels.is_empty() {
             return self.menu_key(shell, key);
         }
         false
     }
 
     fn timer(&mut self, shell: &mut Shell, token: u64) {
+        #[cfg(any(feature = "bar-tray", feature = "bar-bluetooth", feature = "bar-media"))]
+        if token & MENU_HOVER != 0 {
+            return self.menu_hover_done(shell, token);
+        }
         if token == CLOCK | self.ticks {
             self.refresh(shell);
             self.tick(shell);
@@ -1441,7 +1723,8 @@ impl Program for Bar {
         {
             message = match message.downcast::<media::Playing>() {
                 Ok(playing) => {
-                    self.media.now = playing.0;
+                    self.media.now = playing.now;
+                    self.media.players = playing.players;
                     self.refresh(shell);
                     return;
                 }
@@ -1460,7 +1743,7 @@ impl Program for Bar {
             };
             match message.downcast::<tray::MenuReady>() {
                 Ok(ready) => {
-                    self.open_menu(shell, MenuOwner::Tray, ready.key, &ready.entries);
+                    self.open_menu(shell, MenuOwner::Tray, ready.key, ready.entries);
                     return;
                 }
                 Err(other) => message = other,

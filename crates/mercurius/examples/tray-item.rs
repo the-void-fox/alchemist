@@ -1,7 +1,8 @@
 //! Значок в трее для проверки: `cargo run -p mercurius --example tray-item
 //! [ИМЯ-ЗНАЧКА]`. Регистрируется у сторожа (панель Mercurius или любая
-//! другая), показывает значок из темы и меню из трёх пунктов с флажком и
-//! подменю. Что с ним делают — печатает.
+//! другая), показывает значок из темы и меню с флажком, подменю в два
+//! уровня и подменю, которое заполняется только перед показом (как у
+//! Qt-программ). Что с ним делают — печатает.
 
 use std::{collections::HashMap, time::Duration};
 
@@ -82,7 +83,25 @@ fn child(layout: Layout) -> OwnedValue {
 
 #[zbus::interface(name = "com.canonical.dbusmenu")]
 impl Menu {
-    fn get_layout(&self, _parent: i32, _depth: i32, _props: Vec<String>) -> (u32, Layout) {
+    fn get_layout(&self, parent: i32, _depth: i32, _props: Vec<String>) -> (u32, Layout) {
+        // «Недавние» отдаются только по своему запросу.
+        if parent == 10 {
+            let recent = |id, label: &str| {
+                child(node(
+                    id,
+                    &[("label", Value::from(label.to_string()))],
+                    Vec::new(),
+                ))
+            };
+            return (
+                1,
+                node(
+                    10,
+                    &[("children-display", Value::from("submenu"))],
+                    vec![recent(11, "первый.txt"), recent(12, "второй.txt")],
+                ),
+            );
+        }
         let open = node(1, &[("label", Value::from("_Открыть"))], Vec::new());
         let quiet = node(
             2,
@@ -110,7 +129,42 @@ impl Menu {
                     ],
                     Vec::new(),
                 )),
+                child(node(
+                    8,
+                    &[
+                        ("label", Value::from("Вид")),
+                        ("children-display", Value::from("submenu")),
+                    ],
+                    vec![
+                        child(node(
+                            13,
+                            &[
+                                ("label", Value::from("Крупно")),
+                                ("toggle-type", Value::from("radio")),
+                                ("toggle-state", Value::from(1i32)),
+                            ],
+                            Vec::new(),
+                        )),
+                        child(node(
+                            14,
+                            &[
+                                ("label", Value::from("Мелко")),
+                                ("toggle-type", Value::from("radio")),
+                                ("toggle-state", Value::from(0i32)),
+                            ],
+                            Vec::new(),
+                        )),
+                    ],
+                )),
             ],
+        );
+        let recent = node(
+            10,
+            &[
+                ("label", Value::from("Недавние")),
+                ("children-display", Value::from("submenu")),
+            ],
+            Vec::new(),
         );
         let quit = node(7, &[("label", Value::from("Выйти"))], Vec::new());
         let root = node(
@@ -121,6 +175,7 @@ impl Menu {
                 child(quiet),
                 child(sep),
                 child(more),
+                child(recent),
                 child(quit),
             ],
         );
@@ -131,7 +186,8 @@ impl Menu {
         println!("menu {id} {event}");
     }
 
-    fn about_to_show(&self, _id: i32) -> bool {
+    fn about_to_show(&self, id: i32) -> bool {
+        println!("about-to-show {id}");
         false
     }
 }

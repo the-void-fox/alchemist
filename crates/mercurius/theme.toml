@@ -83,6 +83,7 @@ size = 16.0
 #   notification.open, notification.close   уведомление появляется и уходит
 #   notification.move                   карточки съезжают на место ушедшей
 #   osd.open, osd.close                 указатель громкости и яркости
+#   menu.open, menu.close               меню панели (#tray, #bluetooth, #media)
 #   results.move, results.scroll        выбор и прокрутка в списке лаунчера
 #   chip.hover, chip.press, drop.hover  перетаскивание
 # И вид.focus у всего, что берёт фокус, — рамка фокуса: button.focus,

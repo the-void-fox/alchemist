@@ -181,6 +181,11 @@ impl Ui {
         }
     }
 
+    /// Кадр уже отдан композитору хоть раз: поверхность была на экране.
+    pub(crate) fn was_committed(&self) -> bool {
+        self.committed
+    }
+
     /// Насколько видна сейчас.
     pub fn revealed(&self, now: Duration) -> f64 {
         self.reveal.value(now)
@@ -266,6 +271,14 @@ impl Ui {
     pub fn separator(&mut self) -> &mut Self {
         self.add(Item::Separator);
         self
+    }
+
+    /// Сколько места хочет виджет `id` (его `measure`): открыть
+    /// всплывающее ровно по содержимому, пока его ещё нет на экране.
+    pub fn measure(&mut self, id: &str, now: Duration) -> Option<(f64, f64)> {
+        let (mut cx, widgets) = self.cx(now);
+        let widget = widgets.iter_mut().find(|w| w.id() == id)?;
+        Some(widget.measure(&mut cx))
     }
 
     /// Виджет по имени, чтобы поменять: текст, значение.
