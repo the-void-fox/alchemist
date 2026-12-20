@@ -2226,5 +2226,17 @@ pub struct ClientState {
 
 impl ClientData for ClientState {
     fn initialized(&self, _client_id: ClientId) {}
-    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
+
+    /// Отключение по ошибке протокола — в журнал: программа сама увидит
+    /// только «обрыв канала», если писала в сокет раньше, чем прочла ошибку.
+    fn disconnected(&self, _client_id: ClientId, reason: DisconnectReason) {
+        let program = self.identity.executable().unwrap_or("?");
+        match reason {
+            DisconnectReason::ProtocolError(e) => warn!(
+                "{program} отключён: ошибка протокола {} у {}@{}: {}",
+                e.code, e.object_interface, e.object_id, e.message
+            ),
+            DisconnectReason::ConnectionClosed => debug!("{program} отключился"),
+        }
+    }
 }
