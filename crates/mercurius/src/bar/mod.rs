@@ -439,8 +439,10 @@ impl Bar {
         }
     }
 
-    /// Панели — ровно на тех мониторах, где должны быть.
-    fn sync_panels(&mut self, shell: &mut Shell) {
+    /// Панели — ровно на тех мониторах, где должны быть. Новые (при
+    /// запуске, на новом мониторе) появляются анимацией `bar.open`, если
+    /// `appear`; после перечитанных настроек — сразу.
+    fn sync_panels(&mut self, shell: &mut Shell, appear: bool) {
         let outputs: Vec<String> = shell
             .outputs()
             .into_iter()
@@ -460,7 +462,10 @@ impl Bar {
             if self.panels.iter().any(|p| p.output == output) {
                 continue;
             }
-            let ui = self.build(shell);
+            let mut ui = self.build(shell);
+            if appear {
+                self.appear(&mut ui, shell);
+            }
             let spec = LayerSpec::bar(
                 "mercurius-bar",
                 self.config.height,
@@ -478,6 +483,18 @@ impl Bar {
         self.refresh(shell);
         #[cfg(feature = "bar-tray")]
         self.fill_tray(shell);
+    }
+
+    /// Новая панель выезжает из-за своего края экрана, проявляясь.
+    fn appear(&self, ui: &mut Ui, shell: &Shell) {
+        let motion = shell.theme().motion("bar", "open", "bar");
+        let edge = f64::from(self.config.height);
+        let rise = match self.config.position {
+            Position::Top => -edge,
+            Position::Bottom => edge,
+        };
+        ui.set_revealed(0.0);
+        ui.reveal(1.0, rise, &motion, shell.now());
     }
 
     fn close_all(&mut self, shell: &mut Shell) {
@@ -615,7 +632,9 @@ impl Bar {
         }
     }
 
-    /// Обновить все панели по тому, что известно.
+    /// Обновить все панели по тому, что известно. Перерисовывается только
+    /// та, где что-то поменялось: опрос, который ничего не поменял на вид,
+    /// кадра не стоит.
     fn refresh(&mut self, shell: &mut Shell) {
         let now = shell.now();
         let time = clock::now();
@@ -625,11 +644,12 @@ impl Bar {
         #[cfg(feature = "bar-workspaces")]
         let motion = shell.theme().motion("workspaces", "move", "workspaces");
         for p in &self.panels {
-            let Some(ui) = shell.ui(p.id) else { continue };
+            let Some(ui) = shell.peek(p.id) else { continue };
             let monitor = w.monitors.iter().find(|m| m.name == p.output);
+            let mut changed = false;
             let mut set = |id: &str, value: String, ink: Ink| {
                 if let Some(cell) = ui.get_mut::<Cell>(id) {
-                    cell.set(value, ink);
+                    changed |= cell.set(value, ink);
                 }
             };
             // Режим клавиш.
@@ -697,12 +717,12 @@ impl Bar {
                         } else {
                             format!("{first} +{}", rest.len())
                         };
-                        cell.set_glyph(Some(&c.vpn.glyph));
-                        cell.set(text, Ink::Full);
+                        changed |= cell.set_glyph(Some(&c.vpn.glyph));
+                        changed |= cell.set(text, Ink::Full);
                     }
                     None => {
-                        cell.set_glyph(None);
-                        cell.set(String::new(), Ink::Full);
+                        changed |= cell.set_glyph(None);
+                        changed |= cell.set(String::new(), Ink::Full);
                     }
                 }
             }
@@ -710,16 +730,16 @@ impl Bar {
             if let Some(cell) = ui.get_mut::<Cell>("dnd") {
                 match self.dnd {
                     Some(true) => {
-                        cell.set_glyph(Some(&c.dnd.glyph));
-                        cell.set(c.dnd.text.clone(), Ink::Full);
+                        changed |= cell.set_glyph(Some(&c.dnd.glyph));
+                        changed |= cell.set(c.dnd.text.clone(), Ink::Full);
                     }
                     Some(false) if c.dnd.show_off => {
-                        cell.set_glyph(Some(&c.dnd.glyph));
-                        cell.set(String::new(), Ink::Faint);
+                        changed |= cell.set_glyph(Some(&c.dnd.glyph));
+                        changed |= cell.set(String::new(), Ink::Faint);
                     }
                     _ => {
-                        cell.set_glyph(None);
-                        cell.set(String::new(), Ink::Faint);
+                        changed |= cell.set_glyph(None);
+                        changed |= cell.set(String::new(), Ink::Faint);
                     }
                 }
             }
@@ -733,13 +753,13 @@ impl Bar {
                         } else {
                             &c.media.glyph_paused
                         };
-                        cell.set_glyph(Some(glyph));
+                        changed |= cell.set_glyph(Some(glyph));
                         let ink = if now.playing { Ink::Full } else { Ink::Muted };
-                        cell.set(media::text(now, c.media.max_width), ink);
+                        changed |= cell.set(media::text(now, c.media.max_width), ink);
                     }
                     None => {
-                        cell.set_glyph(None);
-                        cell.set(String::new(), Ink::Full);
+                        changed |= cell.set_glyph(None);
+                        changed |= cell.set(String::new(), Ink::Full);
                     }
                 }
             }
@@ -748,12 +768,12 @@ impl Bar {
                 match self.bluetooth.state.bar_text(c.bluetooth.max_name) {
                     // Нет адаптера — ячейки не видно.
                     None => {
-                        cell.set_glyph(None);
-                        cell.set(String::new(), Ink::Faint);
+                        changed |= cell.set_glyph(None);
+                        changed |= cell.set(String::new(), Ink::Faint);
                     }
                     Some((powered, text)) => {
-                        cell.set_glyph(Some(&c.bluetooth.glyph));
-                        cell.set(text, if powered { Ink::Full } else { Ink::Faint });
+                        changed |= cell.set_glyph(Some(&c.bluetooth.glyph));
+                        changed |= cell.set(text, if powered { Ink::Full } else { Ink::Faint });
                     }
                 }
             }
@@ -766,7 +786,7 @@ impl Bar {
                 let label = app
                     .as_deref()
                     .or((!c.title.label.is_empty()).then_some(c.title.label.as_str()));
-                cell.set_label(label);
+                changed |= cell.set_label(label);
             }
             if let Some(cell) = ui.get_mut::<Cell>("clock") {
                 let date = if self.long_date {
@@ -779,15 +799,15 @@ impl Bar {
                 } else {
                     (!c.clock.label.is_empty()).then(|| c.clock.label.clone())
                 };
-                cell.set_label(label.as_deref());
-                cell.set_glyph(c.clock.planet.then(|| clock::planet(time.weekday)));
+                changed |= cell.set_label(label.as_deref());
+                changed |= cell.set_glyph(c.clock.planet.then(|| clock::planet(time.weekday)));
             }
             if let Some(cell) = ui.get_mut::<Cell>("network") {
                 let label = match &s.network {
                     Some(n) if n.wireless && c.network.label == "сеть" => "wi-fi",
                     _ => c.network.label.as_str(),
                 };
-                cell.set_label((!label.is_empty()).then_some(label));
+                changed |= cell.set_label((!label.is_empty()).then_some(label));
             }
             #[cfg(feature = "bar-workspaces")]
             if let Some(ws) = ui.get_mut::<workspaces::Workspaces>("workspaces") {
@@ -802,9 +822,13 @@ impl Bar {
                         shown: d.shown,
                     })
                     .collect();
-                ws.set(desks, monitor.is_some_and(|m| m.focused), now, &motion);
+                changed |= ws.set(desks, monitor.is_some_and(|m| m.focused), now, &motion);
             }
             let _ = monitor;
+            if changed {
+                // Пометить устаревшей: перерисуется.
+                shell.ui(p.id);
+            }
         }
     }
 
@@ -1570,11 +1594,11 @@ impl Program for Bar {
         }
         self.start_poll(shell);
         self.tick(shell);
-        self.sync_panels(shell);
+        self.sync_panels(shell, true);
     }
 
     fn outputs_changed(&mut self, shell: &mut Shell) {
-        self.sync_panels(shell);
+        self.sync_panels(shell, true);
     }
 
     fn closed(&mut self, shell: &mut Shell, surface: SurfaceId) {
@@ -1778,7 +1802,7 @@ impl Program for Bar {
                 }
                 self.start_poll(shell);
                 self.tick(shell);
-                self.sync_panels(shell);
+                self.sync_panels(shell, false);
             }
             Err(e) => warn!("панель: настройки не перечитать: {e:#}"),
         }

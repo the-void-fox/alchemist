@@ -1436,6 +1436,8 @@ impl Shell {
         view.frame_pending = true;
         view.ui.committed(self.start.elapsed());
         view.dirty = view.ui.animating(now);
+        // Ширины доехали — у виджетов новые места: диктору новое дерево.
+        view.access_stale |= view.ui.take_moved();
         // Проверить анимацию появления: `RUST_LOG=mercurius::shell=trace`.
         trace!(
             id = ?view.id,
@@ -1504,6 +1506,8 @@ impl Shell {
         view.frame_pending = true;
         view.ui.committed(self.start.elapsed());
         view.dirty = view.ui.animating(now);
+        // Ширины доехали — у виджетов новые места: диктору новое дерево.
+        view.access_stale |= view.ui.take_moved();
     }
 
     /// Виджеты поверхности что-то сообщили: программе — разобраться,

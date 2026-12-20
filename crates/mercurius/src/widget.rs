@@ -44,6 +44,9 @@ pub struct Cx<'a> {
     pub icons: &'a mut Icons,
     pub(crate) drag: &'a mut Option<Drag>,
     pub(crate) clipboard: &'a mut Clipboard,
+    /// Ширина виджета ещё едет ([`Widget::smooth_size`]): ставит `Ui`
+    /// перед `paint`.
+    pub(crate) resizing: bool,
 }
 
 /// Просьбы к буферу обмена: исполняет их `shell`.
@@ -68,6 +71,12 @@ impl Cx<'_> {
     /// Попросить текст из буфера обмена: придёт в `Widget::paste`.
     pub fn paste(&mut self) {
         self.clipboard.paste = true;
+    }
+
+    /// В `paint`: ширина виджета ещё едет к той, что он попросил, — его
+    /// `rect` пока не тот. Доехала или не едет вовсе — `false`.
+    pub fn resizing(&self) -> bool {
+        self.resizing
     }
 
     pub fn motion(&self, kind: &str, what: &str, id: &str) -> Motion {
@@ -262,6 +271,12 @@ pub trait Widget: Any {
     /// с окна на стол.
     fn tracks_hover(&self) -> bool {
         true
+    }
+    /// Ширина меняется плавно, анимацией `вид.size`: соседи в ряду
+    /// сдвигаются, а не прыгают (модули панели появляются и пропадают).
+    /// Пока ширина едет, виджет рисуется только в своей ячейке.
+    fn smooth_size(&self) -> bool {
+        false
     }
     /// Фокус клавиатуры пришёл или ушёл.
     fn focus(&mut self, _cx: &mut Cx, _focused: bool) {}

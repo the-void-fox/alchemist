@@ -64,15 +64,16 @@ impl Workspaces {
         }
     }
 
+    /// Новые столы. `false` — всё как было: перерисовывать нечего.
     pub fn set(
         &mut self,
         desks: Vec<Desk>,
         focused: bool,
         now: Duration,
         motion: &transmutatio::Motion,
-    ) {
+    ) -> bool {
         if desks == self.desks && focused == self.focused {
-            return;
+            return false;
         }
         let shown = desks.iter().position(|d| d.shown);
         self.layouts = vec![None; desks.len()];
@@ -86,6 +87,7 @@ impl Workspaces {
                 self.placed = true;
             }
         }
+        true
     }
 
     fn at(&self, rect: Rect, p: Point) -> Option<usize> {
@@ -144,6 +146,10 @@ impl Widget for Workspaces {
     }
     fn theme_changed(&mut self) {
         self.layouts.iter_mut().for_each(|l| *l = None);
+    }
+    fn smooth_size(&self) -> bool {
+        // Стол появился или пропал — соседи сдвигаются плавно.
+        true
     }
     fn measure(&mut self, _: &mut Cx) -> (f64, f64) {
         (ITEM * self.desks.len() as f64, 20.0)

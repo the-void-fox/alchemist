@@ -31,6 +31,15 @@ pub struct Ui {
     icons: Icons,
     widgets: Vec<Box<dyn Widget>>,
     rects: Vec<Rect>,
+    /// Ширина виджетов, которые меняют её плавно ([`Widget::smooth_size`]):
+    /// едет к той, что они просят. `None` — ещё не мерили.
+    widths: Vec<Option<Tween>>,
+    /// Чья ширина ещё едет, по виджетам; хоть одна — раскладывать заново
+    /// каждый кадр.
+    resizing: Vec<bool>,
+    sizing: bool,
+    /// Ширины доехали: у соседей новые места — дереву диктора тоже.
+    moved: bool,
     /// Группы: `groups[0]` — корень, размером с окно.
     groups: Vec<Group>,
     group_rects: Vec<Rect>,
@@ -103,6 +112,10 @@ impl Ui {
             icons,
             widgets: Vec::new(),
             rects: Vec::new(),
+            widths: Vec::new(),
+            resizing: Vec::new(),
+            sizing: false,
+            moved: false,
             groups: vec![Group::row()],
             group_rects: Vec::new(),
             separators: Vec::new(),
@@ -215,6 +228,10 @@ impl Ui {
         for widget in &mut self.widgets {
             widget.theme_changed();
         }
+        // Новый шрифт — новые ширины сразу, без анимации.
+        self.widths.fill(None);
+        self.resizing.fill(false);
+        self.sizing = false;
         self.stale = true;
         true
     }
@@ -239,6 +256,8 @@ impl Ui {
         self.add(Item::Widget(self.widgets.len()));
         self.widgets.push(Box::new(widget));
         self.rings.push(Tween::new(0.0));
+        self.widths.push(None);
+        self.resizing.push(false);
         self
     }
 
@@ -299,6 +318,7 @@ impl Ui {
                 now,
                 drag: &mut self.drag,
                 clipboard: &mut self.clipboard,
+                resizing: false,
             },
             &mut self.widgets,
         )
@@ -311,17 +331,40 @@ impl Ui {
         }
     }
 
-    /// Разложить по группам (см. `layout`), если что-то поменялось.
+    /// Разложить по группам (см. `layout`), если что-то поменялось или
+    /// чья-то ширина ещё едет.
     fn layout(&mut self, now: Duration) {
-        if !self.stale {
+        if !self.stale && !self.sizing {
             return;
         }
         self.stale = false;
         let shape = self.theme.shape.clone();
         let size = self.size;
         let (mut cx, widgets) = self.cx(now);
-        let sizes: Vec<(f64, f64)> = widgets.iter_mut().map(|w| w.measure(&mut cx)).collect();
+        let mut sizes: Vec<(f64, f64)> = widgets.iter_mut().map(|w| w.measure(&mut cx)).collect();
         let grows: Vec<_> = widgets.iter().map(|w| w.grow()).collect();
+        let was = std::mem::take(&mut self.sizing);
+        let smooth = (self.widgets.iter())
+            .zip(&mut self.widths)
+            .zip(&mut self.resizing);
+        for (((widget, width), resizing), (w, _)) in smooth.zip(&mut sizes) {
+            *resizing = false;
+            if !widget.smooth_size() {
+                *width = None;
+                continue;
+            }
+            // Первый раз — сразу своя ширина: едет только перемена.
+            let tween = width.get_or_insert_with(|| Tween::new(*w));
+            if tween.target() != *w {
+                let motion = self.theme.motion(widget.kind(), "size", widget.id());
+                tween.go(*w, &motion, now);
+            }
+            // Сначала `moving`: доехавшая отдаёт ровно цель.
+            *resizing = tween.moving(now);
+            self.sizing |= *resizing;
+            *w = tween.value(now);
+        }
+        self.moved |= was && !self.sizing;
         let placed = layout::compute(&self.groups, &sizes, &grows, &shape, size);
         self.rects = placed.widgets;
         self.group_rects = placed.groups;
@@ -353,9 +396,18 @@ impl Ui {
             painter.fill(*line, 0.0, c.separator);
         }
         let rects = self.rects.clone();
+        // Чья ширина едет — рисуется только в своей ячейке (по высоте — во
+        // всю поверхность): к соседям не залезет. И сам знает, что едет.
+        let resizing = self.resizing.clone();
         let (mut cx, widgets) = self.cx(now);
-        for (widget, rect) in widgets.iter_mut().zip(&rects) {
-            widget.paint(&mut cx, painter, *rect);
+        for ((widget, rect), clip) in widgets.iter_mut().zip(&rects).zip(resizing) {
+            cx.resizing = clip;
+            if clip {
+                let cell = Rect::new(rect.x0, 0.0, rect.x1, h);
+                painter.clipped(cell, |p| widget.paint(&mut cx, p, *rect));
+            } else {
+                widget.paint(&mut cx, painter, *rect);
+            }
         }
         let focus = self.theme.colors.focus;
         let radius = self.theme.shape.radius;
@@ -379,6 +431,13 @@ impl Ui {
         }
     }
 
+    /// Анимация ширины кончилась с прошлого вопроса: виджеты стоят на
+    /// новых местах — дерево диктора пора обновить. Спрашивает `shell`
+    /// после кадра.
+    pub(crate) fn take_moved(&mut self) -> bool {
+        std::mem::take(&mut self.moved)
+    }
+
     pub fn animating(&mut self, now: Duration) -> bool {
         let mut any = false;
         for widget in &mut self.widgets {
@@ -387,7 +446,7 @@ impl Ui {
         for ring in &mut self.rings {
             any |= ring.moving(now);
         }
-        any | self.reveal.moving(now) | self.reveal_waits.is_some()
+        any | self.sizing | self.reveal.moving(now) | self.reveal_waits.is_some()
     }
 
     fn at(&self, pos: Point) -> Option<usize> {
@@ -1048,6 +1107,86 @@ mod tests {
         let middle = ui.revealed(hide + length / 2);
         assert!(middle > 0.0 && middle < 1.0, "на середине — {middle}");
         assert_eq!(ui.revealed(hide + length), 0.0);
+    }
+
+    /// Виджет, ширина которого едет: как модуль панели.
+    struct Wide(f64);
+
+    impl Widget for Wide {
+        fn kind(&self) -> &'static str {
+            "wide"
+        }
+        fn id(&self) -> &str {
+            "wide"
+        }
+        fn measure(&mut self, _: &mut Cx) -> (f64, f64) {
+            (self.0, 20.0)
+        }
+        fn smooth_size(&self) -> bool {
+            true
+        }
+        fn paint(&mut self, _: &mut Cx, _: &mut Painter, _: Rect) {}
+        fn input(&mut self, _: &mut Cx, _: Rect, _: Input) -> Option<Response> {
+            None
+        }
+        fn animating(&mut self, _: Duration) -> bool {
+            false
+        }
+        fn access(&self, _: Rect) -> Node {
+            Node::new(Role::Label)
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    #[test]
+    fn smooth_width_moves_neighbours_and_stops() {
+        let mut ui = Ui::new(Theme::default(), "test");
+        ui.push(Wide(0.0)).push(Label::new("l", "сосед"));
+        ui.resize(400.0, 40.0);
+        ui.layout(Duration::ZERO);
+        let first = ui.rects[1];
+        assert!(!ui.animating(Duration::ZERO), "первая ширина — сразу");
+
+        ui.get_mut::<Wide>("wide").unwrap().0 = 100.0;
+        let start = Duration::from_secs(1);
+        let length = ui.theme.motion("wide", "size", "wide").length();
+        ui.layout(start);
+        assert_eq!(ui.rects[0].width(), 0.0, "едет с прежней");
+        assert!(ui.animating(start));
+        ui.layout(start + length / 2);
+        assert!(!ui.take_moved(), "ещё едет");
+        let (wide, label) = (ui.rects[0], ui.rects[1]);
+        assert!(wide.width() > 0.0 && wide.width() < 100.0, "{wide:?}");
+        assert_eq!(label.x0, first.x0 + wide.width(), "сосед едет следом");
+        ui.layout(start + length);
+        assert_eq!(ui.rects[0].width(), 100.0, "доехала ровно");
+        assert_eq!(ui.rects[1].x0, first.x0 + 100.0);
+        assert!(!ui.animating(start + length), "и кадров больше не просит");
+        assert!(ui.take_moved(), "доехала — диктору новые места");
+        assert!(!ui.take_moved(), "один раз");
+
+        // Новая тема — новые ширины сразу.
+        let big = Theme::parse(Some("[font]\nsize = 20.0\n")).unwrap();
+        ui.set_theme(big);
+        ui.get_mut::<Wide>("wide").unwrap().0 = 30.0;
+        ui.layout(start * 2);
+        assert_eq!(ui.rects[0].width(), 30.0);
+        assert!(!ui.animating(start * 2));
+    }
+
+    #[test]
+    fn smooth_width_off_jumps() {
+        let theme = Theme::parse(Some("[motion.\"wide.size\"]\nenabled = false\n")).unwrap();
+        let mut ui = Ui::new(theme, "test");
+        ui.push(Wide(10.0));
+        ui.resize(400.0, 40.0);
+        ui.layout(Duration::ZERO);
+        ui.get_mut::<Wide>("wide").unwrap().0 = 60.0;
+        ui.layout(MS);
+        assert_eq!(ui.rects[0].width(), 60.0);
+        assert!(!ui.animating(MS));
     }
 
     #[test]

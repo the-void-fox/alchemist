@@ -167,13 +167,27 @@ impl Painter {
 
     /// Текст, свёрстанный Parley, с левым верхним углом в `x`, `y`.
     pub fn text(&mut self, layout: &Layout<Rgba>, x: f64, y: f64) {
+        self.text_faded(layout, x, y, 1.0);
+    }
+
+    /// Текст прозрачнее: `opacity` = 1 — как свёрстан, 0 — не видно. Смена
+    /// текста — старый гаснет, новый проявляется — без слоя прозрачности.
+    pub fn text_faded(&mut self, layout: &Layout<Rgba>, x: f64, y: f64, opacity: f64) {
+        if opacity <= 0.0 {
+            return;
+        }
         for line in layout.lines() {
             for item in line.items() {
                 let PositionedLayoutItem::GlyphRun(run) = item else {
                     continue;
                 };
                 let style = run.style();
-                self.ctx.set_paint(style.brush.color());
+                let brush = if opacity < 1.0 {
+                    style.brush.fade(opacity)
+                } else {
+                    style.brush
+                };
+                self.ctx.set_paint(brush.color());
                 let font = run.run().font();
                 let size = run.run().font_size();
                 let coords: Vec<i16> = run

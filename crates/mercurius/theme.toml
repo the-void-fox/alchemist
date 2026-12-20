@@ -86,6 +86,16 @@ size = 16.0
 #   menu.open, menu.close               меню панели (#tray, #bluetooth, #media)
 #   results.move, results.scroll        выбор и прокрутка в списке лаунчера
 #   chip.hover, chip.press, drop.hover  перетаскивание
+#   bar.open                            панель выезжает из-за края экрана
+#                                       (при запуске и на новом мониторе)
+#   cell.size, tray.size, workspaces.size   модуль панели появился, пропал
+#                                       или поменял ширину — соседи едут
+#   cell.text                           смена текста в модуле: старый гаснет,
+#                                       новый проявляется (часы, проценты)
+#   cell.hover                          подсветка модуля со щелчком и значка
+#                                       трея под курсором
+#   tray.icon                           значок трея появляется и уходит
+#   workspaces.move                     черта под показанным столом
 # И вид.focus у всего, что берёт фокус, — рамка фокуса: button.focus,
 # toggle.focus, list.focus и так далее.
 # Три скорости: щелчок — 90 мс, сдвиг — 170, перестановка — 210.
@@ -95,6 +105,10 @@ curve = "ease-out-cubic"
 
 [motion.button]
 duration = 90
+
+# Смена текста — короткая: часы и проценты не «плывут».
+[motion."cell.text"]
+duration = 130
 
 # Лаунчер: появляется сдвигом, прячется быстрее.
 [motion."launcher.close"]
