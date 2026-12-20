@@ -56,12 +56,18 @@ impl SessionLockHandler for Alchemist {
             return;
         }
         info!("сеанс блокируется");
+        // Открытые меню — закрыть и снять их захват прежде всего: иначе
+        // клавиатура осталась бы у меню, и пароль ушёл бы в него.
+        self.drop_popup_grab(true);
         self.lock = Some(Lock::Locking {
             locker: confirmation,
             shown: HashSet::new(),
         });
         // Клавиатуру ни окну, ни панели.
         self.set_keyboard(None);
+        // И мышь — не окну, что было под курсором: иначе щелчок без
+        // движения ушёл бы ему сквозь блокировку.
+        self.refocus_pointer();
         if self.monitors_off() {
             // Экраны и так тёмные: подтверждаем сразу.
             let names: Vec<String> = self.monitors.iter().map(|m| m.name.clone()).collect();
@@ -94,6 +100,8 @@ impl SessionLockHandler for Alchemist {
             self.set_keyboard(Some(surface.wl_surface().clone()));
         }
         self.lock_surfaces.insert(output.name(), surface);
+        // Курсор уже над этим монитором — мышь блокировщику сразу.
+        self.refocus_pointer();
         self.queue_redraw();
     }
 }
@@ -104,8 +112,31 @@ delegate_session_lock!(Alchemist);
 pub type LockSurfaces = HashMap<String, LockSurface>;
 
 impl Alchemist {
+    /// Фокус мыши — заново по месту курсора (под блокировкой — только
+    /// блокировщик или никто).
+    fn refocus_pointer(&mut self) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        let location = pointer.current_location();
+        let time = self.now().as_millis() as u32;
+        self.pointer_to(location, time);
+    }
+
     pub fn is_locked(&self) -> bool {
         self.lock.is_some()
+    }
+
+    /// Кому клавиатура под блокировкой: блокировщику на мониторе в фокусе,
+    /// иначе любому живому. Его ещё нет — никому.
+    pub fn lock_keyboard_target(&self) -> Option<WlSurface> {
+        let focused = self
+            .monitors
+            .focused()
+            .and_then(|m| self.lock_surface(&m.name));
+        focused
+            .or_else(|| (self.lock_surfaces.values()).find(|s| s.wl_surface().is_alive()))
+            .map(|s| s.wl_surface().clone())
     }
 
     /// Вернуть клавиатуру и окна после блокировки.

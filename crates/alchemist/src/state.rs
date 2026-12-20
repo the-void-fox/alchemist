@@ -69,7 +69,10 @@ use crate::{
     binds,
     binds::{Action, Binds, Mods, Target},
     config::{self, Decorations, InputConfig, PointerConfig, WorkspacesConfig},
-    handlers::session_lock::{Lock, LockSurfaces},
+    handlers::{
+        session_lock::{Lock, LockSurfaces},
+        xdg_shell::PopupGrabState,
+    },
     ipc::{self, Ipc},
     monitors::{Monitor, Monitors},
     permissions::{self, Identity, PermissionsConfig},
@@ -135,6 +138,9 @@ pub struct Alchemist {
 
     pub space: Space<Window>,
     pub popups: PopupManager,
+    /// Меню с захватом (xdg_popup.grab): мышь и клавиатура — ему, щелчок
+    /// мимо закрывает. Последнее из вложенных: у всех цепочка одна.
+    pub popup_grab: Option<PopupGrabState>,
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
     pub shm_state: ShmState,
@@ -339,6 +345,7 @@ impl Alchemist {
             loop_signal: event_loop.get_signal(),
             space: Space::default(),
             popups: PopupManager::default(),
+            popup_grab: None,
             compositor_state,
             xdg_shell_state,
             shm_state,
@@ -670,9 +677,14 @@ impl Alchemist {
     }
 
     /// Слои над окнами монитора. Полноэкранное окно закрывает панели (Top);
-    /// лаунчер, забравший клавиатуру, всё равно виден.
+    /// лаунчер, забравший клавиатуру, всё равно виден — на своём мониторе.
     pub fn layers_above(&self, output: &Output) -> &'static [Layer] {
-        if self.fullscreen_on(output) && self.exclusive_layer.is_none() {
+        let exclusive_here = self.exclusive_layer.as_ref().is_some_and(|s| {
+            layer_map_for_output(output)
+                .layer_for_surface(s, WindowSurfaceType::TOPLEVEL)
+                .is_some()
+        });
+        if self.fullscreen_on(output) && !exclusive_here {
             &[Layer::Overlay]
         } else {
             &[Layer::Overlay, Layer::Top]
@@ -1371,8 +1383,13 @@ impl Alchemist {
         self.relayout();
     }
 
-    /// Клавиатура — поверхности `surface` (окну, панели, лаунчеру).
+    /// Клавиатура — поверхности `surface` (окну, панели, лаунчеру). Меню с
+    /// захватом от другой поверхности при этом закрываются: фокус увёл сам
+    /// композитор (другой стол, лаунчер, блокировка), а не щелчок.
     pub fn set_keyboard(&mut self, surface: Option<WlSurface>) {
+        if (self.popup_grab.as_ref()).is_some_and(|g| Some(&g.root) != surface.as_ref()) {
+            self.drop_popup_grab(true);
+        }
         let keyboard = self
             .seat
             .get_keyboard()

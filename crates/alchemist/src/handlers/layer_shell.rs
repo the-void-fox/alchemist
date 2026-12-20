@@ -11,9 +11,12 @@ use smithay::{
     utils::{Logical, Point as LogicalPoint},
     wayland::{
         compositor::with_states,
-        shell::wlr_layer::{
-            KeyboardInteractivity, Layer, LayerSurface as WlrLayerSurface, LayerSurfaceData,
-            WlrLayerShellHandler, WlrLayerShellState,
+        shell::{
+            wlr_layer::{
+                KeyboardInteractivity, Layer, LayerSurface as WlrLayerSurface, LayerSurfaceData,
+                WlrLayerShellHandler, WlrLayerShellState,
+            },
+            xdg::PopupSurface,
         },
     },
 };
@@ -47,6 +50,12 @@ impl WlrLayerShellHandler for Alchemist {
         if let Err(e) = layer_map_for_output(&output).map_layer(&layer) {
             warn!("слой «{}»: {e}", layer.namespace());
         }
+    }
+
+    /// Меню панели (xdg_popup от слоя): родитель известен только теперь —
+    /// тут и не дать ему вылезти за монитор.
+    fn new_popup(&mut self, _parent: WlrLayerSurface, popup: PopupSurface) {
+        self.unconstrain_popup(&popup);
     }
 
     fn layer_destroyed(&mut self, surface: WlrLayerSurface) {

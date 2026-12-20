@@ -213,6 +213,7 @@ fn main() -> Result<()> {
     event_loop.run(None, &mut state, |state| {
         state.space.refresh();
         state.popups.cleanup();
+        state.check_popup_grab();
         state.ipc_events();
         let _ = state.display_handle.flush_clients();
     })?;

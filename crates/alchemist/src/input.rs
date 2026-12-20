@@ -135,6 +135,10 @@ impl Alchemist {
             self.grabbed_button(button, pressed);
             return;
         }
+        // Нажали мимо меню с захватом: меню закрываются, нажатие — обычное.
+        if pressed {
+            self.press_outside_popup(pointer.current_location());
+        }
         if self.button_bind(button, pressed, pointer.is_grabbed()) {
             return;
         }

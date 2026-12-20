@@ -4,7 +4,7 @@ mod compositor;
 mod layer_shell;
 mod pointer;
 pub mod session_lock;
-mod xdg_shell;
+pub mod xdg_shell;
 
 use smithay::{
     delegate_cursor_shape, delegate_data_control, delegate_data_device, delegate_ext_data_control,
