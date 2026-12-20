@@ -65,7 +65,7 @@ use smithay_client_toolkit::{
     },
     shm::{Shm, ShmHandler, slot::SlotPool},
 };
-use tracing::{debug, warn};
+use tracing::{debug, trace, warn};
 use vello_cpu::kurbo::Point;
 
 use crate::{
@@ -927,7 +927,16 @@ impl Shell {
         }
         view.surface.commit();
         view.frame_pending = true;
+        view.ui.committed(self.start.elapsed());
         view.dirty = view.ui.animating(now);
+        // Проверить анимацию появления: `RUST_LOG=mercurius::shell=trace`.
+        trace!(
+            id = ?view.id,
+            at = now.as_millis() as u64,
+            shown = view.ui.revealed(now),
+            took = (self.start.elapsed() - now).as_millis() as u64,
+            "кадр"
+        );
     }
 
     /// Кусок кадра поверх прошлого: см. [`Shell::redraw_region`].
@@ -986,6 +995,7 @@ impl Shell {
         }
         view.surface.commit();
         view.frame_pending = true;
+        view.ui.committed(self.start.elapsed());
         view.dirty = view.ui.animating(now);
     }
 

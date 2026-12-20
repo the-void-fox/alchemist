@@ -66,6 +66,13 @@ pub struct Ui {
     /// Насколько поверхность видна: 0 — нет, 1 — целиком. Пока меньше 1,
     /// она ещё и чуть ниже своего места — так появляются всплывающие.
     reveal: Tween,
+    /// Появление ждёт первого кадра: куда и с какой анимацией. Пока
+    /// поверхность не нарисована, время не идёт — иначе оно уходит на
+    /// настройку поверхности композитором и на первую вёрстку, и на экране
+    /// остаётся только хвост анимации.
+    reveal_waits: Option<(f64, Motion)>,
+    /// Кадр уже отдан композитору хоть раз.
+    committed: bool,
     /// На сколько точек ниже, когда совсем не видна.
     rise: f64,
     /// Линия по краю поверхности.
@@ -117,6 +124,8 @@ impl Ui {
             paste_target: None,
             source: None,
             reveal: Tween::new(1.0),
+            reveal_waits: None,
+            committed: false,
             rise: 0.0,
             frame: Frame::None,
             transparent: false,
@@ -143,14 +152,33 @@ impl Ui {
 
     /// Появиться (`to` = 1) или исчезнуть (0) анимацией `motion`; пока не
     /// видна целиком, поверхность на `rise` точек ниже своего места.
+    ///
+    /// У новой поверхности анимация начинается, когда её первый кадр
+    /// отдан композитору ([`Ui::committed`]), а не сейчас: первый кадр
+    /// рисуется с тем, что было до неё (обычно 0 — не видна).
     pub fn reveal(&mut self, to: f64, rise: f64, motion: &Motion, now: Duration) {
         self.rise = rise;
-        self.reveal.go(to, motion, now);
+        if self.committed || motion.length().is_zero() {
+            self.reveal_waits = None;
+            self.reveal.go(to, motion, now);
+        } else {
+            self.reveal_waits = Some((to, *motion));
+        }
     }
 
     /// Сразу видна или нет, без анимации.
     pub fn set_revealed(&mut self, to: f64) {
         self.reveal = Tween::new(to);
+        self.reveal_waits = None;
+    }
+
+    /// Кадр отдан композитору: появление, которое ждало первого кадра,
+    /// начинается с этого мгновения. Зовёт `shell` после каждого коммита.
+    pub(crate) fn committed(&mut self, now: Duration) {
+        self.committed = true;
+        if let Some((to, motion)) = self.reveal_waits.take() {
+            self.reveal.go(to, &motion, now);
+        }
     }
 
     /// Насколько видна сейчас.
@@ -346,7 +374,7 @@ impl Ui {
         for ring in &mut self.rings {
             any |= ring.moving(now);
         }
-        any | self.reveal.moving(now)
+        any | self.reveal.moving(now) | self.reveal_waits.is_some()
     }
 
     fn at(&self, pos: Point) -> Option<usize> {
@@ -964,5 +992,64 @@ mod tests {
             .filter(|px| px[3] != 0 && px[..3] != bg[..3])
             .count();
         assert!(distinct > 1000, "нарисовано {distinct} пикселей не фона");
+    }
+
+    /// Прозрачных пикселей в кадре `now`.
+    fn clear_pixels(ui: &mut Ui, now: Duration) -> usize {
+        let mut painter = Painter::new();
+        painter.begin(400, 40, 1.0);
+        ui.paint(&mut painter, now);
+        let mut buffer = vec![0; 400 * 40 * 4];
+        painter.finish(&mut buffer);
+        buffer.chunks_exact(4).filter(|px| px[3] == 0).count()
+    }
+
+    #[test]
+    fn reveal_starts_with_first_frame() {
+        let mut ui = demo(Theme::default());
+        let motion = ui.theme.motion("launcher", "open", "launcher");
+        let length = motion.length();
+        ui.set_revealed(0.0);
+        ui.reveal(1.0, 10.0, &motion, Duration::ZERO);
+        // Поверхность настраивалась и версталась дольше всей анимации —
+        // она всё равно не прошла: время пойдёт с первого кадра.
+        let first = length * 3;
+        assert_eq!(ui.revealed(first), 0.0);
+        assert!(ui.animating(first), "ждёт первого кадра");
+        assert_eq!(
+            clear_pixels(&mut ui, first),
+            400 * 40,
+            "первый кадр не виден"
+        );
+        ui.committed(first);
+        let middle = ui.revealed(first + length / 2);
+        assert!(middle > 0.0 && middle < 1.0, "на середине — {middle}");
+        assert!(ui.animating(first + length / 2));
+        assert_eq!(ui.revealed(first + length), 1.0);
+        assert_eq!(clear_pixels(&mut ui, first + length), 0, "видна целиком");
+        assert!(!ui.animating(first + length));
+
+        // Показанная прячется сразу, без ожидания.
+        let hide = first + length * 2;
+        ui.reveal(0.0, 10.0, &motion, hide);
+        let middle = ui.revealed(hide + length / 2);
+        assert!(middle > 0.0 && middle < 1.0, "на середине — {middle}");
+        assert_eq!(ui.revealed(hide + length), 0.0);
+    }
+
+    #[test]
+    fn reveal_off_shows_at_once() {
+        let theme = Theme::parse(Some("[motion.launcher]\nenabled = false\n")).unwrap();
+        let motion = theme.motion("launcher", "open", "launcher");
+        let mut ui = demo(theme);
+        ui.set_revealed(0.0);
+        ui.reveal(1.0, 10.0, &motion, Duration::ZERO);
+        assert_eq!(ui.revealed(Duration::ZERO), 1.0);
+        assert!(!ui.animating(Duration::ZERO));
+        assert_eq!(
+            clear_pixels(&mut ui, Duration::ZERO),
+            0,
+            "первый кадр — целиком"
+        );
     }
 }

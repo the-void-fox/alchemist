@@ -139,6 +139,10 @@ enum Request {
     Hide,
 }
 
+/// На сколько точек ниже своего места лаунчер, пока не виден: появляясь,
+/// поднимается, прячась — опускается.
+const RISE: f64 = 10.0;
+
 const HIDE: u64 = 1 << 32;
 const LINGER: u64 = 2 << 32;
 const CONFIG: u64 = 1;
@@ -303,7 +307,7 @@ impl Launcher {
                 self.generation += 1;
                 let motion = shell.theme().motion("launcher", "open", "launcher");
                 if let Some(ui) = shell.ui(id) {
-                    ui.reveal(1.0, 10.0, &motion, now);
+                    ui.reveal(1.0, RISE, &motion, now);
                 }
             }
             if let Some(q) = query {
@@ -329,8 +333,9 @@ impl Launcher {
         self.set_query(shell, &q);
         let motion = shell.theme().motion("launcher", "open", "launcher");
         if let Some(ui) = self.surface.and_then(|id| shell.ui(id)) {
+            // Начнётся с первым кадром: см. `Ui::reveal`.
             ui.set_revealed(0.0);
-            ui.reveal(1.0, 10.0, &motion, now);
+            ui.reveal(1.0, RISE, &motion, now);
         }
     }
 
@@ -343,15 +348,14 @@ impl Launcher {
         self.generation += 1;
         let now = shell.now();
         let motion = shell.theme().motion("launcher", "close", "launcher");
-        let duration = if motion.enabled {
-            motion.duration
-        } else {
-            Duration::ZERO
-        };
         if let Some(ui) = shell.ui(id) {
-            ui.reveal(0.0, 6.0, &motion, now);
+            ui.reveal(0.0, RISE, &motion, now);
         }
-        shell.after(duration + Duration::from_millis(16), HIDE | self.generation);
+        // `length` — с замедлением (`slowdown`): иначе закроется на полпути.
+        shell.after(
+            motion.length() + Duration::from_millis(16),
+            HIDE | self.generation,
+        );
     }
 
     fn build(&self, shell: &Shell) -> Ui {
