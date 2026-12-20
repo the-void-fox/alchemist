@@ -90,6 +90,18 @@ fi
 
 cd "$FLAKE"
 
+# Пакеты с версией вне флейка: pkgs/<имя>.update.sh пишет адрес и хеш в
+# свой JSON (у Hydra в имени файла каждого релиза свой коммит — руками не
+# угнаться). Ходят в сеть только здесь, при update. Ошибка одного —
+# предупреждение: сборка останется на прежней версии.
+run_updaters() {
+  local updater
+  for updater in pkgs/*.update.sh; do
+    [[ -f $updater ]] || continue
+    bash "$updater" "$@" || warn "Не обновился ${updater#pkgs/}: остаётся прежняя версия."
+  done
+}
+
 if $check; then
   [[ -f flake.lock ]] || fail "Нет flake.lock — сравнивать не с чем."
   check_dir=$(mktemp -d)
@@ -114,6 +126,7 @@ if $check; then
     }
     dim "Для установки: update"
   fi
+  run_updaters --check
   exit 0
 fi
 
@@ -165,6 +178,7 @@ fi
 if $update; then
   info "🔄 Обновляю входы флейка"
   nix flake update --flake . || fail "Не удалось обновить входы флейка."
+  run_updaters
 fi
 
 # Git-флейк не видит ignored configuration.nix. Копируем рабочее дерево без
