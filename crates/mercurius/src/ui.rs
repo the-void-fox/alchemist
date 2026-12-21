@@ -88,6 +88,22 @@ pub struct Ui {
     frame: Frame,
     /// Без заливки фона: то, что не нарисовали виджеты, прозрачно.
     transparent: bool,
+    /// Рисуется под плашками и виджетами.
+    backdrop: Option<Box<dyn Backdrop>>,
+    /// Ловить мышь только плашками ([`Ui::input_on_plates`]) и какие
+    /// последними отданы композитору.
+    plates_only: bool,
+    input_sent: Option<Vec<Rect>>,
+}
+
+/// Подложка во всю поверхность: под плашками и виджетами, мышь не ловит
+/// (линия, которая тянется за плашками панели).
+pub trait Backdrop {
+    fn paint(&mut self, cx: &mut Cx, painter: &mut Painter, area: Rect);
+    /// Ещё движется — нужен следующий кадр.
+    fn animating(&mut self, _now: Duration) -> bool {
+        false
+    }
 }
 
 /// Где у поверхности линия-край.
@@ -142,7 +158,41 @@ impl Ui {
             rise: 0.0,
             frame: Frame::None,
             transparent: false,
+            backdrop: None,
+            plates_only: false,
+            input_sent: None,
         }
+    }
+
+    /// Рисовать `backdrop` под плашками и виджетами.
+    pub fn backdrop(mut self, backdrop: impl Backdrop + 'static) -> Self {
+        self.backdrop = Some(Box::new(backdrop));
+        self
+    }
+
+    /// Ловить мышь только плашками ([`Group::plate`]): щелчок между ними
+    /// уходит тому, что под поверхностью.
+    pub fn input_on_plates(mut self) -> Self {
+        self.plates_only = true;
+        self
+    }
+
+    /// Где поверхность ловит мышь, если это поменялось с прошлого вопроса.
+    /// `None` — всё как было (или ловит вся). Спрашивает `shell` с каждым
+    /// кадром.
+    pub(crate) fn take_input_region(&mut self) -> Option<Vec<Rect>> {
+        if !self.plates_only {
+            return None;
+        }
+        let plates: Vec<Rect> = (self.groups.iter().zip(&self.group_rects))
+            .filter(|(group, rect)| group.plate_shown(**rect) > 0.0)
+            .map(|(_, rect)| *rect)
+            .collect();
+        if self.input_sent.as_ref() == Some(&plates) {
+            return None;
+        }
+        self.input_sent = Some(plates.clone());
+        Some(plates)
     }
 
     /// Линия по краю (цвет `line`): у всплывающих поверх окон.
@@ -386,10 +436,23 @@ impl Ui {
             let background = self.theme.colors.background;
             painter.fill(Rect::new(0.0, 0.0, w, h), 0.0, background);
         }
+        if let Some(mut backdrop) = self.backdrop.take() {
+            let (mut cx, _) = self.cx(now);
+            backdrop.paint(&mut cx, painter, Rect::new(0.0, 0.0, w, h));
+            self.backdrop = Some(backdrop);
+        }
         let c = &self.theme.colors;
+        let radius = self.theme.shape.radius;
         for (group, rect) in self.groups.iter().zip(&self.group_rects) {
             if group.card {
-                painter.fill(*rect, self.theme.shape.radius, c.card);
+                painter.fill(*rect, radius, c.card);
+            }
+            let shown = group.plate_shown(*rect);
+            if shown > 0.0 {
+                painter.fill(*rect, radius, c.card.fade(shown));
+                // Рамка — внутри плашки, точно по пикселям.
+                let edge = rect.inset(-0.5);
+                painter.stroke(edge, (radius - 0.5).max(0.0), 1.0, c.line.fade(shown));
             }
         }
         for line in &self.separators {
@@ -410,7 +473,6 @@ impl Ui {
             }
         }
         let focus = self.theme.colors.focus;
-        let radius = self.theme.shape.radius;
         for ((ring, rect), widget) in self.rings.iter().zip(&rects).zip(&self.widgets) {
             let shown = ring.value(now);
             if shown > 0.0 && widget.focus_ring() {
@@ -445,6 +507,9 @@ impl Ui {
         }
         for ring in &mut self.rings {
             any |= ring.moving(now);
+        }
+        if let Some(backdrop) = &mut self.backdrop {
+            any |= backdrop.animating(now);
         }
         any | self.sizing | self.reveal.moving(now) | self.reveal_waits.is_some()
     }
@@ -1174,6 +1239,37 @@ mod tests {
         ui.layout(start * 2);
         assert_eq!(ui.rects[0].width(), 30.0);
         assert!(!ui.animating(start * 2));
+    }
+
+    #[test]
+    fn plates_follow_widths_and_take_the_mouse() {
+        let plate = || Group::row().inset(6.0, 0.0).gap(0.0).plate();
+        let mut ui = Ui::new(Theme::default(), "test")
+            .transparent()
+            .input_on_plates()
+            .root(Group::row().padding(0.0).gap(0.0));
+        ui.group(plate(), |ui| {
+            ui.push(Wide(0.0));
+        });
+        ui.resize(400.0, 40.0);
+        let inked = |ui: &mut Ui, now| 400 * 40 - clear_pixels(ui, now);
+        // Пусто: ни плашки, ни щелчков.
+        assert_eq!(inked(&mut ui, Duration::ZERO), 0);
+        assert_eq!(ui.take_input_region(), Some(Vec::new()));
+
+        ui.get_mut::<Wide>("wide").unwrap().0 = 100.0;
+        let start = Duration::from_secs(1);
+        let length = ui.theme.motion("wide", "size", "wide").length();
+        let mut widths = Vec::new();
+        for at in [start, start + length / 2, start + length] {
+            inked(&mut ui, at);
+            let region = ui.take_input_region();
+            widths.push(region.map_or(0.0, |r| r.first().map_or(0.0, |r| r.width())));
+        }
+        assert_eq!((widths[0], widths[2]), (0.0, 112.0));
+        assert!(widths[1] > 12.0 && widths[1] < 112.0, "едет: {widths:?}");
+        assert_eq!(inked(&mut ui, start * 2), 112 * 20, "залита целиком");
+        assert_eq!(ui.take_input_region(), None, "не поменялось — не слать");
     }
 
     #[test]

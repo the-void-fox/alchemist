@@ -1,10 +1,11 @@
-//! Панель: по одной на монитор, три части ряда одной ширины. Состояние
-//! столов, окон, режима и раскладки приходит от Alchemist по IPC, система
-//! (процессор, память, сеть, звук, заряд) — из опроса в своём потоке, часы
-//! тикают по таймеру ровно на границе минуты.
+//! Панель: по одной на монитор, три плашки — слева, посередине и справа, —
+//! а за ними линия через весь экран (`line.rs`); или, как `style = "solid"`,
+//! сплошная полоса. Состояние столов, окон, режима и раскладки приходит от
+//! Alchemist по IPC, система (процессор, память, сеть, звук, заряд) — из
+//! опроса в своём потоке, часы тикают по таймеру ровно на границе минуты.
 //!
 //! Модули — плагины: cargo-фича `bar-…` и место в `left`/`center`/`right`
-//! в `bar.toml`.
+//! в `bar.toml`; «|» там же — черта между группами (`rule.rs`).
 
 // Модули выключаются фичами: с неполным набором часть общего кода не
 // нужна — это не ошибка.
@@ -29,10 +30,12 @@
 #[cfg(feature = "bar-bluetooth")]
 mod bluetooth;
 mod cell;
+mod line;
 #[cfg(feature = "bar-media")]
 mod media;
 #[cfg(any(feature = "bar-tray", feature = "bar-bluetooth", feature = "bar-media"))]
 mod menu;
+mod rule;
 mod sys;
 #[cfg(feature = "bar-tray")]
 mod tray;
@@ -58,7 +61,9 @@ use tracing::{info, warn};
 use vello_cpu::kurbo::{Point, Rect};
 
 use self::{
-    cell::{Cell, Ink},
+    cell::{Cell, Ink, Look},
+    line::Line,
+    rule::Rule,
     sys::{Polled, Snapshot},
 };
 use crate::{
@@ -71,16 +76,29 @@ const BUILTIN: &str = include_str!("../../bar.toml");
 const CONFIG: u64 = 1;
 const DND: u64 = 2;
 const CLOCK: u64 = 1 << 32;
+/// Черта между группами — в списках модулей.
+const RULE: &str = "|";
+/// Рамка плашки: отступ внутри считается от неё.
+const BORDER: f64 = 1.0;
 /// Наведение на пункт меню выждало задержку: открыть подменю.
 const MENU_HOVER: u64 = 1 << 40;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct Config {
+    style: Style,
     height: u32,
     position: Position,
     outputs: Vec<String>,
     interval: f64,
+    /// Подписи модулей («СЕТЬ», «ЦП») — у всех разом.
+    labels: bool,
+    /// Между модулями: слева, посередине, справа.
+    gap: [f64; 3],
+    /// От края плашки (или полосы) до крайнего модуля.
+    padding: f64,
+    islands: IslandsConfig,
+    line: LineConfig,
     left: Vec<String>,
     center: Vec<String>,
     right: Vec<String>,
@@ -101,6 +119,31 @@ struct Config {
     media: MediaConfig,
     bluetooth: BluetoothConfig,
     menu: MenuConfig,
+}
+
+/// Вид панели.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+enum Style {
+    /// Три плашки, между ними — обои.
+    Islands,
+    /// Сплошная полоса от края до края.
+    Solid,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct IslandsConfig {
+    /// Высота плашки; стоит посередине высоты панели.
+    height: u32,
+    /// От плашки до бокового края экрана.
+    margin: f64,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct LineConfig {
+    enabled: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -192,6 +235,8 @@ struct Plain {
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct Title {
     app: bool,
+    /// Длиннее этого числа символов — обрезать с «…» (0 — не обрезать).
+    max_width: usize,
     label: String,
     on_click: String,
 }
@@ -249,6 +294,31 @@ struct VpnConfig {
 }
 
 impl Config {
+    /// Плашка по высоте панели: верх и низ. У сплошной полосы — она вся.
+    fn plate(&self) -> (f64, f64) {
+        let panel = f64::from(self.height);
+        let air = match self.style {
+            Style::Islands => (panel - f64::from(self.islands.height)).max(0.0) / 2.0,
+            Style::Solid => 0.0,
+        };
+        (air, panel - air)
+    }
+
+    /// Списки модулей: левый, средний, правый.
+    fn sides(&self) -> [&[String]; 3] {
+        [&self.left, &self.center, &self.right]
+    }
+
+    /// Подпись модуля, если они включены и она задана.
+    fn label<'a>(&self, label: &'a str) -> Option<&'a str> {
+        (self.labels && !label.is_empty()).then_some(label)
+    }
+
+    /// Имя черты: `n`-й модуль стороны `side`.
+    fn rule_id(side: usize, n: usize) -> String {
+        format!("|{side}.{n}")
+    }
+
     fn uses(&self, module: &str) -> bool {
         [&self.left, &self.center, &self.right]
             .into_iter()
@@ -284,7 +354,7 @@ impl Config {
 #[allow(clippy::match_like_matches_macro)]
 fn built(module: &str) -> bool {
     match module {
-        "sigil" | "mode" => true,
+        "sigil" | "mode" | RULE => true,
         "workspaces" => cfg!(feature = "bar-workspaces"),
         "title" => cfg!(feature = "bar-title"),
         "clock" => cfg!(feature = "bar-clock"),
@@ -387,30 +457,34 @@ pub fn main(args: &[String], theme_path: Option<PathBuf>) -> Result<()> {
     let theme = source.load()?;
     let layers = Layers::new("bar.toml", BUILTIN);
     let config: Config = layers.load()?;
-    let bar = Bar {
-        config,
-        layers,
-        panels: Vec::new(),
-        world: World::default(),
-        sys: Snapshot::default(),
-        poke: None,
-        long_date: false,
-        dnd: None,
-        #[cfg(feature = "bar-tray")]
-        tray: TrayState::default(),
-        #[cfg(feature = "bar-media")]
-        media: MediaState::default(),
-        #[cfg(any(feature = "bar-tray", feature = "bar-bluetooth", feature = "bar-media"))]
-        menu: MenuState::default(),
-        #[cfg(feature = "bar-bluetooth")]
-        bluetooth: BluetoothState::default(),
-        subscribed: false,
-        ticks: 0,
-    };
+    let bar = Bar::new(config, layers);
     run(bar, theme, Some(source))
 }
 
 impl Bar {
+    fn new(config: Config, layers: Layers) -> Self {
+        Self {
+            config,
+            layers,
+            panels: Vec::new(),
+            world: World::default(),
+            sys: Snapshot::default(),
+            poke: None,
+            long_date: false,
+            dnd: None,
+            #[cfg(feature = "bar-tray")]
+            tray: TrayState::default(),
+            #[cfg(feature = "bar-media")]
+            media: MediaState::default(),
+            #[cfg(any(feature = "bar-tray", feature = "bar-bluetooth", feature = "bar-media"))]
+            menu: MenuState::default(),
+            #[cfg(feature = "bar-bluetooth")]
+            bluetooth: BluetoothState::default(),
+            subscribed: false,
+            ticks: 0,
+        }
+    }
+
     fn start_poll(&mut self, shell: &Shell) {
         let c = &self.config;
         let want = sys::Want {
@@ -506,127 +580,159 @@ impl Bar {
     }
 
     fn build(&self, shell: &Shell) -> Ui {
-        let frame = match self.config.position {
-            Position::Top => Frame::Bottom,
-            Position::Bottom => Frame::Top,
+        let c = &self.config;
+        let ui = Ui::new(shell.theme().clone(), "Панель");
+        let root = |x: f64, y: f64| Group::row().inset(x, y).align(Align::Stretch);
+        let mut ui = match c.style {
+            Style::Islands => {
+                let ui = ui
+                    .transparent()
+                    .input_on_plates()
+                    .root(root(c.islands.margin.max(0.0), c.plate().0));
+                if c.line.enabled {
+                    ui.backdrop(Line)
+                } else {
+                    ui
+                }
+            }
+            Style::Solid => ui.root(root(0.0, 0.0)).frame_edge(match c.position {
+                Position::Top => Frame::Bottom,
+                Position::Bottom => Frame::Top,
+            }),
         };
-        let mut ui = Ui::new(shell.theme().clone(), "Панель")
-            .root(Group::row().inset(10.0, 0.0).gap(0.0))
-            .frame_edge(frame);
-        let row = || Group::row().share().gap(2.0).align(Align::Center);
-        ui.group(row(), |ui| {
-            for m in &self.config.left {
-                self.module(ui, m);
-            }
-        });
-        ui.group(row(), |ui| {
-            ui.spacer();
-            for m in &self.config.center {
-                self.module(ui, m);
-            }
-            ui.spacer();
-        });
-        ui.group(row(), |ui| {
-            ui.spacer();
-            for m in &self.config.right {
-                self.module(ui, m);
-            }
-        });
+        self.fill(&mut ui);
         ui
     }
 
-    fn module(&self, ui: &mut Ui, name: &str) {
+    /// Три части с модулями: края делят поровну всё, что осталось от
+    /// середины, так что она — ровно посередине экрана.
+    fn fill(&self, ui: &mut Ui) {
+        let c = &self.config;
+        for (side, modules) in c.sides().into_iter().enumerate() {
+            // Промежуток модули держат сами, по половине с каждой стороны:
+            // схлопнулся модуль — и промежуток с ним.
+            let pad = c.gap[side].max(0.0) / 2.0;
+            let row = || Group::row().gap(0.0).align(Align::Stretch);
+            let (part, plate) = match c.style {
+                Style::Islands => (BORDER, row().plate()),
+                Style::Solid => (0.0, row()),
+            };
+            let plate = plate.inset((part + c.padding - pad).max(0.0), 0.0);
+            let part = if side == 1 { row() } else { row().share() };
+            ui.group(part, |ui| {
+                if side == 2 {
+                    ui.spacer();
+                }
+                ui.group(plate, |ui| {
+                    for (n, m) in modules.iter().enumerate() {
+                        if m == RULE {
+                            ui.push(Rule::new(&Config::rule_id(side, n), pad));
+                        } else {
+                            self.module(ui, m, pad);
+                        }
+                    }
+                });
+            });
+        }
+    }
+
+    /// Видимые черты — по тому, какие модули сейчас видны. `true` — что-то
+    /// поменялось.
+    fn rules(&self, ui: &mut Ui) -> bool {
+        let mut changed = false;
+        for (side, modules) in self.config.sides().into_iter().enumerate() {
+            let row: Vec<Option<bool>> = (modules.iter())
+                .map(|m| (m != RULE).then(|| visible(ui, m)))
+                .collect();
+            let mut shown = rule::shown(&row).into_iter();
+            for (n, _) in row.iter().enumerate().filter(|(_, m)| m.is_none()) {
+                let Some(show) = shown.next() else { break };
+                if let Some(rule) = ui.get_mut::<Rule>(&Config::rule_id(side, n)) {
+                    changed |= rule.show(show);
+                }
+            }
+        }
+        changed
+    }
+
+    fn module(&self, ui: &mut Ui, name: &str, pad: f64) {
         if !built(name) {
             warn!("панель: модуля «{name}» нет (не собран или неизвестен)");
             return;
         }
         let c = &self.config;
-        let label = |cell: Cell, label: &str| {
-            if label.is_empty() {
-                cell
-            } else {
-                cell.label(label)
-            }
+        let cell = |id: &str| Cell::new(id).pad(pad);
+        let label = |cell: Cell, label: &str| match c.label(label) {
+            Some(label) => cell.label(label),
+            None => cell,
         };
         match name {
             "sigil" => {
-                ui.push(Cell::new("sigil").glyph(&c.sigil.glyph).clickable());
+                let sigil = cell("sigil").look(Look::SIGIL).ink(Ink::Strong);
+                ui.push(sigil.glyph(&c.sigil.glyph).clickable());
             }
             #[cfg(feature = "bar-workspaces")]
             "workspaces" => {
-                ui.push(workspaces::Workspaces::new(
-                    "workspaces",
-                    c.workspaces.style,
-                ));
+                let style = c.workspaces.style;
+                ui.push(workspaces::Workspaces::new("workspaces", style).pad(pad));
             }
             "mode" => {
-                ui.push(label(Cell::new("mode"), &c.mode.label));
+                ui.push(label(cell("mode"), &c.mode.label));
             }
             "title" => {
-                ui.push(label(Cell::new("title").plain().grow(), &c.title.label));
+                let title = cell("title").look(Look::WINDOW).shrink();
+                ui.push(label(title, &c.title.label));
             }
             "clock" => {
                 let reserve = if c.clock.seconds { "00:00:00" } else { "00:00" };
-                ui.push(label(
-                    Cell::new("clock").clickable().reserve(reserve),
-                    &c.clock.label,
-                ));
+                let clock = cell("clock").look(Look::CLOCK).clickable();
+                ui.push(label(clock.reserve(reserve), &c.clock.label));
             }
             "keyboard" => {
-                ui.push(label(Cell::new("keyboard").clickable(), &c.keyboard.label));
+                ui.push(label(cell("keyboard").clickable(), &c.keyboard.label));
             }
             "audio" => {
                 ui.push(label(
-                    Cell::new("audio").clickable().reserve("100%"),
+                    cell("audio").clickable().reserve("00"),
                     &c.audio.label,
                 ));
             }
             "battery" => {
-                ui.push(label(
-                    Cell::new("battery").reserve("100%"),
-                    &c.battery.label,
-                ));
+                ui.push(label(cell("battery").reserve("00%"), &c.battery.label));
             }
             "network" => {
-                let reserve = if c.network.speed {
-                    "↓000K ↑000K"
-                } else {
-                    ""
-                };
-                ui.push(label(
-                    Cell::new("network").reserve(reserve),
-                    &c.network.label,
-                ));
+                let reserve = if c.network.speed { "↓00K ↑00K" } else { "" };
+                ui.push(label(cell("network").reserve(reserve), &c.network.label));
             }
             "vpn" => {
-                ui.push(label(Cell::new("vpn").reserve("mullvad +9"), &c.vpn.label));
+                ui.push(label(cell("vpn"), &c.vpn.label));
             }
             "cpu" => {
-                ui.push(label(Cell::new("cpu").reserve("100%"), &c.cpu.label));
+                ui.push(label(cell("cpu").reserve("00%"), &c.cpu.label));
             }
             "memory" => {
-                ui.push(label(Cell::new("memory").reserve("100%"), &c.memory.label));
+                ui.push(label(cell("memory").reserve("00%"), &c.memory.label));
             }
             "dnd" => {
-                ui.push(Cell::new("dnd").clickable());
+                ui.push(cell("dnd").clickable());
             }
             #[cfg(feature = "bar-media")]
             "media" => {
                 ui.push(label(
-                    Cell::new("media").clickable().plain(),
+                    cell("media").look(Look::PHRASE).clickable().shrink(),
                     &c.media.label,
                 ));
             }
             #[cfg(feature = "bar-bluetooth")]
             "bluetooth" => {
                 ui.push(label(
-                    Cell::new("bluetooth").clickable().glyph(&c.bluetooth.glyph),
+                    cell("bluetooth").clickable().glyph(&c.bluetooth.glyph),
                     &c.bluetooth.label,
                 ));
             }
             #[cfg(feature = "bar-tray")]
             "tray" => {
-                ui.push(tray_view::TrayIcons::new("tray", c.tray.size, c.tray.gray));
+                ui.push(tray_view::TrayIcons::new("tray", c.tray.size, c.tray.gray).pad(pad));
             }
             _ => {}
         }
@@ -658,17 +764,20 @@ impl Bar {
             let window = w.title(&p.output);
             set(
                 "title",
-                window.and_then(|w| w.title.clone()).unwrap_or_default(),
-                Ink::Muted,
+                window
+                    .and_then(|w| w.title.as_deref())
+                    .map(|t| shorten(t, c.title.max_width))
+                    .unwrap_or_default(),
+                Ink::Faint,
             );
             // Раскладка.
             let layout = w.keyboard.as_ref().and_then(|k| {
                 let name = k.layouts.get(k.active)?;
                 (k.layouts.len() > 1).then(|| short_layout(name, &c.keyboard.names))
             });
-            set("keyboard", layout.unwrap_or_default(), Ink::Full);
+            set("keyboard", layout.unwrap_or_default(), Ink::Muted);
             // Часы.
-            set("clock", time.clock(c.clock.seconds), Ink::Full);
+            set("clock", time.clock(c.clock.seconds), Ink::Strong);
             // Система.
             set(
                 "cpu",
@@ -682,7 +791,7 @@ impl Bar {
             );
             match &s.audio {
                 Some(a) if a.muted => set("audio", "выкл".into(), Ink::Faint),
-                Some(a) => set("audio", format!("{}%", a.percent), Ink::Full),
+                Some(a) => set("audio", a.percent.to_string(), Ink::Full),
                 None => set("audio", String::new(), Ink::Full),
             }
             match &s.battery {
@@ -754,7 +863,7 @@ impl Bar {
                             &c.media.glyph_paused
                         };
                         changed |= cell.set_glyph(Some(glyph));
-                        let ink = if now.playing { Ink::Full } else { Ink::Muted };
+                        let ink = if now.playing { Ink::Muted } else { Ink::Faint };
                         changed |= cell.set(media::text(now, c.media.max_width), ink);
                     }
                     None => {
@@ -783,9 +892,7 @@ impl Bar {
                     .filter(|_| c.title.app)
                     .and_then(|w| w.app_id.as_deref())
                     .map(short_app);
-                let label = app
-                    .as_deref()
-                    .or((!c.title.label.is_empty()).then_some(c.title.label.as_str()));
+                let label = app.as_deref().or(c.label(&c.title.label));
                 changed |= cell.set_label(label);
             }
             if let Some(cell) = ui.get_mut::<Cell>("clock") {
@@ -797,7 +904,7 @@ impl Bar {
                 let label = if c.clock.date {
                     Some(date)
                 } else {
-                    (!c.clock.label.is_empty()).then(|| c.clock.label.clone())
+                    c.label(&c.clock.label).map(String::from)
                 };
                 changed |= cell.set_label(label.as_deref());
                 changed |= cell.set_glyph(c.clock.planet.then(|| clock::planet(time.weekday)));
@@ -807,7 +914,7 @@ impl Bar {
                     Some(n) if n.wireless && c.network.label == "сеть" => "wi-fi",
                     _ => c.network.label.as_str(),
                 };
-                changed |= cell.set_label((!label.is_empty()).then_some(label));
+                changed |= cell.set_label(c.label(label));
             }
             #[cfg(feature = "bar-workspaces")]
             if let Some(ws) = ui.get_mut::<workspaces::Workspaces>("workspaces") {
@@ -825,6 +932,7 @@ impl Bar {
                 changed |= ws.set(desks, monitor.is_some_and(|m| m.focused), now, &motion);
             }
             let _ = monitor;
+            changed |= self.rules(ui);
             if changed {
                 // Пометить устаревшей: перерисуется.
                 shell.ui(p.id);
@@ -914,6 +1022,26 @@ fn short_layout(name: &str, names: &HashMap<String, String>) -> String {
         .take(2)
         .flat_map(char::to_uppercase)
         .collect()
+}
+
+/// Не длиннее `max` символов, обрезанное — с «…»; 0 — как есть.
+fn shorten(text: &str, max: usize) -> String {
+    if max == 0 || text.chars().count() <= max {
+        return text.into();
+    }
+    let cut: String = text.chars().take(max - 1).collect();
+    format!("{}…", cut.trim_end())
+}
+
+/// Виден ли модуль на панели `ui` сейчас: пустые места не занимают.
+fn visible(ui: &mut Ui, module: &str) -> bool {
+    match module {
+        #[cfg(feature = "bar-workspaces")]
+        "workspaces" => (ui.get_mut::<workspaces::Workspaces>(module)).is_some_and(|w| w.visible()),
+        #[cfg(feature = "bar-tray")]
+        "tray" => (ui.get_mut::<tray_view::TrayIcons>(module)).is_some_and(|t| t.visible()),
+        _ => (ui.get_mut::<Cell>(module)).is_some_and(|c| c.visible()),
+    }
 }
 
 /// «org.gnome.Nautilus» → «nautilus», «org.telegram.desktop» → «telegram»,
@@ -1031,7 +1159,7 @@ impl MenuOwner {
 /// Поля под тень вокруг карточки меню.
 #[cfg(any(feature = "bar-tray", feature = "bar-bluetooth", feature = "bar-media"))]
 const MENU_SHADOW: u32 = 20;
-/// Зазор между панелью и меню, между меню и подменю.
+/// Зазор между плашкой и меню, между меню и подменю.
 #[cfg(any(feature = "bar-tray", feature = "bar-bluetooth", feature = "bar-media"))]
 const MENU_GAP: i32 = 6;
 #[cfg(any(feature = "bar-tray", feature = "bar-bluetooth", feature = "bar-media"))]
@@ -1144,11 +1272,10 @@ impl Bar {
             })
             .collect();
         for p in &self.panels {
-            if let Some(t) = shell
-                .ui(p.id)
-                .and_then(|ui| ui.get_mut::<tray_view::TrayIcons>("tray"))
-            {
+            let Some(ui) = shell.ui(p.id) else { continue };
+            if let Some(t) = ui.get_mut::<tray_view::TrayIcons>("tray") {
                 t.set_icons(shown.clone());
+                self.rules(ui);
             }
         }
     }
@@ -1283,8 +1410,9 @@ impl Bar {
         self.menu.owner = Some((owner, key));
         self.menu.entries = entries;
         let rise = self.menu_rise();
-        // Якорь — ячейка во всю высоту панели: меню встаёт от края панели.
-        let anchor = Rect::new(cell.x0, 0.0, cell.x1, f64::from(self.config.height));
+        // Якорь — ячейка во всю высоту плашки: меню встаёт от её края.
+        let (y0, y1) = self.config.plate();
+        let anchor = Rect::new(cell.x0, y0, cell.x1, y1);
         if self
             .open_level(shell, panel, anchor, side, (0, gap), rise, Vec::new())
             .is_none()
@@ -1825,7 +1953,7 @@ mod tests {
             assert!(
                 matches!(
                     m.as_str(),
-                    "sigil"
+                    RULE | "sigil"
                         | "workspaces"
                         | "mode"
                         | "title"
@@ -1845,6 +1973,116 @@ mod tests {
                 "{m}"
             );
         }
+    }
+
+    fn bar(user: &str) -> Bar {
+        let mut table: toml::Table = toml::from_str(BUILTIN).unwrap();
+        for (key, value) in toml::from_str::<toml::Table>(user).unwrap() {
+            match (table.get_mut(&key), value) {
+                (Some(toml::Value::Table(was)), toml::Value::Table(over)) => was.extend(over),
+                (_, value) => {
+                    table.insert(key, value);
+                }
+            }
+        }
+        let layers = Layers::with_user(BUILTIN, PathBuf::from("/nonexistent"));
+        Bar::new(table.try_into().unwrap(), layers)
+    }
+
+    fn frame(ui: &mut Ui) {
+        ui.resize(2560.0, 40.0);
+        let mut painter = mercurius::paint::Painter::new();
+        painter.begin(2560, 40, 1.0);
+        ui.paint(&mut painter, Duration::ZERO);
+    }
+
+    /// Панель `bar` с надписями `texts` на ячейках.
+    fn filled(bar: &Bar, texts: &[(&str, &str)]) -> Ui {
+        let mut ui = Ui::new(mercurius::theme::Theme::default(), "test").transparent();
+        let c = &bar.config;
+        let x = if c.style == Style::Islands {
+            c.islands.margin
+        } else {
+            0.0
+        };
+        ui = ui.root(Group::row().inset(x, c.plate().0).align(Align::Stretch));
+        bar.fill(&mut ui);
+        for (id, text) in texts {
+            ui.get_mut::<Cell>(id).unwrap().set(*text, Ink::Full);
+        }
+        bar.rules(&mut ui);
+        frame(&mut ui);
+        ui
+    }
+
+    fn place(ui: &mut Ui, id: &str) -> Rect {
+        ui.get_mut::<Cell>(id).unwrap().rect()
+    }
+
+    #[test]
+    fn islands_stand_where_they_are_drawn() {
+        let texts = [("clock", "21:22"), ("cpu", "4%"), ("keyboard", "EN")];
+        let mut ui = filled(&bar(""), &texts);
+        // Знак: плашка с 10, рамка 1 и отступ 14 — без своей половины
+        // промежутка (16 / 2). По высоте — вся плашка.
+        let sigil = place(&mut ui, "sigil");
+        assert_eq!((sigil.x0, sigil.y0, sigil.y1), (17.0, 6.0, 34.0));
+        let clock = place(&mut ui, "clock");
+        assert!((clock.center().x - 1280.0).abs() <= 1.0, "{clock:?}");
+        // Справа — то же, с половиной от 18; соседи — вплотную.
+        let keyboard = place(&mut ui, "keyboard");
+        assert_eq!(keyboard.x1, 2560.0 - 10.0 - 15.0 + 9.0);
+        assert_eq!(place(&mut ui, "cpu").x1, keyboard.x0);
+    }
+
+    #[test]
+    fn solid_bar_is_edge_to_edge() {
+        let solid = bar("style = \"solid\"\n");
+        assert_eq!(solid.config.plate(), (0.0, 40.0));
+        let mut ui = filled(&solid, &[("keyboard", "EN")]);
+        let (sigil, keyboard) = (place(&mut ui, "sigil"), place(&mut ui, "keyboard"));
+        assert_eq!((sigil.x0, sigil.y0, sigil.y1), (6.0, 0.0, 40.0));
+        assert_eq!(keyboard.x1, 2560.0 - 14.0 + 9.0);
+    }
+
+    #[test]
+    fn rules_show_up_between_groups_that_have_something() {
+        let bar = bar("left = [\"sigil\", \"|\", \"mode\", \"|\", \"title\"]\n");
+        let mut ui = filled(&bar, &[("title", "cargo build")]);
+        let shown = |ui: &mut Ui, n: usize| {
+            let id = Config::rule_id(0, n);
+            // Уже такой — `show` ничего не меняет.
+            !ui.get_mut::<Rule>(&id).unwrap().show(true)
+        };
+        assert!(!shown(&mut ui, 1), "режима нет — и черты перед ним");
+        assert!(shown(&mut ui, 3));
+        let sigil = place(&mut ui, "sigil");
+        let title = place(&mut ui, "title");
+        assert_eq!(title.x0, sigil.x1 + 17.0, "черта с полями");
+    }
+
+    #[test]
+    fn new_keys_parse() {
+        let c = bar("").config;
+        assert_eq!(c.style, Style::Islands);
+        assert_eq!(c.plate(), (6.0, 34.0));
+        assert_eq!(c.gap, [16.0, 16.0, 18.0]);
+        assert!(c.line.enabled && c.labels);
+        assert_eq!(c.label("сеть"), Some("сеть"));
+        assert_eq!(c.label(""), None);
+        let c = bar("labels = false\nheight = 20\n[line]\nenabled = false\n").config;
+        assert_eq!(c.label("сеть"), None, "подписи выключены у всех");
+        assert!(!c.line.enabled);
+        assert_eq!(c.plate(), (0.0, 20.0), "плашка не выше панели");
+        let wrong = BUILTIN.replace("\"islands\"", "\"остров\"");
+        assert!(toml::from_str::<Config>(&wrong).is_err());
+    }
+
+    #[test]
+    fn long_text_is_cut() {
+        assert_eq!(shorten("заголовок", 0), "заголовок");
+        assert_eq!(shorten("заголовок", 9), "заголовок");
+        assert_eq!(shorten("новый заголовок", 7), "новый…");
     }
 
     #[test]

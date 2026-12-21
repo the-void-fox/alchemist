@@ -142,11 +142,7 @@ pub fn text(now: &Now, max: usize) -> String {
         (artist, "") => artist.to_string(),
         (artist, title) => format!("{artist} — {title}"),
     };
-    if max == 0 || full.chars().count() <= max {
-        return full;
-    }
-    let cut: String = full.chars().take(max.saturating_sub(1)).collect();
-    format!("{}…", cut.trim_end())
+    super::shorten(&full, max)
 }
 
 /// Запустить поток плееров.

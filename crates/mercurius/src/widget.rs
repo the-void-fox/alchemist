@@ -23,17 +23,34 @@ use crate::{
 };
 
 /// Куда виджет растягивается, если в группе есть место: `x` — в ширину,
-/// `y` — в высоту.
+/// `y` — в высоту. `shrink` — лишнего не берёт, но вдоль ряда сжимается,
+/// когда тесно (заголовок окна на панели).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Grow {
     pub x: bool,
     pub y: bool,
+    pub shrink: bool,
 }
 
 impl Grow {
-    pub const NONE: Self = Self { x: false, y: false };
-    pub const X: Self = Self { x: true, y: false };
-    pub const BOTH: Self = Self { x: true, y: true };
+    pub const NONE: Self = Self {
+        x: false,
+        y: false,
+        shrink: false,
+    };
+    pub const X: Self = Self {
+        x: true,
+        ..Self::NONE
+    };
+    pub const Y: Self = Self {
+        y: true,
+        ..Self::NONE
+    };
+    pub const BOTH: Self = Self {
+        x: true,
+        y: true,
+        shrink: false,
+    };
 }
 
 /// Что виджету нужно, чтобы считать и рисовать.

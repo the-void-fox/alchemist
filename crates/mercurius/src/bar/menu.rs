@@ -293,12 +293,13 @@ impl Widget for Menu {
         let radius = cx.theme.shape.radius;
         let [r, g, b, _] = c.background.0;
         painter.shadow(self.card, radius, self.shadow / 2.5, Rgba([r, g, b, 120]));
-        painter.fill(self.card, radius, c.background);
-        painter.stroke(self.card, radius, 1.0, c.line_strong);
+        // Плашка — как у самой панели, рамка внутри, точно по пикселям.
+        painter.fill(self.card, radius, c.card);
+        painter.stroke(self.card.inset(-0.5), (radius - 0.5).max(0.0), 1.0, c.line);
         let lit = self.hover.or(self.open);
         for (i, (row, r)) in self.row_rects.iter().zip(&self.rows).enumerate() {
             if r.separator {
-                let y = row.center().y;
+                let y = row.center().y.floor();
                 let line = Rect::new(row.x0 + 6.0, y, row.x1 - 6.0, y + 1.0);
                 painter.fill(line, 0.0, c.separator);
                 continue;

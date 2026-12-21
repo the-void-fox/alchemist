@@ -1,7 +1,11 @@
-//! Ячейка панели: мелкая метка прописными (VOL, CPU) и значение
-//! моноширинным, иногда со знаком впереди. Под мышью — лёгкая подложка,
-//! если по ячейке щёлкают (`cell.hover`); щелчок — `Clicked`, колесо —
-//! `Changed(шаги)`.
+//! Ячейка панели: мелкая метка прописными (СЕТЬ, ЦП) и значение
+//! моноширинным на одной базовой линии, иногда со знаком впереди. У окна и
+//! часов — свой вид ([`Look`]). Под мышью — лёгкая подложка, если по ячейке
+//! щёлкают (`cell.hover`); щелчок — `Clicked`, колесо — `Changed(шаги)`.
+//!
+//! Промежутки между модулями ячейки держат сами, по половине с каждой
+//! стороны: схлопнулась ячейка — нет и промежутка. По высоте ячейка — во
+//! всю плашку: промахнуться мимо модуля сверху или снизу нельзя.
 //!
 //! Новый текст сменяет старый прозрачностью (`cell.text`), а ширина
 //! ячейки едет (`cell.size`, см. [`Widget::smooth_size`]): соседи
@@ -24,6 +28,8 @@ use vello_cpu::kurbo::{Point, Rect};
 /// Насколько заметно значение.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Ink {
+    /// Главное: знак, часы.
+    Strong,
     #[default]
     Full,
     Muted,
@@ -32,78 +38,206 @@ pub enum Ink {
     Signal,
 }
 
-/// Часть ячейки — знак, подпись или значение: текст, цвет и вёрстка.
+impl Ink {
+    fn color(self, cx: &Cx) -> Rgba {
+        let c = &cx.theme.colors;
+        match self {
+            Ink::Strong => c.text_strong,
+            Ink::Full => c.text,
+            Ink::Muted => c.text_muted,
+            Ink::Faint => c.text_faint,
+            Ink::Signal => c.signal,
+        }
+    }
+}
+
+/// Как одеты части ячейки: шрифты, цвета, порядок и промежуток.
+#[derive(Clone, Copy, Debug)]
+pub struct Look {
+    label: TextStyle,
+    label_ink: Ink,
+    value: TextStyle,
+    /// Размер знака, доля размера шрифта темы.
+    glyph: f32,
+    /// Цвет знака; `None` — как у значения.
+    glyph_ink: Option<Ink>,
+    /// Между частями.
+    gap: f64,
+    /// Слева направо: значение, метка, знак — а не наоборот.
+    value_first: bool,
+    /// Метка и значение — на одной базовой линии, иначе — по центру.
+    baseline: bool,
+}
+
+impl Look {
+    /// Модуль: знак, метка, значение.
+    pub const MODULE: Self = Self {
+        label: TextStyle::LABEL,
+        label_ink: Ink::Faint,
+        value: TextStyle::MONO,
+        glyph: 1.15,
+        glyph_ink: None,
+        gap: 7.0,
+        value_first: false,
+        baseline: true,
+    };
+    /// Знак слева, крупнее остальных.
+    pub const SIGIL: Self = Self {
+        glyph: 1.31,
+        ..Self::MODULE
+    };
+    /// Значение — фраза обычным шрифтом (плеер).
+    pub const PHRASE: Self = Self {
+        value: TextStyle::BODY,
+        ..Self::MODULE
+    };
+    /// Окно: программа — средним весом, рядом заголовок.
+    pub const WINDOW: Self = Self {
+        label: TextStyle {
+            weight: 500.0,
+            ..TextStyle::BODY
+        },
+        label_ink: Ink::Full,
+        value: TextStyle::BODY,
+        gap: 8.0,
+        ..Self::MODULE
+    };
+    /// Часы: время, дата меткой, знак дня.
+    pub const CLOCK: Self = Self {
+        label: TextStyle {
+            spacing: 0.22,
+            ..TextStyle::LABEL
+        },
+        value: TextStyle {
+            scale: 1.0,
+            weight: 500.0,
+            ..TextStyle::MONO
+        },
+        glyph: 1.08,
+        glyph_ink: Some(Ink::Muted),
+        gap: 12.0,
+        value_first: true,
+        baseline: false,
+        ..Self::MODULE
+    };
+}
+
+/// Часть ячейки — знак, метка или значение: текст, цвет и вёрстка.
 struct Part {
     text: String,
     color: Rgba,
     layout: Layout<Rgba>,
+    /// Без разрядки после последней буквы.
+    width: f64,
+    /// Знак: стоит по центру сам, не на базовой линии.
+    glyph: bool,
 }
 
 impl Part {
-    fn width(&self) -> f64 {
-        f64::from(self.layout.width())
+    fn new(cx: &mut Cx, text: &str, style: TextStyle, color: Rgba, glyph: bool) -> Self {
+        let layout = cx.styled(text, style, color);
+        let tail = f64::from(style.spacing * style.scale * cx.theme.font.size);
+        Self {
+            text: text.into(),
+            color,
+            width: (f64::from(layout.width()) - tail).max(0.0),
+            layout,
+            glyph,
+        }
     }
 
     fn height(&self) -> f64 {
         f64::from(self.layout.height())
     }
+
+    /// Базовая линия, от верха вёрстки.
+    fn baseline(&self) -> f64 {
+        (self.layout.lines().next()).map_or(self.height(), |l| f64::from(l.metrics().baseline))
+    }
 }
 
-/// Свёрстанное содержимое: знак, подпись, значение и ширина, меньше
-/// которой значению не бывать.
+/// Часть на своём месте: от левого края содержимого ячейки и от середины
+/// её высоты.
+#[derive(Clone, Copy)]
+struct Spot<'a> {
+    part: &'a Part,
+    x: f64,
+    y: f64,
+}
+
+/// Свёрстанное содержимое, слева направо, и ширина, меньше которой
+/// значению не бывать.
 struct Shown {
     parts: [Option<Part>; 3],
+    /// Которая из частей — значение.
+    value: usize,
     reserve: f64,
+    /// Между частями и по краям ячейки.
+    gap: f64,
+    pad: f64,
+    /// Метка и значение — на одной базовой линии.
+    baseline: bool,
 }
 
-/// Какая из частей — значение: оно обрезается по краю ячейки.
-const VALUE: usize = 2;
-
 impl Shown {
-    /// Части и где каждая начинается от левого поля ячейки.
-    fn placed(&self) -> [Option<(&Part, f64)>; 3] {
+    fn width_of(&self, i: usize, part: &Part) -> f64 {
+        if i == self.value {
+            part.width.max(self.reserve)
+        } else {
+            part.width
+        }
+    }
+
+    /// Части на своих местах.
+    fn placed(&self) -> [Option<Spot<'_>>; 3] {
+        // Базовую линию задаёт значение (нет его — метка), стоя по центру.
+        let main = (self.parts[self.value].as_ref())
+            .or_else(|| self.parts.iter().flatten().find(|p| !p.glyph))
+            .filter(|_| self.baseline)
+            .map(|p| p.baseline() - p.height() / 2.0);
         let mut out = [None; 3];
         let mut x = 0.0;
-        for (slot, part) in out.iter_mut().zip(&self.parts) {
-            if let Some(part) = part {
-                *slot = Some((part, x));
-                x += part.width() + GAP;
-            }
+        for (i, part) in self.parts.iter().enumerate() {
+            let Some(part) = part else { continue };
+            let y = match main {
+                Some(line) if !part.glyph => line - part.baseline(),
+                _ => -part.height() / 2.0,
+            };
+            out[i] = Some(Spot { part, x, y });
+            x += self.width_of(i, part) + self.gap;
         }
         out
     }
 
     fn size(&self) -> (f64, f64) {
-        let mut w = PAD * 2.0;
+        let mut w = self.pad * 2.0;
         let mut h: f64 = 0.0;
         let mut count = 0;
         for (i, part) in self.parts.iter().enumerate() {
             let Some(part) = part else { continue };
-            w += if i == VALUE {
-                part.width().max(self.reserve)
-            } else {
-                part.width()
-            };
+            w += self.width_of(i, part);
             h = h.max(part.height());
             count += 1;
         }
-        w += GAP * f64::from((count - 1).max(0));
+        w += self.gap * f64::from((count - 1).max(0));
         (w.ceil(), h.ceil() + 6.0)
     }
 }
 
 pub struct Cell {
     id: String,
+    look: Look,
     glyph: Option<String>,
     label: Option<String>,
     value: String,
     ink: Ink,
-    /// Значение — обычным шрифтом, а не моноширинным (заголовок окна).
-    plain: bool,
     /// Не короче этого (часы, проценты — соседи не скачут).
     reserve: Option<String>,
     clickable: bool,
-    grow: bool,
+    /// Уступить место, когда в ряду тесно (заголовок окна): обрежется.
+    shrink: bool,
+    /// Половина промежутка между модулями: своя с каждой стороны.
+    pad: f64,
     /// Что видно сейчас; `None` — ячейка пустая.
     shown: Option<Shown>,
     /// Сверстать заново: поменялся текст или тема.
@@ -127,21 +261,31 @@ pub struct Cell {
     pressed: bool,
 }
 
+/// Промежуток, пока его не задали ([`Cell::pad`]), — половина.
 const PAD: f64 = 8.0;
-const GAP: f64 = 6.0;
+/// Высота подложки под мышью: сама ячейка — во всю плашку.
+const HOVER: f64 = 20.0;
+
+/// Подложка под мышью в ячейке `rect`: ниже самой ячейки, посередине.
+pub fn hover_rect(rect: Rect) -> Rect {
+    let half = HOVER.min(rect.height()) / 2.0;
+    let y = rect.center().y;
+    Rect::new(rect.x0, y - half, rect.x1, y + half)
+}
 
 impl Cell {
     pub fn new(id: &str) -> Self {
         Self {
             id: id.into(),
+            look: Look::MODULE,
             glyph: None,
             label: None,
             value: String::new(),
             ink: Ink::Full,
-            plain: false,
             reserve: None,
             clickable: false,
-            grow: false,
+            shrink: false,
+            pad: PAD,
             shown: None,
             stale: true,
             changed: false,
@@ -166,8 +310,19 @@ impl Cell {
         self
     }
 
-    pub fn plain(mut self) -> Self {
-        self.plain = true;
+    pub fn look(mut self, look: Look) -> Self {
+        self.look = look;
+        self
+    }
+
+    pub fn ink(mut self, ink: Ink) -> Self {
+        self.ink = ink;
+        self
+    }
+
+    /// Поле слева и справа — половина промежутка до соседа.
+    pub fn pad(mut self, pad: f64) -> Self {
+        self.pad = pad;
         self
     }
 
@@ -181,9 +336,9 @@ impl Cell {
         self
     }
 
-    /// Забрать свободное место в ряду (заголовок окна): длинное обрежется.
-    pub fn grow(mut self) -> Self {
-        self.grow = true;
+    /// Сжаться, когда в ряду тесно (заголовок окна): длинное обрежется.
+    pub fn shrink(mut self) -> Self {
+        self.shrink = true;
         self
     }
 
@@ -235,37 +390,38 @@ impl Cell {
         self.rect
     }
 
-    fn hidden(&self) -> bool {
-        self.value.is_empty() && self.glyph.is_none()
+    /// Есть что показать? Пустая — не видна.
+    pub fn visible(&self) -> bool {
+        !self.value.is_empty() || self.glyph.is_some()
     }
 
     fn lay_out(&self, cx: &mut Cx) -> Shown {
-        let c = &cx.theme.colors;
-        let color = match self.ink {
-            Ink::Full => c.text,
-            Ink::Muted => c.text_muted,
-            Ink::Faint => c.text_faint,
-            Ink::Signal => c.signal,
-        };
-        let faint = c.text_faint;
-        let style = if self.plain {
-            TextStyle::BODY.scale(0.95)
-        } else {
-            TextStyle::MONO.scale(0.9)
-        };
-        let mut part = |text: &str, style: TextStyle, color: Rgba| Part {
-            text: text.into(),
-            color,
-            layout: cx.styled(text, style, color),
-        };
-        let glyph = (self.glyph.as_deref()).map(|g| part(g, TextStyle::SYMBOL.scale(1.35), color));
-        let label = (self.label.as_deref()).map(|l| part(l, TextStyle::LABEL, faint));
-        let value = (!self.value.is_empty()).then(|| part(&self.value, style, color));
+        let look = self.look;
+        let ink = self.ink.color(cx);
+        let glyph = self.glyph.as_deref().map(|g| {
+            let color = look.glyph_ink.map_or(ink, |i| i.color(cx));
+            Part::new(cx, g, TextStyle::SYMBOL.scale(look.glyph), color, true)
+        });
+        let label = self.label.as_deref().map(|l| {
+            let color = look.label_ink.color(cx);
+            Part::new(cx, l, look.label, color, false)
+        });
+        let value =
+            (!self.value.is_empty()).then(|| Part::new(cx, &self.value, look.value, ink, false));
         let reserve = (self.reserve.as_deref())
-            .map_or(0.0, |r| f64::from(cx.styled(r, style, color).width()));
+            .map_or(0.0, |r| Part::new(cx, r, look.value, ink, false).width);
+        let (parts, value) = if look.value_first {
+            ([value, label, glyph], 0)
+        } else {
+            ([glyph, label, value], 2)
+        };
         Shown {
-            parts: [glyph, label, value],
+            parts,
+            value,
             reserve,
+            gap: look.gap,
+            pad: self.pad,
+            baseline: look.baseline,
         }
     }
 
@@ -276,7 +432,7 @@ impl Cell {
             return;
         }
         self.stale = false;
-        let next = (!self.hidden()).then(|| self.lay_out(cx));
+        let next = self.visible().then(|| self.lay_out(cx));
         let fade = std::mem::take(&mut self.changed) && self.seen;
         self.seen = true;
         let prev = std::mem::replace(&mut self.shown, next);
@@ -298,23 +454,25 @@ impl Cell {
     }
 }
 
-/// Нарисовать часть `part`, которая начинается на `dx` от поля ячейки.
-/// Правее `right` (если задано) — не рисовать: длинное значение
-/// обрезается краем ячейки, сменяющаяся подпись — едущим за ней значением.
+/// Нарисовать часть на её месте в ячейке `rect`, содержимое которой
+/// начинается с `left`. Правее `right` (если задано) — не рисовать: длинное
+/// значение обрезается краем ячейки, сменяющаяся метка — едущим за ней
+/// значением.
 fn draw_part(
     painter: &mut Painter,
     rect: Rect,
-    (part, dx): (&Part, f64),
+    left: f64,
+    spot: Spot,
     right: Option<f64>,
     opacity: f64,
 ) {
-    let x = rect.x0 + PAD + dx;
-    let y = rect.center().y - part.height() / 2.0;
+    let (x, y) = (left + spot.x, rect.center().y + spot.y);
+    let layout = &spot.part.layout;
     match right {
         Some(right) => painter.clipped(Rect::new(x, rect.y0, right.max(x), rect.y1), |p| {
-            p.text_faded(&part.layout, x, y, opacity);
+            p.text_faded(layout, x, y, opacity);
         }),
-        None => painter.text_faded(&part.layout, x, y, opacity),
+        None => painter.text_faded(layout, x, y, opacity),
     }
 }
 
@@ -330,11 +488,13 @@ impl Widget for Cell {
         self.old = None;
     }
     fn grow(&self) -> Grow {
-        if self.grow { Grow::X } else { Grow::NONE }
+        Grow {
+            shrink: self.shrink,
+            ..Grow::Y
+        }
     }
     fn smooth_size(&self) -> bool {
-        // Растущая (заголовок) и так забирает всё свободное место.
-        !self.grow
+        true
     }
     fn measure(&mut self, cx: &mut Cx) -> (f64, f64) {
         self.ensure(cx);
@@ -348,12 +508,12 @@ impl Widget for Cell {
         self.ensure(cx);
         let t = self.fade.value(cx.now).clamp(0.0, 1.0);
         // Насколько ширина доехала от прежней к новой (её ведёт `Ui`,
-        // анимацией `cell.size`); не менялась или ячейка растущая (её
-        // ширина — от соседей) — как смена текста.
+        // анимацией `cell.size`); не менялась или ячейка сжимается (её
+        // ширина — ещё и от соседей) — как смена текста.
         let width = |s: Option<&Shown>| s.map_or(0.0, |s| s.size().0);
         let (from, to) = (width(self.old.as_ref()), width(self.shown.as_ref()));
         let resizing = cx.resizing();
-        let moved = if self.old.is_some() && !self.grow && (to - from).abs() >= 1.0 {
+        let moved = if self.old.is_some() && !self.shrink && (to - from).abs() >= 1.0 {
             if resizing {
                 ((rect.width() - from) / (to - from)).clamp(0.0, 1.0)
             } else {
@@ -377,16 +537,18 @@ impl Widget for Cell {
         let hover = self.hover.value(cx.now);
         if hover > 0.0 && self.clickable && self.shown.is_some() {
             let c = cx.theme.colors.surface_hover.fade(hover);
-            painter.fill(rect, cx.theme.shape.radius, c);
+            painter.fill(hover_rect(rect), cx.theme.shape.radius, c);
         }
-        let edge = rect.x1 - PAD;
-        let clip = |i: usize| (i == VALUE).then_some(edge);
+        let (left, edge) = (rect.x0 + self.pad, rect.x1 - self.pad);
+        // Значение — не дальше края; сжатая ячейка обрезает и метку.
+        let value = self.shown.as_ref().or(old).map(|s| s.value);
+        let clip = |i: usize| (self.shrink || Some(i) == value).then_some(edge);
         let new = self.shown.as_ref().map(Shown::placed).unwrap_or_default();
         let Some(old) = old else {
             // Прежнего нет (ячейка появилась) — новое проявляется.
             for (i, part) in new.into_iter().enumerate() {
                 if let Some(part) = part {
-                    draw_part(painter, rect, part, clip(i), t);
+                    draw_part(painter, rect, left, part, clip(i), t);
                 }
             }
             return;
@@ -394,33 +556,34 @@ impl Widget for Cell {
         // Смена: что не поменялось — один раз, целиком, а сдвинулось —
         // едет вместе с краем ячейки (часы, когда дата стала длинной).
         let pairs: Vec<_> = old.placed().into_iter().zip(new).collect();
-        let kept: Vec<Option<(&Part, f64)>> = (pairs.iter())
+        let kept: Vec<Option<Spot>> = (pairs.iter())
             .map(|&(was, now)| match (was, now) {
-                (Some((a, ax)), Some((b, bx))) if a.text == b.text && a.color == b.color => {
-                    Some((b, ax + (bx - ax) * moved))
+                (Some(a), Some(b)) if a.part.text == b.part.text => {
+                    let x = a.x + (b.x - a.x) * moved;
+                    (a.part.color == b.part.color).then_some(Spot { x, ..b })
                 }
                 _ => None,
             })
             .collect();
         for (i, &(was, now)) in pairs.iter().enumerate() {
             if let Some(part) = kept[i] {
-                draw_part(painter, rect, part, clip(i), 1.0);
+                draw_part(painter, rect, left, part, clip(i), 1.0);
                 continue;
             }
             // Остальное: прежнее гаснет, новое проявляется — левее того,
             // что едет следом, чтобы не лечь на него.
             let next = (kept[i + 1..].iter().flatten())
-                .map(|&(_, x)| rect.x0 + PAD + x - GAP)
+                .map(|spot| left + spot.x - self.look.gap)
                 .next();
             let right = match (clip(i), next) {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),
             };
             if let Some(was) = was {
-                draw_part(painter, rect, was, right, 1.0 - t);
+                draw_part(painter, rect, left, was, right, 1.0 - t);
             }
             if let Some(now) = now {
-                draw_part(painter, rect, now, right, t);
+                draw_part(painter, rect, left, now, right, t);
             }
         }
     }
@@ -438,7 +601,7 @@ impl Widget for Cell {
             Input::Release(p) => {
                 let clicked = std::mem::take(&mut self.pressed) && rect.contains(p);
                 // Опустевшая гаснет — по ней уже не щёлкнуть.
-                let clicked = clicked && self.clickable && !self.hidden();
+                let clicked = clicked && self.clickable && self.visible();
                 return clicked.then_some(Response::Clicked);
             }
             Input::Scroll(steps) => return Some(Response::Changed(steps)),
@@ -624,6 +787,78 @@ mod tests {
         frame(&mut ui, start + len);
         assert!(!ui.animating(start + len), "доехала — кадров больше нет");
         assert!(ui.get_mut::<Cell>("cpu").unwrap().old.is_none());
+    }
+
+    /// Где у частей базовая линия — от середины ячейки.
+    fn baselines(ui: &mut Ui, id: &str) -> Vec<f64> {
+        let shown = ui.get_mut::<Cell>(id).unwrap().shown.as_ref().unwrap();
+        (shown.placed().iter().flatten())
+            .map(|s| s.y + s.part.baseline())
+            .collect()
+    }
+
+    #[test]
+    fn label_and_value_share_a_baseline() {
+        let mut ui = bar(Theme::default());
+        frame(&mut ui, Duration::ZERO);
+        let [label, value] = baselines(&mut ui, "cpu")[..] else {
+            panic!("метка и значение")
+        };
+        assert!((label - value).abs() < 1e-6, "{label} и {value}");
+        // Значение — ровно по центру ячейки, метка — ниже его верха.
+        let shown = ui.get_mut::<Cell>("cpu").unwrap().shown.as_ref().unwrap();
+        let [_, Some(label), Some(value)] = shown.placed() else {
+            panic!()
+        };
+        assert!((value.y + value.part.height() / 2.0).abs() < 1e-6);
+        assert!(label.y > value.y);
+        assert_eq!(value.x, label.part.width + Look::MODULE.gap);
+    }
+
+    #[test]
+    fn clock_puts_time_first_and_centers_the_rest() {
+        let mut ui = Ui::new(Theme::default(), "test");
+        ui.push(Cell::new("clock").look(Look::CLOCK).reserve("00:00"));
+        ui.resize(f64::from(W), f64::from(H));
+        let cell = ui.get_mut::<Cell>("clock").unwrap();
+        cell.set("21:22", Ink::Strong);
+        cell.set_label(Some("пт 18 дек"));
+        cell.set_glyph(Some("♀"));
+        frame(&mut ui, Duration::ZERO);
+        let cell = ui.get_mut::<Cell>("clock").unwrap();
+        let shown = cell.shown.as_ref().unwrap();
+        let texts: Vec<(&str, bool)> = (shown.placed().iter().flatten())
+            .map(|s| {
+                let centered = (s.y + s.part.height() / 2.0).abs() < 1e-6;
+                (s.part.text.as_str(), centered)
+            })
+            .collect();
+        assert_eq!(texts, [("21:22", true), ("пт 18 дек", true), ("♀", true)]);
+    }
+
+    #[test]
+    fn shrunk_title_keeps_its_place() {
+        // Заголовок длиннее ряда: ячейка — до края, сосед слева цел.
+        let mut ui = Ui::new(Theme::default(), "test");
+        ui.push(Cell::new("cpu"));
+        ui.push(Cell::new("title").look(Look::WINDOW).shrink());
+        ui.resize(f64::from(W), f64::from(H));
+        ui.get_mut::<Cell>("cpu").unwrap().set("7%", Ink::Full);
+        let title = ui.get_mut::<Cell>("title").unwrap();
+        title.set("очень длинный заголовок ".repeat(20), Ink::Faint);
+        title.set_label(Some("foot"));
+        frame(&mut ui, Duration::ZERO);
+        let (cpu, title) = (rect(&mut ui, "cpu"), rect(&mut ui, "title"));
+        assert!(cpu.width() > 20.0);
+        assert_eq!(title.x1, f64::from(W) - ui.theme.shape.padding);
+        // Заголовок короткий — ровно по себе.
+        let short = ui.get_mut::<Cell>("title").unwrap();
+        short.set("нет", Ink::Faint);
+        let later = Duration::from_secs(1);
+        frame(&mut ui, later);
+        assert!(ui.animating(later), "ширина едет — и плашка с ней");
+        frame(&mut ui, later * 2);
+        assert!(rect(&mut ui, "title").width() < 100.0);
     }
 
     #[test]

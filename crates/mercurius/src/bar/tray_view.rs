@@ -29,8 +29,13 @@ pub struct Icon {
     pub attention: bool,
 }
 
-const GAP: f64 = 4.0;
+/// Между местами значков и насколько место больше значка: подсветка под
+/// мышью — с полем вокруг.
+const GAP: f64 = 6.0;
 const PAD: f64 = 6.0;
+/// Насколько виден значок, пока мыши над ним нет: вровень с приглушённым
+/// текстом.
+const IDLE: f64 = 0.75;
 
 /// Значок в ряду. Новый проявляется, а его место раздвигается; ушедший
 /// гаснет, место схлопывается, и только потом он убирается (`tray.icon`).
@@ -51,6 +56,8 @@ pub struct TrayIcons {
     slots: Vec<Slot>,
     size: f64,
     gray: bool,
+    /// Поле по краям: до соседнего модуля вместе с ним — промежуток.
+    pad: f64,
     /// Ключи значков под курсором и нажатого.
     hover: Option<String>,
     pressed: Option<String>,
@@ -68,11 +75,24 @@ impl TrayIcons {
             slots: Vec::new(),
             size,
             gray,
+            pad: 0.0,
             hover: None,
             pressed: None,
             placed: false,
             rects: Vec::new(),
         }
+    }
+
+    /// Половина промежутка до соседних модулей — от самого значка, а не от
+    /// его места.
+    pub fn pad(mut self, pad: f64) -> Self {
+        self.pad = (pad - PAD / 2.0).max(0.0);
+        self
+    }
+
+    /// Есть что показать?
+    pub fn visible(&self) -> bool {
+        self.present().next().is_some()
     }
 
     /// Новый список значков. Те, что были, остаются со своей подсветкой;
@@ -199,8 +219,15 @@ impl TrayIcons {
             let inner = Rect::from_center_size(r.center(), (side, side));
             let on = slot.hover.target() > 0.0;
             match &slot.icon.icon {
+                // Одноцветный значок — чернилами темы: свой цвет у него
+                // тёмный, на тёмной плашке его не видно.
+                Some(AppIcon::Svg(svg)) if svg.symbolic => {
+                    let ink = c.text_muted.mix(c.text, hover).fade(p);
+                    svg.paint(painter, inner, Some(ink));
+                }
                 Some(icon) => {
-                    icon.paint(painter, inner, on || !self.gray, p * (0.85 + 0.15 * hover))
+                    let alpha = p * (IDLE + (1.0 - IDLE) * hover);
+                    icon.paint(painter, inner, on || !self.gray, alpha);
                 }
                 None => {
                     // Значка нет — первая буква названия.
@@ -254,10 +281,11 @@ impl Widget for TrayIcons {
             let h = if self.slots.is_empty() { 0.0 } else { cell };
             return (0.0, h);
         }
-        (n * cell + (n - 1.0) * GAP, cell)
+        (n * cell + (n - 1.0) * GAP + self.pad * 2.0, cell)
     }
     fn grow(&self) -> Grow {
-        Grow::NONE
+        // Щёлкнуть можно по всей высоте плашки, а не только по значку.
+        Grow::Y
     }
     fn paint(&mut self, cx: &mut Cx, painter: &mut Painter, rect: Rect) {
         // Пришли и ушли с прошлого кадра — с этого мгновения и едут.
@@ -272,7 +300,7 @@ impl Widget for TrayIcons {
         // Место каждого — по тому, насколько значок есть: соседи съезжают.
         let cell = self.size + PAD;
         let y = rect.center().y - cell / 2.0;
-        let mut x = rect.x0;
+        let (mut x, edge) = (rect.x0 + self.pad, rect.x1 - self.pad);
         let places: Vec<(Rect, f64)> = (self.slots.iter())
             .map(|slot| {
                 let p = slot.presence.value(cx.now).clamp(0.0, 1.0);
@@ -285,13 +313,13 @@ impl Widget for TrayIcons {
         self.rects = (self.slots.iter().zip(&places))
             .filter(|(slot, _)| !slot.leaving)
             .map(|(slot, (r, _))| {
-                let hit = Rect::new(r.x0, r.y0, r.x1.min(rect.x1), r.y1);
+                let hit = Rect::new(r.x0, rect.y0, r.x1.min(edge).max(r.x0), rect.y1);
                 (slot.icon.key.clone(), hit)
             })
             .collect();
         // Значки едут своей анимацией (`tray.icon`), ширина — своей
         // (`tray.size`): за край не рисовать, там сосед.
-        if places.iter().any(|(r, _)| r.x1 > rect.x1 + 0.5) {
+        if places.iter().any(|(r, _)| r.x1 > edge + 0.5) {
             let area = Rect::new(rect.x0, y - cell, rect.x1, y + cell * 2.0);
             painter.clipped(area, |painter| self.draw_slots(cx, painter, &places));
         } else {

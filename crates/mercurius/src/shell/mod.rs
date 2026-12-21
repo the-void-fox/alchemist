@@ -1427,6 +1427,16 @@ impl Shell {
             view.last.extend_from_slice(canvas);
         }
         let surface = view.surface.wl_surface();
+        // Поверхность ловит мышь только плашками: их места — вместе с кадром.
+        if let Some(plates) = view.ui.take_input_region()
+            && let Ok(region) = Region::new(&self.compositor)
+        {
+            for r in plates {
+                let (x, y) = (r.x0.round() as i32, r.y0.round() as i32);
+                region.add(x, y, r.width().round() as i32, r.height().round() as i32);
+            }
+            surface.set_input_region(Some(region.wl_region()));
+        }
         surface.damage_buffer(0, 0, w, h);
         surface.frame(&self.qh, FrameCallbackData(surface.clone()));
         if let Err(e) = buffer.attach_to(surface) {

@@ -6,7 +6,7 @@
 
 use taffy::{
     AlignItems, AvailableSpace, Dimension, FlexDirection, LengthPercentage, LengthPercentageAuto,
-    NodeId, Size, Style, TaffyTree,
+    NodeId, Size, Style, TaffyTree, compute_leaf_layout,
 };
 use vello_cpu::kurbo::Rect;
 
@@ -43,8 +43,13 @@ pub struct Group {
     grow: bool,
     share: bool,
     pub(crate) card: bool,
+    plate: bool,
     pub(crate) items: Vec<Item>,
 }
+
+/// На скольких последних точках ширины содержимого плашка гаснет: видимых
+/// модулей уже этого не бывает.
+const PLATE_FADE: f64 = 8.0;
 
 impl Group {
     pub fn row() -> Self {
@@ -64,6 +69,7 @@ impl Group {
             grow: false,
             share: false,
             card: false,
+            plate: false,
             items: Vec::new(),
         }
     }
@@ -102,7 +108,10 @@ impl Group {
     }
 
     /// Делить место родителя поровну с такими же соседями, сколько бы ни
-    /// было внутри: края панели одной ширины, и середина — ровно посередине.
+    /// было внутри: края панели одной ширины, и то, что между ними, — ровно
+    /// посередине. Уже своего содержимого (без того, что сжимается, —
+    /// [`Grow::shrink`]) группа не бывает: в тесноте середина сдвинется,
+    /// зато ничто не ляжет друг на друга.
     pub fn share(mut self) -> Self {
         self.share = true;
         self
@@ -112,6 +121,24 @@ impl Group {
     pub fn card(mut self) -> Self {
         self.card = true;
         self
+    }
+
+    /// Плашка: подложка цвета `card` с рамкой `line`, шириной по
+    /// содержимому. Пока в ней ничего не видно, её нет.
+    pub fn plate(mut self) -> Self {
+        self.plate = true;
+        self
+    }
+
+    /// Насколько видна плашка, которая легла в `rect`: 0 — внутри пусто (или
+    /// группа — не плашка), 1 — целиком. Содержимое схлопывается — плашка
+    /// сжимается вместе с ним и под конец гаснет.
+    pub(crate) fn plate_shown(&self, rect: Rect) -> f64 {
+        if !self.plate {
+            return 0.0;
+        }
+        let content = rect.width() - 2.0 * self.padding.map_or(0.0, |(x, _)| x);
+        (content / PLATE_FADE).clamp(0.0, 1.0)
     }
 
     /// Те же настройки, без содержимого.
@@ -174,7 +201,27 @@ pub(crate) fn compute(
         width: AvailableSpace::Definite(size.0 as f32),
         height: AvailableSpace::Definite(size.1 as f32),
     };
-    if build.tree.compute_layout(root, space).is_ok() {
+    // Виджет, который сжимается, — как текст: хочет свою ширину, но
+    // согласен и на меньшую, вплоть до нуля.
+    let done = build
+        .tree
+        .compute_layout_with_measure(root, space, |inputs, _, own, style| {
+            let (w, h) = own.map_or((0.0, 0.0), |own| *own);
+            compute_leaf_layout(
+                inputs,
+                style,
+                |_, _| 0.0,
+                |known, space| Size {
+                    width: known.width.unwrap_or(match space.width {
+                        AvailableSpace::Definite(max) => w.min(max),
+                        AvailableSpace::MinContent => 0.0,
+                        AvailableSpace::MaxContent => w,
+                    }),
+                    height: known.height.unwrap_or(h),
+                },
+            )
+        });
+    if done.is_ok() {
         build.place(0, (0.0, 0.0), &mut placed);
     }
     placed
@@ -185,7 +232,8 @@ struct Build<'a> {
     sizes: &'a [(f64, f64)],
     grows: &'a [Grow],
     shape: &'a Shape,
-    tree: TaffyTree<()>,
+    /// У листьев, которые сжимаются, — их желаемый размер.
+    tree: TaffyTree<(f32, f32)>,
     group_nodes: Vec<Option<NodeId>>,
     /// Узлы содержимого каждой группы, по порядку `items`.
     children: Vec<Vec<NodeId>>,
@@ -206,7 +254,16 @@ impl Build<'_> {
                 Item::Widget(i) => {
                     let (w, h) = self.sizes[i];
                     let size = (w.min(self.cap.0), h.min(self.cap.1));
-                    leaf(size, self.grows[i], group.dir)
+                    let mut style = leaf(size, self.grows[i], group.dir);
+                    if self.grows[i].shrink && group.dir == Dir::Row {
+                        style.size.width = Dimension::auto();
+                        style.flex_shrink = 1.0;
+                        let own = (size.0 as f32, size.1 as f32);
+                        let node = self.tree.new_leaf_with_context(style, own);
+                        children.push(node.expect("лист раскладки"));
+                        continue;
+                    }
+                    style
                 }
                 Item::Group(c) => {
                     children.push(self.group(c, None));
@@ -257,15 +314,6 @@ impl Build<'_> {
                 Dimension::length(0.0)
             } else {
                 Dimension::auto()
-            },
-            // Поровну — значит поровну, даже если внутри тесно.
-            min_size: if group.share {
-                Size {
-                    width: LengthPercentageAuto::length(0.0),
-                    height: LengthPercentageAuto::length(0.0),
-                }
-            } else {
-                Size::auto()
             },
             size: match root {
                 Some((w, h)) => Size {
@@ -414,7 +462,7 @@ mod tests {
         let groups = [root, left, middle, right];
         let placed = compute(
             &groups,
-            &[(200.0, 20.0), (40.0, 20.0)],
+            &[(90.0, 20.0), (40.0, 20.0)],
             &[Grow::NONE, Grow::NONE],
             &shape(),
             (320.0, 30.0),
@@ -423,6 +471,95 @@ mod tests {
         assert_eq!(widths, vec![100.0, 100.0, 100.0]);
         // Середина — ровно посередине окна.
         assert_eq!(placed.widgets[1].center().x, 160.0);
+    }
+
+    /// Ряд панели: края поровну, середина — по содержимому; у каждой части
+    /// — плашка с отступом 6. Ширины виджетов — по частям.
+    fn islands(width: f64, left: &[f64], center: &[f64], right: &[f64], grow: Grow) -> Placed {
+        let mut root = Group::row()
+            .inset(10.0, 6.0)
+            .gap(12.0)
+            .align(Align::Stretch);
+        root.items = vec![Item::Group(1), Item::Group(3), Item::Group(5)];
+        let mut groups = vec![root];
+        let mut sizes = Vec::new();
+        let mut grows = Vec::new();
+        for (i, part) in [left, center, right].into_iter().enumerate() {
+            let row = || Group::row().gap(0.0).align(Align::Stretch);
+            let mut side = if i == 1 { row() } else { row().share() };
+            if i == 2 {
+                side.items.push(Item::Spacer);
+            }
+            side.items.push(Item::Group(groups.len() + 1));
+            let mut plate = row().inset(6.0, 0.0).plate();
+            for (j, w) in part.iter().enumerate() {
+                plate.items.push(Item::Widget(sizes.len()));
+                sizes.push((*w, 20.0));
+                // Последний в левой части — заголовок: сжимается.
+                let last = i == 0 && j + 1 == part.len();
+                grows.push(if last { grow } else { Grow::Y });
+            }
+            groups.extend([side, plate]);
+        }
+        compute(&groups, &sizes, &grows, &shape(), (width, 40.0))
+    }
+
+    const SHRINK: Grow = Grow {
+        shrink: true,
+        ..Grow::Y
+    };
+
+    #[test]
+    fn plates_hug_their_content() {
+        let p = islands(1000.0, &[40.0, 100.0], &[80.0], &[60.0, 60.0], SHRINK);
+        let [left, center, right] = [p.groups[2], p.groups[4], p.groups[6]];
+        // По содержимому, от своего края экрана, во всю высоту плашки.
+        assert_eq!(left, Rect::new(10.0, 6.0, 10.0 + 152.0, 34.0));
+        assert_eq!(right, Rect::new(990.0 - 132.0, 6.0, 990.0, 34.0));
+        // Часы — ровно посередине, хотя края разные.
+        assert_eq!(center, Rect::new(454.0, 6.0, 546.0, 34.0));
+        // Модули — вплотную друг к другу и во всю высоту плашки: промежуток
+        // у каждого свой, внутри.
+        assert_eq!(p.widgets[0], Rect::new(16.0, 6.0, 56.0, 34.0));
+        assert_eq!(p.widgets[1].x0, 56.0);
+        assert_eq!(p.widgets[4].x1, right.x1 - 6.0);
+    }
+
+    #[test]
+    fn long_title_shrinks_before_anything_moves() {
+        let p = islands(600.0, &[40.0, 900.0], &[80.0], &[60.0], SHRINK);
+        let (left, center) = (p.groups[2], p.groups[4]);
+        assert_eq!(center.center().x, 300.0, "часы на месте");
+        assert_eq!(left.x1, center.x0 - 12.0, "плашка — до середины");
+        assert_eq!(p.widgets[0].width(), 40.0, "сжался только заголовок");
+        assert_eq!(p.widgets[1].x1, left.x1 - 6.0);
+    }
+
+    #[test]
+    fn tight_row_moves_the_middle_instead_of_overlapping() {
+        // Справа больше, чем в половину экрана: часы уступают место.
+        let p = islands(600.0, &[40.0, 200.0], &[80.0], &[300.0], SHRINK);
+        let [left, center, right] = [p.groups[2], p.groups[4], p.groups[6]];
+        assert_eq!(right.x1, 590.0, "за край экрана не вылезает");
+        assert_eq!(right.width(), 312.0);
+        assert!(left.x1 + 12.0 <= center.x0, "{left:?} {center:?}");
+        assert!(center.x1 + 12.0 <= right.x0, "{center:?} {right:?}");
+    }
+
+    #[test]
+    fn empty_plate_is_not_shown() {
+        let plate = Group::row().inset(6.0, 0.0).plate();
+        let shown = |w: f64| plate.plate_shown(Rect::new(0.0, 0.0, w, 28.0));
+        assert_eq!(shown(12.0), 0.0, "одни отступы — плашки нет");
+        assert_eq!(shown(16.0), 0.5, "схлопывается — гаснет");
+        assert_eq!(shown(100.0), 1.0);
+        let bare = Group::row().inset(6.0, 0.0);
+        assert_eq!(bare.plate_shown(Rect::new(0.0, 0.0, 100.0, 28.0)), 0.0);
+        // И в ряду: пустая сторона — без плашки, середина — на месте.
+        let p = islands(600.0, &[], &[80.0], &[60.0], SHRINK);
+        assert_eq!(plate.plate_shown(p.groups[2]), 0.0);
+        assert_eq!(plate.plate_shown(p.groups[6]), 1.0);
+        assert_eq!(p.groups[4].center().x, 300.0);
     }
 
     #[test]
