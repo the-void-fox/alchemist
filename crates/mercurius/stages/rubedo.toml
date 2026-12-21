@@ -1,0 +1,21 @@
+# Рубедо — красное делание: тёмная, чернила цвета меди. Слой поверх
+# theme.toml: только цвета, что какой значит — там же.
+[colors]
+background = "#1e1615"
+surface = "#332623"
+surface-hover = "#3d2e2b"
+surface-pressed = "#483833"
+text = "#e6c2ae"
+text-strong = "#f7d9c6"
+text-muted = "#e6c2aea8"
+text-faint = "#e6c2ae6b"
+accent = "#f7d9c6"
+accent-text = "#1e1615"
+focus = "#f7d9c6"
+selection = "#e6c2ae1a"
+card = "#2a1e1c"
+separator = "#e6c2ae29"
+line = "#e6c2ae29"
+line-strong = "#e6c2ae66"
+scrim = "#1e1615b8"
+signal = "#e0703a"

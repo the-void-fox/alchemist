@@ -41,18 +41,18 @@ impl TextStyle {
         spacing: 0.0,
         upper: false,
     };
-    /// Метка над чем-то: мелко, прописными, вразрядку.
+    /// Метка над чем-то: мелко, моноширинным, прописными, вразрядку.
     pub const LABEL: Self = Self {
-        face: Face::Sans,
-        scale: 0.77,
-        weight: 500.0,
-        spacing: 0.14,
+        face: Face::Mono,
+        scale: 0.69,
+        weight: 400.0,
+        spacing: 0.17,
         upper: true,
     };
     /// Метка-ярлык: мелкий моноширинный.
     pub const TAG: Self = Self {
         face: Face::Mono,
-        scale: 0.72,
+        scale: 0.69,
         weight: 400.0,
         spacing: 0.0,
         upper: false,
@@ -60,7 +60,7 @@ impl TextStyle {
     /// Моноширинный: числа, часы, команды.
     pub const MONO: Self = Self {
         face: Face::Mono,
-        scale: 1.0,
+        scale: 0.92,
         weight: 400.0,
         spacing: 0.0,
         upper: false,

@@ -176,12 +176,13 @@ in
         environment.etc."sal/mercurius.locks.json".text = builtins.toJSON (
           sal.locks options.custom.mercurius.settings
         );
-        # Шрифты темы: Space Grotesk и Space Mono — текст и цифры, Fraunces
-        # — крупные надписи, Noto Sans Symbols и JuliaMono — алхимические
-        # знаки (U+1F700) и планеты.
+        # Шрифты темы: Geist и Martian Mono — текст и цифры, Cormorant —
+        # крупные надписи (у всех трёх есть кириллица), Noto Sans Symbols и
+        # JuliaMono — алхимические знаки (U+1F700) и планеты.
         fonts.packages = with pkgs; [
-          space-fonts
-          fraunces
+          geist-font
+          martian-mono
+          cormorant
           noto-fonts
           julia-mono
         ];

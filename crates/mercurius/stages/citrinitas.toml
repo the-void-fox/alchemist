@@ -1,0 +1,21 @@
+# Цитринитас — жёлтое делание: тёмная, чернила цвета золота. Слой поверх
+# theme.toml: только цвета, что какой значит — там же.
+[colors]
+background = "#1c1a15"
+surface = "#2f2b21"
+surface-hover = "#393326"
+surface-pressed = "#443d2c"
+text = "#e3c57e"
+text-strong = "#f6dc9a"
+text-muted = "#e3c57ea8"
+text-faint = "#e3c57e6b"
+accent = "#f6dc9a"
+accent-text = "#1c1a15"
+focus = "#f6dc9a"
+selection = "#e3c57e1a"
+card = "#26231c"
+separator = "#e3c57e29"
+line = "#e3c57e29"
+line-strong = "#e3c57e66"
+scrim = "#1c1a15b8"
+signal = "#d9662f"

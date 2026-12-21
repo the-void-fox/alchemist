@@ -2,48 +2,62 @@
 # ~/.config/mercurius/theme.toml: в ней достаточно того, что меняете, остальное
 # берётся отсюда. Её читают все программы на Mercurius — вид у них один.
 
-# Вид — монохромный, как бумага и тушь: чёрный лист, тёплые светлые чернила
+# Вид — монохромный, как бумага и тушь: тёмный лист, тёплые светлые чернила
 # разной силы, тонкие линии, почти без цвета. Цвет — только `signal`, для
 # того, что требует внимания (батарея садится, идёт запись).
-#
+
+# Стадия Великого делания — палитра целиком:
+#   nigredo     чёрное делание: тёмный лист, кремовые чернила (цвета ниже)
+#   albedo      белое: светлая тема, тушь по бумаге
+#   citrinitas  жёлтое: тёмная, чернила цвета золота
+#   rubedo      красное: тёмная, чернила цвета меди
+# Свои [colors] ложатся поверх любой стадии.
+stage = "nigredo"
+
 # Цвета: "#rrggbb" или с прозрачностью "#rrggbbaa".
 [colors]
-# Лист: под панелью и окном.
-background = "#000000"
+# Лист: обои и то, что под всем.
+background = "#1e2020"
 # Подложка поля, кнопки, списка — и она же под мышью и нажатая: те же
 # чернила на 5, 10 и 16 %.
-surface = "#0a0a0a"
-surface-hover = "#151413"
-surface-pressed = "#211f1e"
-# Чернила: текст, приглушённый (подписи) и бледный (метки, номера).
-text = "#cdc4ba"
-text-muted = "#958f87"
-text-faint = "#807a73"
-# Главное действие — светлая «кость» с чёрным текстом.
-accent = "#cdc4ba"
-accent-text = "#000000"
+surface = "#312e2e"
+surface-hover = "#3a3734"
+surface-pressed = "#45413c"
+# Чернила: текст, главное (знак, часы, выбранное), приглушённый (подписи) и
+# бледный (метки, номера).
+text = "#e0d0ab"
+text-strong = "#f4e3b9"
+text-muted = "#e0d0aba8"
+text-faint = "#e0d0ab6b"
+# Главное действие — светлая «кость» с тёмным текстом.
+accent = "#f4e3b9"
+accent-text = "#1e2020"
 # Рамка вокруг виджета в фокусе, когда работают с клавиатуры.
-focus = "#cdc4ba"
+focus = "#f4e3b9"
 # Выделенный текст в поле ввода, выбранная строка списка.
-selection = "#cdc4ba29"
-# Подложка карточки (группы с .card()) и линия-разделитель.
-card = "#0a0a0a"
-separator = "#cdc4ba21"
+selection = "#e0d0ab1a"
+# Плашка: панель, лаунчер, уведомление, меню, карточка (группы с .card()).
+# И линия-разделитель на ней.
+card = "#282627"
+separator = "#e0d0ab29"
 # Линии: рамки полей и карточек, и та, что заметнее.
-line = "#cdc4ba42"
-line-strong = "#cdc4ba6b"
+line = "#e0d0ab29"
+line-strong = "#e0d0ab66"
+# Затемнение экрана под лаунчером.
+scrim = "#1e2020b8"
 # Единственный цвет: тревога.
 signal = "#ce5e32"
 
 [font]
+# У всех трёх шрифтов есть кириллица: иначе русский текст рисуется запасным.
 # Семейство или список, как в CSS: "Inter, sans-serif". Чего нет в первом
 # (алхимические знаки ☿ 🜍 🜔), берётся из следующих.
-family = "Space Grotesk, Noto Sans Symbols, Noto Sans Symbols 2, sans-serif"
+family = "Geist, Noto Sans Symbols, Noto Sans Symbols 2, sans-serif"
 size = 13.0
 # Моноширинный: метки, числа, часы, команды.
-mono = "Space Mono, JuliaMono, Noto Sans Symbols, monospace"
+mono = "Martian Mono, JuliaMono, Noto Sans Symbols, monospace"
 # Заголовки с засечками.
-display = "Fraunces, Noto Sans Symbols, serif"
+display = "Cormorant, Noto Sans Symbols, serif"
 # Знаки: алхимия (U+1F700) и прочие символы.
 symbols = "Noto Sans Symbols, Noto Sans Symbols 2, JuliaMono, sans-serif"
 

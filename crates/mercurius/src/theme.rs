@@ -13,9 +13,55 @@ use transmutatio::{Motion, MotionConfig};
 
 const DEFAULT: &str = include_str!("../theme.toml");
 
+/// Стадия Великого делания: палитра целиком, ключ `stage` темы. Цвета
+/// нигредо — в самой theme.toml, остальные — слоем поверх неё.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Stage {
+    #[default]
+    Nigredo,
+    Albedo,
+    Citrinitas,
+    Rubedo,
+}
+
+impl Stage {
+    pub const ALL: [Self; 4] = [Self::Nigredo, Self::Albedo, Self::Citrinitas, Self::Rubedo];
+
+    /// Имя в конфиге, оно же латинское название.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Nigredo => "nigredo",
+            Self::Albedo => "albedo",
+            Self::Citrinitas => "citrinitas",
+            Self::Rubedo => "rubedo",
+        }
+    }
+
+    /// По-русски: «чёрное делание».
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Nigredo => "чёрное делание",
+            Self::Albedo => "белое делание",
+            Self::Citrinitas => "жёлтое делание",
+            Self::Rubedo => "красное делание",
+        }
+    }
+
+    fn colors(self) -> Option<&'static str> {
+        match self {
+            Self::Nigredo => None,
+            Self::Albedo => Some(include_str!("../stages/albedo.toml")),
+            Self::Citrinitas => Some(include_str!("../stages/citrinitas.toml")),
+            Self::Rubedo => Some(include_str!("../stages/rubedo.toml")),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Theme {
+    pub stage: Stage,
     pub colors: Colors,
     pub font: Font,
     pub shape: Shape,
@@ -32,6 +78,8 @@ pub struct Colors {
     pub surface_hover: Rgba,
     pub surface_pressed: Rgba,
     pub text: Rgba,
+    /// Главное: знак, часы, выбранное.
+    pub text_strong: Rgba,
     pub text_muted: Rgba,
     pub text_faint: Rgba,
     pub accent: Rgba,
@@ -42,6 +90,8 @@ pub struct Colors {
     pub separator: Rgba,
     pub line: Rgba,
     pub line_strong: Rgba,
+    /// Затемнение экрана под лаунчером.
+    pub scrim: Rgba,
     /// Единственный цвет монохромной темы: то, что требует внимания.
     pub signal: Rgba,
 }
@@ -83,9 +133,10 @@ impl Theme {
     /// Встроенная тема, поверх — `user`: таблицы сливаются вглубь, так что
     /// хватает одного поменянного цвета.
     pub fn parse(user: Option<&str>) -> Result<Self> {
-        let mut table: toml::Table = toml::from_str(DEFAULT)?;
+        let user = user.map(toml::from_str::<toml::Table>).transpose()?;
+        let mut table = base(user.as_ref().and_then(stage_of).unwrap_or_default())?;
         if let Some(user) = user {
-            merge(&mut table, toml::from_str(user)?);
+            merge(&mut table, user);
         }
         Self::from_table(table)
     }
@@ -116,7 +167,8 @@ impl Theme {
 
 /// Откуда берётся тема и за чем следить, чтобы менять её на ходу. Слои,
 /// каждый поверх предыдущего:
-/// 1. встроенная (theme.toml в исходниках);
+/// 1. встроенная (theme.toml в исходниках) и палитра стадии: `stage`
+///    выбирает последний слой, где она есть;
 /// 2. системная: `mercurius/theme.toml` в `$XDG_CONFIG_DIRS`, обычно
 ///    `/etc/xdg` (в NixOS её собирает `custom.mercurius.settings`);
 /// 3. своя: `~/.config/mercurius/theme.toml` или `--theme ПУТЬ`;
@@ -148,9 +200,20 @@ impl ThemeSource {
 
     /// Тема из всех слоёв.
     pub fn load(&self) -> Result<Theme> {
-        let mut table: toml::Table = toml::from_str(DEFAULT).context("встроенная тема")?;
+        // Стадия — подложка под все слои, а выбрать её может любой из них:
+        // сначала узнаём, какая вышла, потом кладём слои на её палитру.
+        let theme = self.load_on(Stage::default(), Quiet(false))?;
+        if theme.stage == Stage::default() {
+            return Ok(theme);
+        }
+        self.load_on(theme.stage, Quiet(true))
+    }
+
+    /// Все слои на палитре стадии `stage`.
+    fn load_on(&self, stage: Stage, quiet: Quiet) -> Result<Theme> {
+        let mut table = base(stage).context("встроенная тема")?;
         for path in &self.system {
-            layer_file(&mut table, path);
+            layer_file(&mut table, path, quiet);
         }
         if let Some(path) = &self.user {
             let name = path.display().to_string();
@@ -161,13 +224,18 @@ impl ThemeSource {
                 Theme::from_table(next.clone()).with_context(|| format!("тема {name}"))?;
                 table = next;
             } else {
-                layer_file(&mut table, path);
+                layer_file(&mut table, path, quiet);
             }
         }
         if let Some(values) = &self.sal {
             // Закреплённое в Nix — из конфига, даже если в Соли осталось.
             let over = values.toml().map_err(anyhow::Error::from);
-            layer(&mut table, &values.path().display().to_string(), over);
+            layer(
+                &mut table,
+                &values.path().display().to_string(),
+                over,
+                quiet,
+            );
         }
         Theme::from_table(table)
     }
@@ -200,34 +268,68 @@ fn user_theme() -> Option<PathBuf> {
 
 use crate::config::{merge, read_toml};
 
+/// Встроенная тема с палитрой стадии `stage`.
+fn base(stage: Stage) -> Result<toml::Table> {
+    let mut table: toml::Table = toml::from_str(DEFAULT)?;
+    if let Some(colors) = stage.colors() {
+        merge(&mut table, toml::from_str(colors)?);
+    }
+    Ok(table)
+}
+
+/// Стадия, если она в таблице названа (и названа верно).
+fn stage_of(table: &toml::Table) -> Option<Stage> {
+    table.get("stage")?.clone().try_into().ok()
+}
+
+/// Слои кладутся второй раз (на палитру другой стадии): об ошибках уже
+/// сказано в первый.
+#[derive(Clone, Copy)]
+struct Quiet(bool);
+
 /// Кладёт слой поверх, если с ним тема разбирается; иначе пропускает.
-fn layer(table: &mut toml::Table, name: &str, over: Result<Option<toml::Table>>) {
+fn layer(
+    table: &mut toml::Table,
+    name: &str,
+    over: Result<Option<toml::Table>>,
+    Quiet(quiet): Quiet,
+) {
+    let skip = |e: anyhow::Error| {
+        if !quiet {
+            warn!("тема: {name} пропущен: {e:#}");
+        }
+    };
     let over = match over {
         Ok(Some(over)) => over,
         Ok(None) => return,
-        Err(e) => {
-            warn!("тема: {name} пропущен: {e:#}");
-            return;
-        }
+        Err(e) => return skip(e),
     };
     let mut next = table.clone();
     merge(&mut next, over);
     match Theme::from_table(next.clone()) {
         Ok(_) => *table = next,
-        Err(e) => warn!("тема: {name} пропущен: {e:#}"),
+        Err(e) => skip(e),
     }
 }
 
 /// Файл-слой темы: как `layer`, но ошибка идёт в `report` (журнал и
 /// уведомление с файлом, строкой и подсказкой).
-fn layer_file(table: &mut toml::Table, path: &Path) {
-    use crate::config_error::{Problem, report};
+fn layer_file(table: &mut toml::Table, path: &Path, Quiet(quiet): Quiet) {
+    use crate::config_error::Problem;
+
+    let report = |problem: &Problem| {
+        if !quiet {
+            crate::config_error::report(problem);
+        }
+    };
 
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
         Err(e) => {
-            warn!("тема: {} пропущен: {e}", path.display());
+            if !quiet {
+                warn!("тема: {} пропущен: {e}", path.display());
+            }
             return;
         }
     };
@@ -321,7 +423,28 @@ mod tests {
     #[test]
     fn default_theme_parses() {
         let theme = Theme::default();
-        assert_eq!(theme.colors.text, Rgba::parse("#cdc4ba").unwrap());
+        assert_eq!(theme.colors.text, Rgba::parse("#e0d0ab").unwrap());
+        assert_eq!(theme.stage, Stage::Nigredo);
+    }
+
+    #[test]
+    fn every_stage_is_a_whole_palette() {
+        let nigredo = Theme::default().colors;
+        for stage in Stage::ALL {
+            let theme = Theme::parse(Some(&format!("stage = \"{}\"\n", stage.name()))).unwrap();
+            assert_eq!(theme.stage, stage);
+            assert_eq!(theme.colors == nigredo, stage == Stage::Nigredo);
+            // Забытый в палитре ключ остался бы от нигредо.
+            if let Some(colors) = stage.colors() {
+                let own: toml::Table = toml::from_str(colors).unwrap();
+                let all: toml::Table = toml::from_str(DEFAULT).unwrap();
+                let keys = |t: &toml::Table| -> Vec<String> {
+                    t["colors"].as_table().unwrap().keys().cloned().collect()
+                };
+                assert_eq!(keys(&own), keys(&all), "{}", stage.name());
+            }
+        }
+        assert!(Theme::parse(Some("stage = \"nigrido\"\n")).is_err());
     }
 
     #[test]
@@ -386,6 +509,30 @@ mod tests {
         let theme = source.load().unwrap();
         assert_eq!(theme.colors.accent, Rgba([0, 255, 0, 255]));
         assert_eq!(theme.colors.text, red);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stage_from_any_layer_lies_under_all_of_them() {
+        let (dir, source) = source("stage");
+        let red = Rgba([255, 0, 0, 255]);
+        // Цвет из системного слоя — поверх стадии, выбранной слоем выше.
+        std::fs::write(
+            dir.join("xdg/mercurius/theme.toml"),
+            "stage = \"rubedo\"\n[colors]\nsignal = \"#ff0000\"\n",
+        )
+        .unwrap();
+        let values = source.sal.as_ref().unwrap();
+        values.set("stage", "albedo").unwrap();
+        let theme = source.load().unwrap();
+        let albedo = Theme::parse(Some("stage = \"albedo\"\n")).unwrap();
+        assert_eq!(theme.stage, Stage::Albedo);
+        assert_eq!(theme.colors.background, albedo.colors.background);
+        assert_eq!(theme.colors.signal, red);
+
+        // Неизвестная стадия: слой пропущен, действует та, что под ним.
+        values.set("stage", "nigrido").unwrap();
+        assert_eq!(source.load().unwrap().stage, Stage::Rubedo);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
