@@ -95,6 +95,10 @@ pub enum Action {
     FocusWindow(u64),
     /// Заменить строку поиска (перейти к режиму: «=», «>»).
     Query(String),
+    /// Вернуть в буфер обмена запись истории с этим номером.
+    Clip(u64),
+    /// Забыть всю историю буфера обмена.
+    ClearClips,
 }
 
 /// Насколько `query` подходит к `text`: 0 — никак, 1 — совпало целиком.
@@ -102,13 +106,13 @@ pub enum Action {
 /// подряд — ценнее разбросанных. Набрано не в той раскладке («ашкуащч» —
 /// это «firefox») — тоже находится, чуть ниже.
 pub fn score(query: &str, text: &str) -> f64 {
-    let query = query.trim().to_lowercase();
+    let query = fold(query.trim());
     if query.is_empty() {
         return 0.0;
     }
-    let text = text.to_lowercase();
+    let text = fold(text);
     let direct = score_lower(&query, &text);
-    let swapped = swap_layout(&query);
+    let swapped = fold(&swap_layout(&query));
     let other = if swapped != query {
         score_lower(&swapped, &text) * 0.9
     } else {
@@ -175,6 +179,32 @@ fn score_lower(query: &str, text: &str) -> f64 {
     0.3 + 0.25 * quality
 }
 
+/// Для сравнения: строчными, и «ё» — как «е» (пишут то так, то так).
+fn fold(text: &str) -> String {
+    text.chars().map(lower_char).collect()
+}
+
+/// Где в `text` нашёлся запрос (номер символа самого раннего куска): каждое слово
+/// запроса — куском, в любом месте и порядке; регистр, «ё» и раскладка не
+/// важны. `None` — запрос пуст или какого-то слова нет.
+pub fn find_text(text: &str, query: &str) -> Option<usize> {
+    let query = query.trim();
+    if query.is_empty() {
+        return None;
+    }
+    let lower: Vec<char> = text.chars().map(lower_char).collect();
+    let swapped = swap_layout(query);
+    [query, swapped.as_str()].into_iter().find_map(|q| {
+        let mut first: Option<usize> = None;
+        for word in q.split_whitespace() {
+            let word: Vec<char> = word.chars().map(lower_char).collect();
+            let at = find(&lower, &word)?;
+            first = Some(first.map_or(at, |f| f.min(at)));
+        }
+        first
+    })
+}
+
 fn ratio(query: &str, text: &str) -> f64 {
     query.chars().count() as f64 / text.chars().count().max(1) as f64
 }
@@ -230,10 +260,13 @@ pub fn highlight(text: &str, query: &str) -> Vec<(usize, usize)> {
     Vec::new()
 }
 
-/// Строчная буква; у символов, что при понижении дают несколько, — первая:
-/// длина в символах не меняется.
+/// Строчная буква, «ё» — как «е»; у символов, что при понижении дают
+/// несколько, — первая: длина в символах не меняется.
 fn lower_char(c: char) -> char {
-    c.to_lowercase().next().unwrap_or(c)
+    match c.to_lowercase().next().unwrap_or(c) {
+        'ё' => 'е',
+        c => c,
+    }
 }
 
 /// Промежутки в номерах символов `[от, до)`.
@@ -351,6 +384,18 @@ mod tests {
         assert!(highlight("Firefox", "ffx").is_empty());
         assert!(highlight("Firefox", "zzz").is_empty());
         assert!(highlight("Firefox", "").is_empty());
+    }
+
+    #[test]
+    fn yo_is_ye() {
+        assert_eq!(score("елка", "Ёлка"), 1.0);
+        assert_eq!(score("ёлка", "елка"), 1.0);
+        assert_eq!(marked("Зелёный", "зелен"), ["Зелён"]);
+        assert_eq!(find_text("Ещё одна ёлка", "елка"), Some(9));
+        assert_eq!(find_text("cargo build --release", "rel build"), Some(6));
+        assert_eq!(find_text("abc", "abc zzz"), None);
+        assert_eq!(find_text("abc", " "), None);
+        assert_eq!(find_text("привет", "ghbd"), Some(0));
     }
 
     #[test]

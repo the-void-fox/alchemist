@@ -35,6 +35,9 @@ const HINT_BETWEEN: f64 = 20.0;
 pub fn hints(action: &Do) -> Vec<(&'static str, &'static str)> {
     let mut out = match action {
         Do::Copy(_) => vec![("↵", "скопировать")],
+        // Запись истории в строку поиска не дополняется: она не для неё.
+        Do::Clip(_) => return vec![("↵", "скопировать"), ("⇧⌦", "забыть")],
+        Do::ClearClips => return vec![("↵", "очистить")],
         _ => vec![("↵", "открыть")],
     };
     if matches!(action, Do::Launch { .. } | Do::Shell { .. }) {
@@ -218,6 +221,27 @@ impl Results {
                 self.scroll.go(goal.clamp(0.0, max), motion, now);
             }
         }
+    }
+
+    /// Куда прокручено.
+    pub fn scroll(&self) -> f64 {
+        self.scroll.target()
+    }
+
+    /// Строки заменили, а выбор и прокрутку оставить, где были (запись
+    /// забыли): без анимации, в пределах нового списка.
+    pub fn restore(&mut self, index: usize, scroll: f64) {
+        let Some(last) = self.items.len().checked_sub(1) else {
+            return;
+        };
+        let index = index.min(last);
+        let max = (self.items.len() as f64 * ROW - self.rect.height()).max(0.0);
+        let top = index as f64 * ROW;
+        // Строка видна целиком: прокрутка не выше её верха и не ниже низа.
+        let low = (top + ROW - self.rect.height()).max(0.0).min(top);
+        self.selected = index;
+        self.bar = Tween::new(index as f64);
+        self.scroll = Tween::new(scroll.clamp(low, top).min(max));
     }
 
     /// Сколько строк помещается.
@@ -527,5 +551,7 @@ mod tests {
         let copy = labels(&Do::Copy("a".into()));
         assert_eq!(copy, ["скопировать", "дополнить"]);
         assert!(!labels(&Do::FocusWindow(1)).contains(&"в терминале"));
+        assert_eq!(labels(&Do::Clip(3)), ["скопировать", "забыть"]);
+        assert_eq!(labels(&Do::ClearClips), ["очистить"]);
     }
 }
