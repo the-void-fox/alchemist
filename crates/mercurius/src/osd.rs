@@ -334,8 +334,9 @@ impl Program for Osd {
         if token != CONFIG {
             return;
         }
-        match self.layers.load::<Config>() {
-            Ok(config) => {
+        match self.layers.reload::<Config>() {
+            Ok(None) => {}
+            Ok(Some(config)) => {
                 info!("osd: настройки перечитаны");
                 self.config = config;
             }

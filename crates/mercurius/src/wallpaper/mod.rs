@@ -386,8 +386,9 @@ impl Program for Wallpaper {
         if token != CONFIG {
             return;
         }
-        match self.layers.load::<Config>() {
-            Ok(config) => {
+        match self.layers.reload::<Config>() {
+            Ok(None) => {}
+            Ok(Some(config)) => {
                 info!("обои: настройки перечитаны");
                 self.config = config;
                 self.rebuild(shell);

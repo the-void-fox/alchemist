@@ -687,8 +687,9 @@ impl Program for Notify {
         if token != CONFIG {
             return;
         }
-        match self.layers.load::<Config>() {
-            Ok(config) => {
+        match self.layers.reload::<Config>() {
+            Ok(None) => {}
+            Ok(Some(config)) => {
                 info!("уведомления: настройки перечитаны");
                 if let Ok(mut shared) = self.shared.lock() {
                     *shared = config.clone();

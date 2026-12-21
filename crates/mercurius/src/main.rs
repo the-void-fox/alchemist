@@ -67,7 +67,10 @@ mercurius — виджеты для Wayland
 Тема складывается из слоёв: встроенная → /etc/xdg/mercurius/theme.toml →
 ~/.config/mercurius/theme.toml (или --theme) → выбор из интерфейса (Соль,
 sal/mercurius.nix). Поменяли любой слой — программы перерисуются сами.
-Образец темы — theme.toml в исходниках.";
+Образец темы — theme.toml в исходниках. Настройки панели, лаунчера, обоев,
+уведомлений и указателя — такими же слоями: bar.toml, launcher.toml,
+wallpaper.toml, notify.toml, osd.toml, а в Соли — разделы с теми же именами:
+sal set mercurius wallpaper.art.style orrery.";
 
 fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -400,7 +403,7 @@ fn gallery(ui: Ui) -> Result<()> {
             ("motion", Response::Toggled(on)) => save(ui, "motion.default.enabled", on.into()),
             ("look-reset", Response::Clicked) => {
                 if let Some(values) = &values
-                    && let Err(e) = values.forget_all()
+                    && let Err(e) = mercurius::theme::forget(values)
                 {
                     status(ui, format!("не сбросить: {e}"));
                 }

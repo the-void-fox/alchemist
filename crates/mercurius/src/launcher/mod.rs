@@ -607,8 +607,9 @@ impl Launcher {
     }
 
     fn reload(&mut self, shell: &mut Shell) {
-        match self.layers.load::<Config>() {
-            Ok(config) => {
+        match self.layers.reload::<Config>() {
+            Ok(None) => {}
+            Ok(Some(config)) => {
                 info!("лаунчер: настройки перечитаны");
                 self.history = History::load(config.history);
                 self.config = config;

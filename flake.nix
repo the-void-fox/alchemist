@@ -113,6 +113,7 @@
         custom.sal.source = ./tests/sal;
         custom.mercurius.enable = true;
         custom.mercurius.settings.font.size = 14;
+        custom.mercurius.bar.settings.position = "top";
         custom.desktop.sessions = [ "alchemist" ];
         custom.alchemist.settings.input.focus-follows-mouse = false;
       };
@@ -226,6 +227,8 @@
             sal = import ./modules/system/sal/lib.nix { inherit lib; };
             theme = cfg.custom.mercurius.settings;
             locks = builtins.fromJSON cfg.environment.etc."sal/mercurius.locks.json".text;
+            inherit (cfg.custom.mercurius) bar wallpaper launcher;
+            sections = builtins.fromJSON cfg.environment.etc."sal/mercurius.sections.json".text;
             bad = builtins.tryEval (builtins.deepSeq (sal.read ./tests/sal "bad") null);
             alchemist = cfg.custom.alchemist.settings;
             alchemistLocks = builtins.fromJSON cfg.environment.etc."sal/alchemist.locks.json".text;
@@ -235,6 +238,13 @@
           assert !theme.motion.default.enabled;
           assert lib.hasPrefix "flake.nix:" locks.font.size;
           assert !(locks ? colors || locks ? motion);
+          assert !(theme ? bar || theme ? wallpaper);
+          assert bar.settings == { height = 32; position = "top"; };
+          assert wallpaper.settings == { art.style = "orrery"; };
+          assert launcher.settings == { };
+          assert lib.hasPrefix "flake.nix:" locks.bar.position;
+          assert !(locks.bar ? height || locks ? wallpaper || locks ? launcher);
+          assert builtins.all (role: builtins.elem role sections) [ "bar" "launcher" "wallpaper" "notify" "osd" ];
           assert !bad.success;
           assert cfg.environment.sessionVariables.SAL_DIR == "/etc/nixos/sal";
           assert alchemist.animations.open.duration == 50;
