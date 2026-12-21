@@ -27,6 +27,8 @@ pub struct Files {
     prefix: String,
     recent: Vec<Recent>,
     stamp: Option<SystemTime>,
+    /// Вместо значков по типу — «/», как у префикса.
+    signs: bool,
 }
 
 fn xbel() -> Option<PathBuf> {
@@ -120,21 +122,32 @@ fn tilde(path: &Path) -> String {
 }
 
 impl Files {
-    pub fn new(prefix: &str) -> Self {
+    pub fn new(prefix: &str, signs: bool) -> Self {
         Self {
             prefix: prefix.into(),
             recent: Vec::new(),
             stamp: None,
+            signs,
         }
     }
 
-    fn item(r: &Recent, s: f64) -> Item {
+    fn item(&self, r: &Recent, s: f64) -> Item {
         let name = r.path.file_name().map_or_else(
             || r.path.display().to_string(),
             |n| n.to_string_lossy().into_owned(),
         );
         let dir = r.path.parent().map(tilde).unwrap_or_default();
         let path = r.path.display().to_string();
+        let kind = if r.mime == "inode/directory" {
+            "Недавняя папка"
+        } else {
+            "Недавний файл"
+        };
+        let icon = if self.signs {
+            Icon::Mono("/".into())
+        } else {
+            Icon::App(mime_icon(&r.mime))
+        };
         Item::new(
             name,
             "файл",
@@ -143,8 +156,8 @@ impl Files {
                 terminal: false,
             },
         )
-        .subtitle(dir)
-        .icon(Icon::App(mime_icon(&r.mime)))
+        .subtitle(format!("{kind} · {dir}"))
+        .icon(icon)
         .score(s)
         .key(format!("file:{path}"))
         .complete(path)
@@ -193,7 +206,7 @@ impl Provider for Files {
                     }
                     best + fresh
                 };
-                out.push(Self::item(r, s));
+                out.push(self.item(r, s));
             }
             return;
         }
@@ -209,7 +222,7 @@ impl Provider for Files {
                 .unwrap_or_default();
             let s = score(q, &name);
             if s >= 0.6 {
-                out.push(Self::item(r, s * 0.6));
+                out.push(self.item(r, s * 0.6));
             }
         }
     }

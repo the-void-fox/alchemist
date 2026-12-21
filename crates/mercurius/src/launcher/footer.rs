@@ -22,7 +22,7 @@ const BETWEEN: f64 = 22.0;
 const GAP: f64 = 6.0;
 
 /// Порядок в подвале.
-const ORDER: [&str; 5] = ["calc", "run", "windows", "files", "symbols"];
+const ORDER: [&str; 6] = ["calc", "run", "windows", "files", "symbols", "clipboard"];
 
 /// Подпись источника в подвале (по имени из `launcher.toml`).
 pub fn label_of(name: &str) -> &'static str {
@@ -32,6 +32,7 @@ pub fn label_of(name: &str) -> &'static str {
         "windows" => "окна",
         "files" => "файлы",
         "symbols" => "знаки",
+        "clipboard" => "буфер",
         "power" => "система",
         _ => "",
     }

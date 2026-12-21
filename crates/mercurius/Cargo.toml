@@ -41,6 +41,8 @@ default = [
     "launcher-power",
     "launcher-symbols",
     "launcher-files",
+    "launcher-clipboard",
+    "launcher-emoji",
     "bar",
     "bar-workspaces",
     "bar-title",
@@ -72,6 +74,10 @@ launcher-windows = ["launcher"]
 launcher-power = ["launcher"]
 launcher-symbols = ["launcher"]
 launcher-files = ["launcher"]
+# История буфера обмена (ext-data-control-v1), только у демона.
+launcher-clipboard = ["launcher"]
+# Эмодзи в источнике знаков.
+launcher-emoji = ["launcher-symbols"]
 # Панель (mercurius bar) и её модули.
 bar = []
 bar-workspaces = ["bar"]

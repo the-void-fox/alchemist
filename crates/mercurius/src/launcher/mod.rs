@@ -9,7 +9,7 @@
 //!
 //! Клавиши: стрелки, Ctrl+N/P — выбор; Enter — открыть, Shift+Enter — в
 //! терминале; Tab — дополнить строку; Alt+1…9 — открыть строку с этим
-//! номером; Esc — закрыть.
+//! номером; Shift+Delete — забыть запись истории буфера; Esc — закрыть.
 
 // Источники выключаются фичами: с неполным набором часть общего кода
 // (значки программ, переспрос, настройки выключенного) не нужна — это не
@@ -22,7 +22,9 @@
         feature = "launcher-run",
         feature = "launcher-windows",
         feature = "launcher-power",
-        feature = "launcher-symbols"
+        feature = "launcher-symbols",
+        feature = "launcher-clipboard",
+        feature = "launcher-emoji"
     )),
     allow(dead_code, unused_imports, unused_variables)
 )]
@@ -31,6 +33,11 @@
 mod apps;
 #[cfg(feature = "launcher-calc")]
 mod calc;
+mod category;
+#[cfg(feature = "launcher-clipboard")]
+mod clipboard;
+#[cfg(feature = "launcher-emoji")]
+mod emoji;
 #[cfg(feature = "launcher-files")]
 mod files;
 mod footer;
@@ -91,6 +98,10 @@ pub trait Provider {
     /// Строки для `query` (уже без префикса); `exclusive` — ищут только
     /// здесь.
     fn query(&mut self, query: &str, exclusive: bool, out: &mut Vec<Item>);
+    /// Что сказать, когда по одному префиксу без слова ничего нет.
+    fn nothing(&self) -> &'static str {
+        "Ничего не нашлось"
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -98,7 +109,11 @@ pub trait Provider {
 struct Config {
     width: u32,
     height: u32,
+    /// Где плашка по высоте: 0 — сверху, 0.5 — посередине, 1 — внизу.
+    position: f64,
     scrim: bool,
+    /// Чем рисовать строки: знаками или значками программ.
+    icons: Icons,
     limit: usize,
     history: bool,
     terminal: Vec<String>,
@@ -107,8 +122,19 @@ struct Config {
     run: Prefixed,
     windows: Prefixed,
     power: Toggle,
-    symbols: Prefixed,
+    symbols: SymbolsConfig,
     files: Prefixed,
+    clipboard: ClipboardConfig,
+}
+
+/// Что слева в строках.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Icons {
+    /// Алхимические знаки по категории программы.
+    Signs,
+    /// Значки программ и типов файлов из темы значков.
+    Apps,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -125,6 +151,31 @@ struct AppsConfig {
 struct Prefixed {
     enable: bool,
     prefix: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+#[allow(dead_code)]
+struct SymbolsConfig {
+    enable: bool,
+    prefix: String,
+    /// Искать и среди эмодзи.
+    emoji: bool,
+}
+
+/// История буфера обмена (`clipboard.rs`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+#[allow(dead_code)]
+struct ClipboardConfig {
+    enable: bool,
+    prefix: String,
+    /// Записей, не больше: старые забываются.
+    limit: usize,
+    /// Запись больше стольких КиБ не хранится.
+    max_kib: usize,
+    /// Хранить и на диске, только для владельца.
+    persist: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -209,6 +260,9 @@ struct Launcher {
     /// Без демона: открыть сразу с этой строкой.
     initial: Option<String>,
     query: String,
+    /// История буфера обмена, если включена и есть откуда её брать.
+    #[cfg(feature = "launcher-clipboard")]
+    clipboard: Option<clipboard::Keeper>,
 }
 
 impl Launcher {
@@ -223,6 +277,8 @@ impl Launcher {
             daemon,
             initial: None,
             query: String::new(),
+            #[cfg(feature = "launcher-clipboard")]
+            clipboard: None,
             config,
             layers,
         };
@@ -236,17 +292,29 @@ impl Launcher {
         let mut out: Vec<Box<dyn Provider>> = Vec::new();
         #[allow(unused_variables)]
         let c = &self.config;
+        #[allow(unused_variables)]
+        let signs = c.icons == Icons::Signs;
+        #[allow(unused_variables)]
+        let known = category::Signs::default();
         #[cfg(feature = "launcher-calc")]
         if c.calc.enable {
             out.push(Box::new(Prefixing::new(&c.calc.prefix, calc::Calc)));
         }
         #[cfg(feature = "launcher-apps")]
         if c.apps.enable {
-            out.push(Box::new(apps::Apps::new(c.apps.actions)));
+            out.push(Box::new(apps::Apps::new(
+                c.apps.actions,
+                signs,
+                known.clone(),
+            )));
         }
         #[cfg(feature = "launcher-windows")]
         if c.windows.enable {
-            out.push(Box::new(windows::Windows::new(&c.windows.prefix)));
+            out.push(Box::new(windows::Windows::new(
+                &c.windows.prefix,
+                signs,
+                known.clone(),
+            )));
         }
         #[cfg(feature = "launcher-power")]
         if c.power.enable {
@@ -258,13 +326,73 @@ impl Launcher {
         }
         #[cfg(feature = "launcher-files")]
         if c.files.enable {
-            out.push(Box::new(files::Files::new(&c.files.prefix)));
+            out.push(Box::new(files::Files::new(&c.files.prefix, signs)));
         }
         #[cfg(feature = "launcher-symbols")]
         if c.symbols.enable {
-            out.push(Box::new(symbols::Symbols::new(&c.symbols.prefix)));
+            out.push(Box::new(symbols::Symbols::new(
+                &c.symbols.prefix,
+                c.symbols.emoji,
+            )));
+        }
+        #[cfg(feature = "launcher-clipboard")]
+        if let Some(keeper) = &self.clipboard {
+            out.push(Box::new(clipboard::Clips::new(
+                &c.clipboard.prefix,
+                keeper.store.clone(),
+            )));
         }
         out
+    }
+
+    /// Включить, выключить или перенастроить историю буфера — по
+    /// `config.clipboard`.
+    #[cfg(feature = "launcher-clipboard")]
+    fn keep_clipboard(&mut self, shell: &Shell) {
+        clipboard::Keeper::update(
+            &mut self.clipboard,
+            &self.config.clipboard,
+            self.daemon,
+            shell.sender(),
+        );
+    }
+
+    /// Демон узнал, что скопировали: в историю, и если она на экране —
+    /// показать.
+    #[cfg(feature = "launcher-clipboard")]
+    fn copied(&mut self, shell: &mut Shell, text: String) {
+        let Some(keeper) = &self.clipboard else {
+            return;
+        };
+        keeper.store.borrow_mut().add(text);
+        let shown = self.surface.is_some() && !self.hiding;
+        if shown && self.query.starts_with(&self.config.clipboard.prefix) {
+            let q = self.query.clone();
+            self.update(shell, &q);
+        }
+    }
+
+    /// Shift+Delete: забыть выбранную запись истории. `false` — выбрана не
+    /// она.
+    fn forget(&mut self, shell: &mut Shell) -> bool {
+        let Some(results) = self.results(shell) else {
+            return false;
+        };
+        let Some(Action::Clip(id)) = results.selected().map(|i| i.action.clone()) else {
+            return false;
+        };
+        let (index, scroll) = (results.selected_index(), results.scroll());
+        #[cfg(feature = "launcher-clipboard")]
+        if let Some(keeper) = &self.clipboard {
+            keeper.store.borrow_mut().remove(id);
+        }
+        let _ = id;
+        let q = self.query.clone();
+        self.update(shell, &q);
+        if let Some(results) = self.results(shell) {
+            results.restore(index, scroll);
+        }
+        true
     }
 
     fn listen(&self, shell: &mut Shell) -> Result<()> {
@@ -330,6 +458,12 @@ impl Launcher {
             spec.edges = Edges::ALL;
             spec.width = 0;
             spec.height = 0;
+        } else if let Some((output, top)) = self.place(shell) {
+            // Только плашка: выше середины её ставит отступ от верха — его
+            // высота известна, когда известен монитор.
+            spec.edges.top = true;
+            spec.margin[0] = top;
+            spec.output = output;
         }
         match shell.open(Spec::Layer(spec), ui) {
             Ok(id) => self.surface = Some(id),
@@ -348,6 +482,24 @@ impl Launcher {
             ui.set_revealed(0.0);
             ui.reveal(1.0, RISE, &motion, now);
         }
+    }
+
+    /// Без затемнения: на каком мониторе и насколько ниже его верха
+    /// плашка. `None` — не узнать, пусть стоит посередине.
+    fn place(&self, shell: &Shell) -> Option<(Option<String>, i32)> {
+        let outputs: Vec<_> = (shell.outputs().into_iter())
+            .map(|o| (o.name, o.height))
+            .collect();
+        // Какой монитор в фокусе, знает композитор; спрашивать — только если
+        // от этого что-то зависит.
+        let same = outputs.windows(2).all(|w| w[0].1 == w[1].1);
+        let focused = if same { None } else { focused_monitor() };
+        top_margin(
+            &outputs,
+            focused.as_deref(),
+            self.config.position,
+            self.config.height,
+        )
     }
 
     fn hide(&mut self, shell: &mut Shell) {
@@ -371,19 +523,20 @@ impl Launcher {
 
     fn build(&self, shell: &Shell) -> Ui {
         let (w, h) = (f64::from(self.config.width), f64::from(self.config.height));
+        let above = share_above(self.config.position);
         let plate = Group::column().gap(0.0).padding(1.0).card().outline();
         let mut ui = Ui::new(shell.theme().clone(), "Лаунчер").transparent();
         if self.config.scrim {
             ui = ui
                 .scrim()
                 .root(Group::column().gap(0.0).padding(0.0).align(Align::Center));
-            ui.spacer();
+            ui.spacer_share(above);
             ui.group(Group::row().gap(0.0).padding(0.0), |ui| {
                 ui.spacer();
                 ui.group(plate.width(w).height(h), Self::content);
                 ui.spacer();
             });
-            ui.spacer();
+            ui.spacer_share(1.0 - above);
         } else {
             ui = ui.root(plate);
             Self::content(&mut ui);
@@ -402,8 +555,10 @@ impl Launcher {
                 .height(68.0),
             |ui| {
                 ui.push(
+                    // Шрифтом знаков: в моноширинном ❯ нет, а в запасном —
+                    // ростом со строчную букву. Ростом почти со строку.
                     Label::new("glyph", "❯")
-                        .style(TextStyle::MONO.scale(1.23))
+                        .style(TextStyle::SYMBOL.scale(1.43))
                         .faint(),
                 )
                 .push(
@@ -441,11 +596,15 @@ impl Launcher {
                 .is_some_and(|prefix| !prefix.is_empty() && text.starts_with(prefix))
         });
         let mut items = Vec::new();
+        let mut nothing = "Ничего не нашлось";
         let (mode, shown) = match exclusive {
             Some(i) => {
                 let p = &mut self.providers[i];
                 let rest = &text[p.prefix().unwrap_or("").len()..];
                 p.query(rest, true, &mut items);
+                if rest.trim().is_empty() {
+                    nothing = p.nothing();
+                }
                 (mode_of(p.name()), rest.to_string())
             }
             None => {
@@ -478,7 +637,7 @@ impl Launcher {
             results.set_empty(if text.trim().is_empty() {
                 "Начните печатать"
             } else {
-                "Ничего не нашлось"
+                nothing
             });
         }
         if let Some(label) = ui.get_mut::<Label>("mode") {
@@ -527,7 +686,10 @@ impl Launcher {
         if let Some(key) = &item.key {
             self.history.used(key);
         }
-        debug!(title = item.title, "лаунчер: открываю");
+        // Записи буфера обмена — не в журнал: там бывает что угодно.
+        if !matches!(item.action, Action::Clip(_)) {
+            debug!(title = item.title, "лаунчер: открываю");
+        }
         match item.action {
             Action::Launch { argv, terminal } => {
                 let argv = if terminal || alt {
@@ -559,6 +721,27 @@ impl Launcher {
             }
             Action::Query(text) => {
                 self.set_query(shell, &text);
+                return;
+            }
+            // Вернуть в буфер: демон увидит это как новое скопированное и
+            // поднимет запись наверх, а не повторит.
+            Action::Clip(id) => {
+                #[cfg(feature = "launcher-clipboard")]
+                if let Some(text) = (self.clipboard.as_ref())
+                    .and_then(|k| k.store.borrow().text(id).map(String::from))
+                {
+                    shell.copy_text(text);
+                }
+                let _ = id;
+            }
+            Action::ClearClips => {
+                #[cfg(feature = "launcher-clipboard")]
+                if let Some(keeper) = &self.clipboard {
+                    keeper.store.borrow_mut().clear();
+                    info!("история буфера обмена очищена");
+                }
+                let q = self.query.clone();
+                self.update(shell, &q);
                 return;
             }
         }
@@ -613,6 +796,8 @@ impl Launcher {
                 info!("лаунчер: настройки перечитаны");
                 self.history = History::load(config.history);
                 self.config = config;
+                #[cfg(feature = "launcher-clipboard")]
+                self.keep_clipboard(shell);
                 self.providers = self.make_providers();
                 if self.surface.is_some() {
                     for p in &mut self.providers {
@@ -627,6 +812,43 @@ impl Launcher {
     }
 }
 
+/// Какая доля свободного места — над плашкой.
+fn share_above(position: f64) -> f64 {
+    if position.is_finite() {
+        position.clamp(0.0, 1.0)
+    } else {
+        0.5
+    }
+}
+
+/// Отступ плашки высотой `height` от верха монитора — и на каком она.
+/// `outputs` — имена и высоты; монитор в фокусе известен — он, один или
+/// все одной высоты — без разницы, какой (`None`: выберет композитор).
+fn top_margin(
+    outputs: &[(String, i32)],
+    focused: Option<&str>,
+    position: f64,
+    height: u32,
+) -> Option<(Option<String>, i32)> {
+    let top = |screen: i32| {
+        let free = f64::from(screen) - f64::from(height);
+        (free.max(0.0) * share_above(position)).round() as i32
+    };
+    if let Some((name, h)) = outputs.iter().find(|o| Some(o.0.as_str()) == focused) {
+        return Some((Some(name.clone()), top(*h)));
+    }
+    let &(_, first) = outputs.first()?;
+    let same = first > 0 && outputs.iter().all(|o| o.1 == first);
+    same.then(|| (None, top(first)))
+}
+
+/// Монитор в фокусе, если сеанс — Alchemist.
+fn focused_monitor() -> Option<String> {
+    let reply = alchemist::request(&json!("monitors")).ok()?;
+    let monitors: Vec<alchemist::Monitor> = serde_json::from_value(reply).ok()?;
+    monitors.into_iter().find(|m| m.focused).map(|m| m.name)
+}
+
 /// Подпись режима по источнику.
 fn mode_of(name: &str) -> &'static str {
     match name {
@@ -636,6 +858,7 @@ fn mode_of(name: &str) -> &'static str {
         "symbols" => "знаки",
         "power" => "система",
         "files" => "файлы",
+        "clipboard" => "буфер",
         _ => "всё",
     }
 }
@@ -688,12 +911,22 @@ impl Program for Launcher {
                 shell.exit();
                 return;
             }
+            #[cfg(feature = "launcher-clipboard")]
+            {
+                self.keep_clipboard(shell);
+                self.providers = self.make_providers();
+            }
             // Разобрать .desktop и PATH сразу: первое открытие — мгновенное,
             // и буквы, набранные сразу после Mod+D, не теряются.
             for p in &mut self.providers {
                 p.refresh();
             }
         } else if let Some(q) = self.initial.take() {
+            #[cfg(feature = "launcher-clipboard")]
+            {
+                self.keep_clipboard(shell);
+                self.providers = self.make_providers();
+            }
             self.show(shell, Some(q));
         }
     }
@@ -727,9 +960,12 @@ impl Program for Launcher {
             KeyName::Up => self.step(shell, -1),
             KeyName::PageDown => self.step(shell, isize::MAX),
             KeyName::PageUp => self.step(shell, isize::MIN),
+            KeyName::Delete if m.shift => return self.forget(shell),
             KeyName::Tab if !m.shift => {
+                // Запись истории буфера в строку поиска не попадает.
                 let complete = self.results(shell).and_then(|r| {
                     r.selected()
+                        .filter(|i| !matches!(i.action, Action::Clip(_) | Action::ClearClips))
                         .map(|i| i.complete.clone().unwrap_or_else(|| i.title.clone()))
                 });
                 if let Some(text) = complete {
@@ -789,6 +1025,11 @@ impl Program for Launcher {
     }
 
     fn message(&mut self, shell: &mut Shell, message: Box<dyn std::any::Any + Send>) {
+        #[cfg(feature = "launcher-clipboard")]
+        let message = match message.downcast::<clipboard::Copied>() {
+            Ok(copied) => return self.copied(shell, copied.0),
+            Err(other) => other,
+        };
         let Ok(command) = message.downcast::<Request>() else {
             return;
         };
@@ -837,6 +1078,53 @@ mod tests {
         assert!(config.apps.enable);
         assert!(config.scrim);
         assert_eq!((config.width, config.height), (680, 468));
+        assert_eq!((config.position, config.icons), (0.37, Icons::Signs));
+        // История буфера — только в памяти, пока не попросят иначе.
+        let clip = &config.clipboard;
+        assert!(clip.enable && !clip.persist);
+        assert_eq!(
+            (clip.prefix.as_str(), clip.limit, clip.max_kib),
+            ("\"", 50, 256)
+        );
+        assert!(config.symbols.emoji);
+    }
+
+    #[test]
+    fn clipboard_and_emoji_keys() {
+        let dir =
+            std::env::temp_dir().join(format!("mercurius-launcher-clip-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let user = dir.join("launcher.toml");
+        let text = "[clipboard]\npersist = true\nlimit = 5\nmax-kib = 8\nprefix = \"'\"\n[symbols]\nemoji = false\n";
+        std::fs::write(&user, text).unwrap();
+        let config: Config = Layers::with_user(BUILTIN, user.clone()).load().unwrap();
+        assert!(config.clipboard.persist && config.clipboard.enable);
+        assert_eq!((config.clipboard.limit, config.clipboard.max_kib), (5, 8));
+        assert_eq!(config.clipboard.prefix, "'");
+        assert!(!config.symbols.emoji && config.symbols.enable);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plate_place_without_scrim() {
+        let out = |list: &[(&str, i32)]| -> Vec<(String, i32)> {
+            list.iter().map(|(n, h)| (n.to_string(), *h)).collect()
+        };
+        // Как в макете: 1440 − 468 = 972, 37 % — 360.
+        let one = out(&[("DP-1", 1440)]);
+        assert_eq!(top_margin(&one, None, 0.37, 468), Some((None, 360)));
+        assert_eq!(top_margin(&one, None, 0.0, 468), Some((None, 0)));
+        assert_eq!(top_margin(&one, None, 7.0, 468), Some((None, 972)));
+        assert_eq!(top_margin(&one, None, f64::NAN, 468), Some((None, 486)));
+        assert_eq!(top_margin(&one, None, 0.37, 2000), Some((None, 0)));
+        let two = out(&[("DP-1", 1440), ("HDMI-A-1", 1080)]);
+        assert_eq!(
+            top_margin(&two, Some("HDMI-A-1"), 0.5, 480),
+            Some((Some("HDMI-A-1".into()), 300))
+        );
+        // Высоты разные, а какой в фокусе — не узнать: посередине.
+        assert_eq!(top_margin(&two, None, 0.37, 468), None);
+        assert_eq!(top_margin(&[], None, 0.37, 468), None);
     }
 
     #[test]
@@ -845,10 +1133,15 @@ mod tests {
             std::env::temp_dir().join(format!("mercurius-launcher-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let user = dir.join("launcher.toml");
-        std::fs::write(&user, "scrim = false\nwidth = 700\n").unwrap();
+        std::fs::write(
+            &user,
+            "scrim = false\nwidth = 700\nposition = 0.5\nicons = \"apps\"\n",
+        )
+        .unwrap();
         let config: Config = Layers::with_user(BUILTIN, user).load().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(!config.scrim);
         assert_eq!(config.width, 700);
+        assert_eq!((config.position, config.icons), (0.5, Icons::Apps));
     }
 }

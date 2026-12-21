@@ -353,6 +353,13 @@ impl Ui {
         self
     }
 
+    /// Распорка с весом: свободное место делится между такими по весам
+    /// (в сумме — не меньше 1).
+    pub fn spacer_share(&mut self, weight: f64) -> &mut Self {
+        self.add(Item::Share(weight as f32));
+        self
+    }
+
     /// Тонкая линия поперёк группы.
     pub fn separator(&mut self) -> &mut Self {
         self.add(Item::Separator);

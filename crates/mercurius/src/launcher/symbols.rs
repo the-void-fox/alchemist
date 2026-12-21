@@ -1,5 +1,6 @@
 //! Знаки: `:` и слово — алхимия (весь блок U+1F700, по-русски и
-//! по-английски), планеты, стрелки, типографика, математика, валюты.
+//! по-английски), планеты, стрелки, типографика, математика, валюты, а с
+//! фичей `launcher-emoji` и `emoji = true` — эмодзи (`super::emoji`).
 //! Enter копирует знак.
 
 use super::{
@@ -198,14 +199,52 @@ const SYMBOLS: &[(&str, &str)] = &[
 
 pub struct Symbols {
     prefix: String,
+    /// Искать и среди эмодзи.
+    emoji: bool,
 }
 
 impl Symbols {
-    pub fn new(prefix: &str) -> Self {
+    pub fn new(prefix: &str, emoji: bool) -> Self {
         Self {
             prefix: prefix.into(),
+            emoji,
         }
     }
+
+    /// Эмодзи, если собраны и включены.
+    fn emoji(&self) -> &'static [(&'static str, &'static str)] {
+        #[cfg(feature = "launcher-emoji")]
+        if self.emoji {
+            return super::emoji::EMOJI;
+        }
+        &[]
+    }
+}
+
+/// Русское название эмодзи — в заголовок, английское — под него:
+/// «сердце оранжевое orange heart».
+fn split_names(words: &str) -> (&str, &str) {
+    match words.find(|c: char| c.is_ascii_alphabetic()) {
+        Some(0) | None => words.split_once(' ').unwrap_or((words, "")),
+        Some(at) => (words[..at].trim_end(), &words[at..]),
+    }
+}
+
+/// Каждое слово запроса — начало или кусок какого-то слова описания
+/// («красное серд» — «сердце любовь красное»), в любом порядке. 0 — хоть
+/// одно не нашлось; россыпь букв не в счёт.
+pub fn by_words(query: &str, words: &str) -> f64 {
+    let mut total = 0.0;
+    let mut n = 0.0;
+    for q in query.split_whitespace() {
+        let best = words.split(' ').map(|w| score(q, w)).fold(0.0, f64::max);
+        if best < 0.6 {
+            return 0.0;
+        }
+        total += best;
+        n += 1.0;
+    }
+    if n == 0.0 { 0.0 } else { total / n }
 }
 
 impl Provider for Symbols {
@@ -227,10 +266,7 @@ impl Provider for Symbols {
                 // Без слова — по порядку: сначала стихии и металлы.
                 1.0 - i as f64 / 1000.0
             } else {
-                words
-                    .split(' ')
-                    .map(|w| score(query, w))
-                    .fold(score(query, words), f64::max)
+                by_words(query, words)
             };
             if s <= 0.0 {
                 continue;
@@ -240,6 +276,25 @@ impl Provider for Symbols {
                 Item::new(title, "знак", Action::Copy((*glyph).into()))
                     .subtitle(*words)
                     .icon(Icon::Glyph((*glyph).into()))
+                    .score(s),
+            );
+        }
+        // Эмодзи — после знаков: при равном счёте алхимия выше.
+        let start = SYMBOLS.len();
+        for (i, (emoji, words)) in self.emoji().iter().enumerate() {
+            let s = if query.is_empty() {
+                1.0 - (start + i) as f64 / 1000.0
+            } else {
+                by_words(query, words) * 0.99
+            };
+            if s <= 0.0 {
+                continue;
+            }
+            let (title, rest) = split_names(words);
+            out.push(
+                Item::new(title, "эмодзи", Action::Copy((*emoji).into()))
+                    .subtitle(rest)
+                    .icon(Icon::Glyph((*emoji).into()))
                     .score(s),
             );
         }
@@ -253,11 +308,60 @@ mod tests {
     #[test]
     fn finds_by_russian_and_english() {
         let mut out = Vec::new();
-        Symbols::new(":").query("огонь", true, &mut out);
+        Symbols::new(":", false).query("огонь", true, &mut out);
         assert_eq!(out[0].action, Action::Copy("🜂".into()));
         out.clear();
-        Symbols::new(":").query("mercury", true, &mut out);
+        Symbols::new(":", false).query("mercury", true, &mut out);
         out.sort_by(|a, b| b.score.total_cmp(&a.score));
         assert!(out.iter().any(|i| i.action == Action::Copy("☿".into())));
+    }
+
+    fn found(query: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        Symbols::new(":", true).query(query, true, &mut out);
+        out.sort_by(|a, b| b.score.total_cmp(&a.score));
+        out.into_iter()
+            .map(|i| match i.action {
+                Action::Copy(s) => s,
+                _ => String::new(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn russian_title_english_below() {
+        assert_eq!(
+            split_names("сердце оранжевое orange heart"),
+            ("сердце оранжевое", "orange heart")
+        );
+        assert_eq!(split_names("ок ok button"), ("ок", "ok button"));
+        assert_eq!(split_names("command"), ("command", ""));
+    }
+
+    #[test]
+    fn words_in_any_order() {
+        assert!(by_words("красное серд", "сердце любовь красное heart") > 0.6);
+        assert_eq!(by_words("синее серд", "сердце любовь красное heart"), 0.0);
+        assert_eq!(by_words("", "сердце"), 0.0);
+    }
+
+    #[cfg(feature = "launcher-emoji")]
+    #[test]
+    fn emoji_by_russian_and_english() {
+        assert_eq!(found("кот")[0], "🐱");
+        assert_eq!(found("cat")[0], "🐱");
+        assert!(found("сердце красное").starts_with(&["❤️".to_string()]));
+        // Ё и Е — одно и то же, в обе стороны.
+        assert!(found("елка").contains(&"🎄".to_string()));
+        assert!(found("ёж").contains(&"🦔".to_string()));
+        assert!(found("еж").contains(&"🦔".to_string()));
+        // Огонь — сначала знак стихии, потом эмодзи.
+        let fire = found("огонь");
+        assert_eq!(fire[0], "🜂");
+        assert!(fire.contains(&"🔥".to_string()));
+        // Выключены — только знаки.
+        let mut out = Vec::new();
+        Symbols::new(":", false).query("кот", true, &mut out);
+        assert!(out.iter().all(|i| i.tag != "эмодзи"));
     }
 }

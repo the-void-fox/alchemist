@@ -173,12 +173,16 @@ impl Group {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Item {
     Widget(usize),
     Group(usize),
     /// Забирает свободное место: всё после неё — к дальнему краю.
     Spacer,
+    /// Распорка с весом: свободное место между такими делится по весам
+    /// (0.37 и 0.63 — плашка чуть выше середины). В сумме весов — не
+    /// меньше 1, иначе flexbox раздаст не всё.
+    Share(f32),
     /// Тонкая линия поперёк группы.
     Separator,
 }
@@ -347,6 +351,10 @@ impl Build<'_> {
                     flex_grow: 1.0,
                     ..Style::default()
                 },
+                Item::Share(weight) => Style {
+                    flex_grow: weight.max(0.0),
+                    ..Style::default()
+                },
                 Item::Separator => separator(group.dir),
             };
             children.push(self.tree.new_leaf(style).expect("лист раскладки"));
@@ -438,7 +446,7 @@ impl Build<'_> {
                 Item::Widget(i) => out.widgets[i] = self.rect(child, inner),
                 Item::Group(c) => self.place(c, inner, out),
                 Item::Separator => out.separators.push(self.rect(child, inner)),
-                Item::Spacer => {}
+                Item::Spacer | Item::Share(_) => {}
             }
         }
     }
@@ -547,6 +555,23 @@ mod tests {
         let r = placed.groups[1];
         assert_eq!((r.width(), r.height()), (100.0, 40.0));
         assert_eq!((r.x0, r.y0), (100.0, 80.0));
+    }
+
+    #[test]
+    fn weighted_spacers_place_the_plate() {
+        // Свободно 200 − 40 = 160 точек: сверху доля веса первой распорки.
+        for (weight, top) in [(0.0, 0.0), (0.25, 40.0), (0.5, 80.0), (1.0, 160.0)] {
+            let mut root = Group::column().gap(0.0).padding(0.0).align(Align::Center);
+            root.items = vec![
+                Item::Share(weight),
+                Item::Group(1),
+                Item::Share(1.0 - weight),
+            ];
+            let plate = Group::column().width(100.0).height(40.0).card();
+            let placed = compute(&[root, plate], &[], &[], &shape(), (300.0, 200.0));
+            let r = placed.groups[1];
+            assert_eq!((r.y0, r.height()), (top, 40.0), "вес {weight}");
+        }
     }
 
     #[test]
