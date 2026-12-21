@@ -47,6 +47,19 @@ impl Painter {
             .set_transform(Affine::translate((-origin.0, -origin.1)) * Affine::scale(scale));
     }
 
+    /// Какой кусок поверхности (логические точки) сейчас рисуется: весь
+    /// кадр или область из [`Painter::begin_region`]. Чтобы не рисовать
+    /// то, что всё равно не видно.
+    pub fn visible(&self) -> Rect {
+        let back = self.ctx.transform().inverse();
+        back.transform_rect_bbox(Rect::new(
+            0.0,
+            0.0,
+            f64::from(self.ctx.width()),
+            f64::from(self.ctx.height()),
+        ))
+    }
+
     pub fn fill(&mut self, rect: Rect, radius: f64, color: Rgba) {
         self.ctx.set_paint(color.color());
         if radius > 0.0 {
@@ -137,6 +150,16 @@ impl Painter {
 
     /// Картинку — в `rect`, растянув (пропорции — забота вызывающего).
     pub fn image(&mut self, pixmap: &Arc<Pixmap>, rect: Rect, alpha: f32) {
+        self.image_with(pixmap, rect, alpha, ImageQuality::Medium);
+    }
+
+    /// Как [`Painter::image`], но без сглаживания: картинка кладётся точка в
+    /// точку (плитки зерна, узоры) — быстрее.
+    pub fn image_sharp(&mut self, pixmap: &Arc<Pixmap>, rect: Rect, alpha: f32) {
+        self.image_with(pixmap, rect, alpha, ImageQuality::Low);
+    }
+
+    fn image_with(&mut self, pixmap: &Arc<Pixmap>, rect: Rect, alpha: f32, quality: ImageQuality) {
         let (w, h) = (f64::from(pixmap.width()), f64::from(pixmap.height()));
         if w <= 0.0 || h <= 0.0 {
             return;
@@ -144,7 +167,7 @@ impl Painter {
         let image = Image {
             image: ImageSource::Pixmap(pixmap.clone()),
             sampler: ImageSampler {
-                quality: ImageQuality::Medium,
+                quality,
                 alpha,
                 ..ImageSampler::default()
             },
