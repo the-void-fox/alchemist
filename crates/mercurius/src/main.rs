@@ -49,6 +49,7 @@ mercurius — виджеты для Wayland
   mercurius notify send ЗАГОЛОВОК [ТЕКСТ]   прислать уведомление
   mercurius notify dismiss                  закрыть все
   mercurius notify dnd [on|off|toggle]      не беспокоить
+  mercurius notify center [open|close|toggle]  центр уведомлений
   mercurius osd                             указатель громкости и яркости
   mercurius osd volume up|down|mute         громкость (с картинкой, если
   mercurius osd brightness up|down          служба osd запущена) и яркость

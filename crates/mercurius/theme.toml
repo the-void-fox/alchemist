@@ -96,6 +96,8 @@ size = 16.0
 #   launcher.open, launcher.close       лаунчер появляется и прячется
 #   notification.open, notification.close   уведомление появляется и уходит
 #   notification.move                   карточки съезжают на место ушедшей
+#   center.open, center.close           центр уведомлений появляется и уходит
+#   center.scroll, center.hover         прокрутка и подсветка записи в центре
 #   osd.open, osd.close                 указатель громкости и яркости
 #   menu.open, menu.close               меню и карточки панели (#tray,
 #                                       #bluetooth, #media, #audio, #network,
@@ -131,6 +133,10 @@ duration = 130
 
 # Лаунчер: появляется сдвигом, прячется быстрее.
 [motion."launcher.close"]
+duration = 90
+
+# Центр уведомлений: прячется быстрее, чем появляется.
+[motion."center.close"]
 duration = 90
 
 [motion."slider.move"]

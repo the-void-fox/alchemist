@@ -6,9 +6,18 @@
 //! `mercurius notify` — сервер; `mercurius notify send ЗАГОЛОВОК [ТЕКСТ]` —
 //! прислать уведомление (проверить), `dismiss` — закрыть все, `dnd
 //! [on|off|toggle]` — «не беспокоить»: карточки не показываются, кроме
-//! критических.
+//! критических, `center [open|close|toggle]` — центр уведомлений с
+//! историей пропущенного (фича `notify-center`).
 
 mod card;
+#[cfg(feature = "notify-center")]
+mod center;
+#[cfg(feature = "notify-center")]
+mod history;
+#[cfg(feature = "notify-center")]
+mod quiet;
+#[cfg(feature = "notify-center")]
+mod session;
 
 use std::{
     collections::HashMap,
@@ -30,7 +39,7 @@ use mercurius::{
     text::Fonts,
     theme::ThemeSource,
     ui::Ui,
-    widget::Response,
+    widget::{Key, Response},
 };
 use serde::Deserialize;
 use tracing::{info, warn};
@@ -60,6 +69,7 @@ enum Reason {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
+#[cfg_attr(not(feature = "notify-center"), allow(dead_code))]
 struct Config {
     width: u32,
     position: Position,
@@ -71,6 +81,50 @@ struct Config {
     max: usize,
     icons: bool,
     do_not_disturb: bool,
+    history: HistoryConfig,
+    center: CenterConfig,
+    quiet: QuietConfig,
+}
+
+/// История: что пришло и ушло.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+#[cfg_attr(not(feature = "notify-center"), allow(dead_code))]
+struct HistoryConfig {
+    enable: bool,
+    /// Записей не больше: самые старые забываются.
+    limit: usize,
+    /// Хранить на диске ($XDG_STATE_HOME), права 0600.
+    persist: bool,
+    /// Программы, чью историю не хранить.
+    ignore: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+#[cfg_attr(not(feature = "notify-center"), allow(dead_code))]
+struct CenterConfig {
+    enable: bool,
+    width: u32,
+    /// От краёв: сверху и снизу, справа.
+    margin: [i32; 2],
+    /// Писать число пропущенного в файл состояния — по нему панель
+    /// показывает его у ☽ (если у неё самой `[dnd] badge` включён).
+    badge: bool,
+}
+
+/// «Не беспокоить» по расписанию.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+#[cfg_attr(not(feature = "notify-center"), allow(dead_code))]
+struct QuietConfig {
+    enable: bool,
+    /// «23:00».
+    from: String,
+    to: String,
+    /// В какие дни начинается тишина: `mon`…`sun` или `пн`…`вс`; пусто —
+    /// каждый день.
+    days: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -110,8 +164,12 @@ enum Incoming {
     Show(Note),
     Close(u32),
     Dismiss,
-    /// «Не беспокоить» переключили: уже в общем флаге, тут — для журнала.
+    /// «Не беспокоить» переключили: уже в общем флаге, тут — запомнить и
+    /// сообщить панели.
     Dnd(bool),
+    /// Центр: `Some(true)` — открыть, `Some(false)` — закрыть, `None` —
+    /// переключить.
+    Center(Option<bool>),
 }
 
 /// Сервер на шине: отдаёт всё главному потоку.
@@ -125,6 +183,16 @@ fn hint_str(hints: &HashMap<String, OwnedValue>, key: &str) -> Option<String> {
     match &**hints.get(key)? {
         Value::Str(s) => Some(s.to_string()),
         _ => None,
+    }
+}
+
+fn hint_bool(hints: &HashMap<String, OwnedValue>, key: &str) -> bool {
+    match hints.get(key).map(|v| &**v) {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::U8(v)) => *v != 0,
+        Some(Value::I32(v)) => *v != 0,
+        Some(Value::U32(v)) => *v != 0,
+        _ => false,
     }
 }
 
@@ -150,6 +218,7 @@ impl Server {
         actions: Vec<String>,
         hints: HashMap<String, OwnedValue>,
         expire_timeout: i32,
+        #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> u32 {
         let id = if replaces_id != 0 {
             replaces_id
@@ -208,6 +277,8 @@ impl Server {
             critical,
             timeout,
             time: format!("{:02}:{:02}", t.hour, t.minute),
+            transient: hint_bool(&hints, "transient"),
+            sender: header.sender().map(|s| s.to_string()),
         };
         let _ = self.sender.send(Box::new(Incoming::Show(note)));
         id
@@ -254,6 +325,11 @@ struct Notify {
     /// «Не беспокоить»: общий с потоком сокета — он отвечает команде сам.
     dnd: Arc<AtomicBool>,
     next: Arc<AtomicU32>,
+    /// Что последним записано в файл состояния: «не беспокоить» и число
+    /// пропущенного.
+    published: Option<(bool, usize)>,
+    #[cfg(feature = "notify-center")]
+    extra: session::Extra,
 }
 
 fn socket() -> Option<PathBuf> {
@@ -268,10 +344,12 @@ pub fn dnd_path() -> Option<PathBuf> {
     socket().map(|s| s.with_extension("dnd"))
 }
 
-fn write_dnd(on: bool) {
+/// Файл состояния: первая строка — `on` или `off`, вторая — сколько
+/// пропущено (панель показывает его у ☽).
+fn write_state(on: bool, missed: usize) {
     let Some(path) = dnd_path() else { return };
     let tmp = path.with_extension("dnd.new");
-    let text = if on { "on\n" } else { "off\n" };
+    let text = format!("{}\n{missed}\n", if on { "on" } else { "off" });
     // Через переименование: панель не прочтёт полфайла.
     if let Err(e) = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &path)) {
         warn!("уведомления: {}: {e}", path.display());
@@ -312,6 +390,20 @@ pub fn main(args: &[String], theme_path: Option<PathBuf>) -> Result<()> {
             );
             return Ok(());
         }
+        Some("center") => {
+            let arg = args.get(1).map_or("toggle", String::as_str);
+            if !matches!(arg, "open" | "close" | "toggle") {
+                bail!("center: open, close или toggle, а не «{arg}»");
+            }
+            if cfg!(not(feature = "notify-center")) {
+                bail!("центр уведомлений не собран (фича notify-center)");
+            }
+            let path = socket().context("нет XDG_RUNTIME_DIR")?;
+            let mut stream = UnixStream::connect(&path)
+                .with_context(|| format!("сервер уведомлений не запущен ({})", path.display()))?;
+            stream.write_all(format!("center {arg}\n").as_bytes())?;
+            return Ok(());
+        }
         Some(other) => bail!("уведомления: непонятный аргумент «{other}»; см. mercurius --help"),
     }
     let source = ThemeSource::new(theme_path);
@@ -319,6 +411,9 @@ pub fn main(args: &[String], theme_path: Option<PathBuf>) -> Result<()> {
     let layers = Layers::new("notify.toml", BUILTIN);
     let config: Config = layers.load()?;
     let notify = Notify {
+        #[cfg(feature = "notify-center")]
+        extra: session::Extra::new(&config),
+        published: None,
         dnd: Arc::new(AtomicBool::new(config.do_not_disturb)),
         shared: Arc::new(std::sync::Mutex::new(config.clone())),
         config,
@@ -389,8 +484,18 @@ impl Notify {
                         continue;
                     }
                     let was = dnd.load(Ordering::Relaxed);
-                    let incoming = match line.split_whitespace().collect::<Vec<_>>()[..] {
+                    let mut words = line.split_whitespace().collect::<Vec<_>>();
+                    // Центра нет — ☽ на панели хотя бы переключает тишину.
+                    if cfg!(not(feature = "notify-center")) && words.first() == Some(&"center") {
+                        words = vec!["dnd", "toggle"];
+                    }
+                    let incoming = match words[..] {
                         ["dismiss"] => Incoming::Dismiss,
+                        ["center", word] => Incoming::Center(match word {
+                            "open" => Some(true),
+                            "close" => Some(false),
+                            _ => None,
+                        }),
                         ["dnd", word] => {
                             let to = match word {
                                 "on" => true,
@@ -404,7 +509,8 @@ impl Notify {
                             if to == was {
                                 continue;
                             }
-                            write_dnd(to);
+                            // Файл для панели пишет главный поток: в нём ещё
+                            // и число пропущенного.
                             Incoming::Dnd(to)
                         }
                         _ => continue,
@@ -426,7 +532,8 @@ impl Notify {
     }
 
     fn show(&mut self, shell: &mut Shell, note: Note) {
-        if self.dnd.load(Ordering::Relaxed) && !note.critical {
+        // В историю — и не показывать карточку, если тихо или открыт центр.
+        if self.arrive(shell, &note) {
             return;
         }
         let now = shell.now();
@@ -522,6 +629,7 @@ impl Notify {
         };
         s.leaving = true;
         let surface = s.surface;
+        self.left(shell, id, reason);
         let now = shell.now();
         let motion = shell
             .theme()
@@ -543,6 +651,64 @@ impl Notify {
             .iter()
             .find(|s| s.surface == surface && !s.leaving)
             .map(|s| s.id)
+    }
+}
+
+impl Notify {
+    /// Сообщить панели, что поменялось: файл состояния.
+    fn publish(&mut self) {
+        let on = self.dnd.load(Ordering::Relaxed);
+        let missed = if self.config.center.badge {
+            self.missed_count()
+        } else {
+            0
+        };
+        if self.published != Some((on, missed)) {
+            self.published = Some((on, missed));
+            write_state(on, missed);
+        }
+    }
+}
+
+/// Без `notify-center`: только «не беспокоить», как раньше.
+#[cfg(not(feature = "notify-center"))]
+impl Notify {
+    fn missed_count(&self) -> usize {
+        0
+    }
+    fn arrive(&mut self, _: &mut Shell, note: &Note) -> bool {
+        self.dnd.load(Ordering::Relaxed) && !note.critical
+    }
+    fn left(&mut self, _: &mut Shell, _: u32, _: Reason) {}
+    fn withdrawn(&mut self, _: &mut Shell, _: u32) {}
+    fn quiet_manual(&mut self, _: &mut Shell, _: bool) {
+        // Флаг уже переключил поток сокета.
+        self.publish();
+    }
+    fn quiet_reload(&mut self, _: &mut Shell, old: &Config) {
+        if self.config.do_not_disturb != old.do_not_disturb {
+            self.dnd
+                .store(self.config.do_not_disturb, Ordering::Relaxed);
+            self.publish();
+        }
+    }
+    fn center_command(&mut self, _: &mut Shell, _: Option<bool>) {}
+    fn is_center(&self, _: SurfaceId) -> bool {
+        false
+    }
+    fn center_response(&mut self, _: &mut Shell, _: SurfaceId) {}
+    fn center_click(&mut self, _: &mut Shell, _: SurfaceId, _: Point) {}
+    fn center_key(&mut self, _: &mut Shell, _: SurfaceId, _: &Key) -> bool {
+        false
+    }
+    fn center_closed(&mut self, _: SurfaceId) -> bool {
+        false
+    }
+    fn session_timer(&mut self, _: &mut Shell, _: u64) -> bool {
+        false
+    }
+    fn start_session(&mut self, _: &mut Shell) {
+        self.publish();
     }
 }
 
@@ -580,10 +746,14 @@ impl Program for Notify {
         if let Err(e) = self.listen(shell) {
             warn!("уведомления: {e:#}");
         }
-        write_dnd(self.dnd.load(Ordering::Relaxed));
+        self.start_session(shell);
     }
 
     fn response(&mut self, shell: &mut Shell, surface: SurfaceId, _: &str, response: Response) {
+        if self.is_center(surface) {
+            self.center_response(shell, surface);
+            return;
+        }
         let Some(id) = self.by_surface(surface) else {
             return;
         };
@@ -612,7 +782,17 @@ impl Program for Notify {
         }
     }
 
-    fn click(&mut self, shell: &mut Shell, surface: SurfaceId, _: Point, button: Button) {
+    fn key(&mut self, shell: &mut Shell, surface: SurfaceId, key: &Key) -> bool {
+        self.is_center(surface) && self.center_key(shell, surface, key)
+    }
+
+    fn click(&mut self, shell: &mut Shell, surface: SurfaceId, at: Point, button: Button) {
+        if self.is_center(surface) {
+            if button == Button::Right {
+                self.center_click(shell, surface, at);
+            }
+            return;
+        }
         match button {
             // Правой — закрыть, не делая ничего.
             Button::Right => {
@@ -631,12 +811,16 @@ impl Program for Notify {
     }
 
     fn closed(&mut self, shell: &mut Shell, surface: SurfaceId) {
+        self.center_closed(surface);
         shell.close(surface);
         self.shown.retain(|s| s.surface != surface);
         self.restack(shell);
     }
 
     fn timer(&mut self, shell: &mut Shell, token: u64) {
+        if self.session_timer(shell, token) {
+            return;
+        }
         let id = (token & 0xffff_ffff) as u32;
         if token & !0xffff_ffff == EXPIRE {
             let Some(s) = self.shown.iter().find(|s| s.id == id && !s.leaving) else {
@@ -667,7 +851,10 @@ impl Program for Notify {
         };
         match *incoming {
             Incoming::Show(note) => self.show(shell, note),
-            Incoming::Close(id) => self.close(shell, id, Reason::Closed),
+            Incoming::Close(id) => {
+                self.close(shell, id, Reason::Closed);
+                self.withdrawn(shell, id);
+            }
             Incoming::Dismiss => {
                 let ids: Vec<u32> = self.shown.iter().map(|s| s.id).collect();
                 for id in ids {
@@ -679,11 +866,13 @@ impl Program for Notify {
                     "уведомления: не беспокоить — {}",
                     if on { "да" } else { "нет" }
                 );
+                self.quiet_manual(shell, on);
             }
+            Incoming::Center(want) => self.center_command(shell, want),
         }
     }
 
-    fn watched(&mut self, _: &mut Shell, token: u64) {
+    fn watched(&mut self, shell: &mut Shell, token: u64) {
         if token != CONFIG {
             return;
         }
@@ -694,14 +883,11 @@ impl Program for Notify {
                 if let Ok(mut shared) = self.shared.lock() {
                     *shared = config.clone();
                 }
-                // Только если в файле поменяли: иначе любая правка настроек
-                // (и пересборка системы) сбрасывала бы то, что включили
-                // командой.
-                if config.do_not_disturb != self.config.do_not_disturb {
-                    self.dnd.store(config.do_not_disturb, Ordering::Relaxed);
-                    write_dnd(config.do_not_disturb);
-                }
-                self.config = config;
+                let old = std::mem::replace(&mut self.config, config);
+                // Ключ `do-not-disturb` главнее ручного выбора, только если
+                // его поменяли: иначе любая правка настроек (и пересборка
+                // системы) сбрасывала бы то, что включили командой.
+                self.quiet_reload(shell, &old);
             }
             Err(e) => warn!("уведомления: настройки не перечитать: {e:#}"),
         }

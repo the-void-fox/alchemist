@@ -59,6 +59,7 @@ default = [
     "bar-power-profiles",
     "wallpaper",
     "notify",
+    "notify-center",
     "osd",
     "config-notify",
 ]
@@ -100,6 +101,8 @@ bar-power-profiles = ["bar-cards", "bar-battery", "dep:zbus"]
 wallpaper = []
 # Уведомления (mercurius notify): сервер org.freedesktop.Notifications.
 notify = ["dep:zbus"]
+# Центр уведомлений: история пропущенного, «не беспокоить» по расписанию.
+notify-center = ["notify"]
 # Указатель громкости и яркости (mercurius osd); яркость — через logind.
 osd = ["dep:zbus"]
 # Уведомление об ошибке в файле настроек (иначе — только журнал).
