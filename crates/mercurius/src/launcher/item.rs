@@ -197,6 +197,96 @@ pub fn swap_layout(text: &str) -> String {
         .collect()
 }
 
+/// Какие куски `text` совпали с запросом `query`: байтовые промежутки
+/// `(от, до)` по границам символов, по порядку, без пересечений. Регистр
+/// не важен (и кириллица тоже). Каждое слово запроса ищется куском; если
+/// слово не нашлось подряд — не подсвечивается ничего; набрано в другой
+/// раскладке — ищется и так.
+pub fn highlight(text: &str, query: &str) -> Vec<(usize, usize)> {
+    let query = query.trim();
+    if query.is_empty() || text.is_empty() {
+        return Vec::new();
+    }
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let lower: Vec<char> = chars.iter().map(|&(_, c)| lower_char(c)).collect();
+    let swapped = swap_layout(query);
+    let mut candidates = vec![query.to_string()];
+    if swapped != query {
+        candidates.push(swapped);
+    }
+    for q in candidates {
+        if let Some(found) = highlight_in(&lower, &q) {
+            return merge(found)
+                .into_iter()
+                .map(|(a, b)| {
+                    let end = chars.get(b).map_or(text.len(), |&(i, _)| i);
+                    (chars[a].0, end)
+                })
+                .collect();
+        }
+    }
+    Vec::new()
+}
+
+/// Строчная буква; у символов, что при понижении дают несколько, — первая:
+/// длина в символах не меняется.
+fn lower_char(c: char) -> char {
+    c.to_lowercase().next().unwrap_or(c)
+}
+
+/// Промежутки в номерах символов `[от, до)`.
+fn highlight_in(text: &[char], query: &str) -> Option<Vec<(usize, usize)>> {
+    let words: Vec<Vec<char>> = query
+        .split_whitespace()
+        .map(|w| w.chars().map(lower_char).collect())
+        .collect();
+    let mut out = Vec::new();
+    for word in &words {
+        // Слово не нашлось подряд — не подсвечивать ничего: россыпь букв
+        // по названию только мешает читать.
+        let at = find(text, word)?;
+        out.push((at, at + word.len()));
+    }
+    Some(out)
+}
+
+fn find(text: &[char], word: &[char]) -> Option<usize> {
+    if word.is_empty() || word.len() > text.len() {
+        return None;
+    }
+    (0..=text.len() - word.len()).find(|&i| text[i..i + word.len()] == *word)
+}
+
+/// Склеить пересекающиеся и соседние промежутки.
+fn merge(mut spans: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+    spans.sort_unstable();
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for (a, b) in spans {
+        match out.last_mut() {
+            Some(last) if a <= last.1 => last.1 = last.1.max(b),
+            _ => out.push((a, b)),
+        }
+    }
+    out
+}
+
+/// Кусок за куском: `(текст, совпал ли)`; по `highlight`.
+pub fn runs<'a>(text: &'a str, spans: &[(usize, usize)]) -> Vec<(&'a str, bool)> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    for &(a, b) in spans {
+        if a > at {
+            out.push((&text[at..a], false));
+        }
+        out.push((&text[a..b], true));
+        at = b;
+    }
+    if at < text.len() {
+        out.push((&text[at..], false));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,5 +313,46 @@ mod tests {
         assert_eq!(swap_layout("ghbdtn"), "привет");
         assert!(score("ашкуащч", "Firefox") > 0.8);
         assert!(score("ntktuhfv", "Телеграм") > 0.0);
+    }
+    fn marked(text: &str, query: &str) -> Vec<String> {
+        runs(text, &highlight(text, query))
+            .into_iter()
+            .filter(|r| r.1)
+            .map(|r| r.0.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn highlight_prefix_any_case() {
+        assert_eq!(marked("Firefox", "fi"), ["Fi"]);
+        assert_eq!(marked("Firefox", "FIR"), ["Fir"]);
+        assert_eq!(marked("Visual Studio Code", "stu"), ["Stu"]);
+    }
+
+    #[test]
+    fn highlight_cyrillic_boundaries() {
+        assert_eq!(marked("Файлы", "фа"), ["Фа"]);
+        assert_eq!(marked("Терминал Ёлка", "ёл"), ["Ёл"]);
+        let text = "Файлы";
+        for (a, b) in highlight(text, "ла") {
+            assert!(text.is_char_boundary(a) && text.is_char_boundary(b));
+        }
+        // Склеенные куски дают исходный текст.
+        let spans = highlight(text, "ф");
+        let joined: String = runs(text, &spans).iter().map(|r| r.0).collect();
+        assert_eq!(joined, text);
+    }
+
+    #[test]
+    fn highlight_words_no_scatter() {
+        assert_eq!(marked("Visual Studio Code", "vis code"), ["Vis", "Code"]);
+        assert!(highlight("Firefox", "ffx").is_empty());
+        assert!(highlight("Firefox", "zzz").is_empty());
+        assert!(highlight("Firefox", "").is_empty());
+    }
+
+    #[test]
+    fn highlight_wrong_layout() {
+        assert_eq!(marked("Firefox", "аш"), ["Fi"]);
     }
 }

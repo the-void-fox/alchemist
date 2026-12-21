@@ -16,6 +16,8 @@ use crate::{
 /// Насколько заметна надпись.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ink {
+    /// Главное: `text-strong`.
+    Strong,
     Full,
     Muted,
     Faint,
@@ -25,6 +27,8 @@ pub struct Label {
     id: String,
     text: String,
     ink: Ink,
+    /// Каким был до `set_muted(true)`.
+    base: Ink,
     style: TextStyle,
     /// Ширина — не меньше, чем у этого текста: соседи не скачут, когда
     /// текст меняется («5%» → «100%»).
@@ -38,6 +42,7 @@ impl Label {
             id: id.into(),
             text: text.into(),
             ink: Ink::Full,
+            base: Ink::Full,
             style: TextStyle::BODY,
             reserve: None,
             layout: None,
@@ -47,6 +52,13 @@ impl Label {
     /// Держать место под самый длинный текст, что здесь будет.
     pub fn reserve(mut self, widest: &str) -> Self {
         self.reserve = Some(widest.into());
+        self
+    }
+
+    /// Главная: цветом `text-strong`.
+    pub fn strong(mut self) -> Self {
+        self.ink = Ink::Strong;
+        self.base = Ink::Strong;
         self
     }
 
@@ -82,7 +94,7 @@ impl Label {
 
     /// Приглушить или вернуть обычный цвет.
     pub fn set_muted(&mut self, muted: bool) {
-        let ink = if muted { Ink::Muted } else { Ink::Full };
+        let ink = if muted { Ink::Muted } else { self.base };
         if ink != self.ink {
             self.ink = ink;
             self.layout = None;
@@ -92,6 +104,7 @@ impl Label {
     fn ensure(&mut self, cx: &mut Cx) -> &Layout<Rgba> {
         let c = &cx.theme.colors;
         let color = match self.ink {
+            Ink::Strong => c.text_strong,
             Ink::Full => c.text,
             Ink::Muted => c.text_muted,
             Ink::Faint => c.text_faint,

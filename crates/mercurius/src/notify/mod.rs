@@ -446,7 +446,7 @@ impl Notify {
         } else {
             let mut ui = Ui::new(shell.theme().clone(), "Уведомление")
                 .root(Group::column().padding(0.0).gap(0.0))
-                .frame();
+                .transparent();
             ui.push(Card::new("card", note));
             let motion = shell.theme().motion("notification", "open", "notification");
             ui.set_revealed(0.0);

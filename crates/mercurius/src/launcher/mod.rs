@@ -33,6 +33,7 @@ mod apps;
 mod calc;
 #[cfg(feature = "launcher-files")]
 mod files;
+mod footer;
 mod history;
 mod item;
 #[cfg(feature = "launcher-power")]
@@ -56,7 +57,7 @@ use anyhow::{Context, Result, bail};
 use mercurius::{
     config::Layers,
     layout::{Align, Group},
-    shell::{LayerSpec, Program, Shell, Spec, SurfaceId, run},
+    shell::{Edges, LayerSpec, Program, Shell, Spec, SurfaceId, run},
     text::TextStyle,
     theme::ThemeSource,
     ui::Ui,
@@ -68,6 +69,7 @@ use serde_json::json;
 use tracing::{debug, info, warn};
 
 use self::{
+    footer::Footer,
     history::History,
     item::{Action, Item},
     results::Results,
@@ -96,6 +98,7 @@ pub trait Provider {
 struct Config {
     width: u32,
     height: u32,
+    scrim: bool,
     limit: usize,
     history: bool,
     terminal: Vec<String>,
@@ -319,7 +322,15 @@ impl Launcher {
             p.refresh();
         }
         let ui = self.build(shell);
-        let spec = LayerSpec::popup("mercurius-launcher", self.config.width, self.config.height);
+        let mut spec =
+            LayerSpec::popup("mercurius-launcher", self.config.width, self.config.height);
+        if self.config.scrim {
+            // Во весь монитор: плашка посреди, остальное затемнено, щелчок
+            // мимо закрывает.
+            spec.edges = Edges::ALL;
+            spec.width = 0;
+            spec.height = 0;
+        }
         match shell.open(Spec::Layer(spec), ui) {
             Ok(id) => self.surface = Some(id),
             Err(e) => {
@@ -359,42 +370,56 @@ impl Launcher {
     }
 
     fn build(&self, shell: &Shell) -> Ui {
-        let mut ui = Ui::new(shell.theme().clone(), "Лаунчер")
-            .root(Group::column().gap(0.0).padding(0.0))
-            .frame();
+        let (w, h) = (f64::from(self.config.width), f64::from(self.config.height));
+        let plate = Group::column().gap(0.0).padding(1.0).card().outline();
+        let mut ui = Ui::new(shell.theme().clone(), "Лаунчер").transparent();
+        if self.config.scrim {
+            ui = ui
+                .scrim()
+                .root(Group::column().gap(0.0).padding(0.0).align(Align::Center));
+            ui.spacer();
+            ui.group(Group::row().gap(0.0).padding(0.0), |ui| {
+                ui.spacer();
+                ui.group(plate.width(w).height(h), Self::content);
+                ui.spacer();
+            });
+            ui.spacer();
+        } else {
+            ui = ui.root(plate);
+            Self::content(&mut ui);
+        }
+        ui.focus_widget("query", shell.now());
+        ui
+    }
+
+    /// Начинка плашки: строка ввода, список, подвал.
+    fn content(ui: &mut Ui) {
         ui.group(
-            Group::row().padding(20.0).gap(16.0).align(Align::Center),
+            Group::row()
+                .inset(24.0, 0.0)
+                .gap(16.0)
+                .align(Align::Center)
+                .height(68.0),
             |ui| {
-                ui.push(Label::new("glyph", "☿").style(TextStyle::SYMBOL.scale(1.6)))
-                    .push(
-                        TextInput::new("query", "Программа, команда, число…")
-                            .plain()
-                            .grow()
-                            .style(TextStyle::BODY.scale(1.35)),
-                    )
-                    .push(Label::new("mode", "всё").style(TextStyle::TAG).faint());
+                ui.push(
+                    Label::new("glyph", "❯")
+                        .style(TextStyle::MONO.scale(1.23))
+                        .faint(),
+                )
+                .push(
+                    TextInput::new("query", "Программа, команда, число…")
+                        .plain()
+                        .strong()
+                        .grow()
+                        .style(TextStyle::BODY.scale(1.69)),
+                )
+                .push(Label::new("mode", "").style(TextStyle::LABEL).faint());
             },
         );
         ui.separator();
         ui.push(Results::new("results"));
         ui.separator();
-        ui.group(
-            Group::row().padding(12.0).gap(20.0).align(Align::Center),
-            |ui| {
-                ui.push(
-                    Label::new(
-                        "hints",
-                        "↵ открыть   ⇧↵ в терминале   ⇥ дополнить   esc закрыть",
-                    )
-                    .style(TextStyle::TAG)
-                    .faint(),
-                )
-                .spacer()
-                .push(Label::new("count", "").style(TextStyle::TAG).faint());
-            },
-        );
-        ui.focus_widget("query", shell.now());
-        ui
+        ui.push(Footer::new("footer"));
     }
 
     fn set_query(&mut self, shell: &mut Shell, text: &str) {
@@ -416,18 +441,18 @@ impl Launcher {
                 .is_some_and(|prefix| !prefix.is_empty() && text.starts_with(prefix))
         });
         let mut items = Vec::new();
-        let (glyph, mode) = match exclusive {
+        let (mode, shown) = match exclusive {
             Some(i) => {
                 let p = &mut self.providers[i];
                 let rest = &text[p.prefix().unwrap_or("").len()..];
                 p.query(rest, true, &mut items);
-                mode_of(p.name())
+                (mode_of(p.name()), rest.to_string())
             }
             None => {
                 for p in &mut self.providers {
                     p.query(text, false, &mut items);
                 }
-                ("☿", "всё")
+                ("всё", text.to_string())
             }
         };
         for item in &mut items {
@@ -443,25 +468,24 @@ impl Launcher {
         } else {
             format!("{total}")
         };
+        let mode = format!("{mode} · {count}");
+        let footer = footer::entries(self.providers.iter().map(|p| (p.name(), p.prefix())));
         let Some(ui) = self.surface.and_then(|id| shell.ui(id)) else {
             return;
         };
         if let Some(results) = ui.get_mut::<Results>("results") {
-            results.set_items(items);
+            results.set_items(items, &shown);
             results.set_empty(if text.trim().is_empty() {
                 "Начните печатать"
             } else {
                 "Ничего не нашлось"
             });
         }
-        if let Some(label) = ui.get_mut::<Label>("glyph") {
-            label.set_text(glyph);
-        }
         if let Some(label) = ui.get_mut::<Label>("mode") {
             label.set_text(mode);
         }
-        if let Some(label) = ui.get_mut::<Label>("count") {
-            label.set_text(count);
+        if let Some(footer_w) = ui.get_mut::<Footer>("footer") {
+            footer_w.set_entries(footer);
         }
     }
 
@@ -602,16 +626,16 @@ impl Launcher {
     }
 }
 
-/// Значок и подпись режима по источнику.
-fn mode_of(name: &str) -> (&'static str, &'static str) {
+/// Подпись режима по источнику.
+fn mode_of(name: &str) -> &'static str {
     match name {
-        "calc" => ("🜔", "вычисление"),
-        "run" => ("🜂", "команда"),
-        "windows" => ("🜁", "окна"),
-        "symbols" => ("🜍", "знаки"),
-        "power" => ("🜃", "система"),
-        "files" => ("🜹", "файлы"),
-        _ => ("☿", "всё"),
+        "calc" => "вычисление",
+        "run" => "команда",
+        "windows" => "окна",
+        "symbols" => "знаки",
+        "power" => "система",
+        "files" => "файлы",
+        _ => "всё",
     }
 }
 
@@ -677,6 +701,7 @@ impl Program for Launcher {
         match (id, response) {
             ("query", Response::Edited(text)) => self.update(shell, &text),
             ("query", Response::Submitted(_)) => self.activate(shell, None, false),
+            ("scrim", Response::Activated(_)) => self.hide(shell),
             ("results", Response::Activated(i)) => self.activate(shell, Some(i), false),
             _ => {}
         }
@@ -809,5 +834,20 @@ mod tests {
             .unwrap();
         assert_eq!(config.calc.prefix, "=");
         assert!(config.apps.enable);
+        assert!(config.scrim);
+        assert_eq!((config.width, config.height), (680, 468));
+    }
+
+    #[test]
+    fn scrim_can_be_turned_off() {
+        let dir =
+            std::env::temp_dir().join(format!("mercurius-launcher-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let user = dir.join("launcher.toml");
+        std::fs::write(&user, "scrim = false\nwidth = 700\n").unwrap();
+        let config: Config = Layers::with_user(BUILTIN, user).load().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!config.scrim);
+        assert_eq!(config.width, 700);
     }
 }
