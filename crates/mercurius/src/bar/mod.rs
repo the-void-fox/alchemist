@@ -1791,8 +1791,9 @@ impl Program for Bar {
         if token != CONFIG {
             return;
         }
-        match self.layers.load::<Config>() {
-            Ok(config) => {
+        match self.layers.reload::<Config>() {
+            Ok(None) => {}
+            Ok(Some(config)) => {
                 info!("панель: настройки перечитаны");
                 self.config = config;
                 self.close_all(shell);

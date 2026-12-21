@@ -172,7 +172,8 @@ impl Theme {
 /// 2. системная: `mercurius/theme.toml` в `$XDG_CONFIG_DIRS`, обычно
 ///    `/etc/xdg` (в NixOS её собирает `custom.mercurius.settings`);
 /// 3. своя: `~/.config/mercurius/theme.toml` или `--theme ПУТЬ`;
-/// 4. выбор из интерфейса — Соль (`sal/mercurius.nix`).
+/// 4. выбор из интерфейса — Соль (`sal/mercurius.nix`), кроме разделов
+///    ролей: они — настройки панели, обоев и прочих (`config::ROLES`).
 ///
 /// Сломанный слой пропускается с предупреждением, остальные действуют.
 /// Только `--theme` обязан быть: его попросили явно.
@@ -229,7 +230,7 @@ impl ThemeSource {
         }
         if let Some(values) = &self.sal {
             // Закреплённое в Nix — из конфига, даже если в Соли осталось.
-            let over = values.toml().map_err(anyhow::Error::from);
+            let over = crate::config::theme_layer(values);
             layer(
                 &mut table,
                 &values.path().display().to_string(),
@@ -260,6 +261,24 @@ impl ThemeSource {
         }
         watches
     }
+}
+
+/// Забыть выбранный в интерфейсе вид: снова тема из конфига. Разделы ролей
+/// (`config::ROLES`) остаются.
+pub fn forget(values: &sal::Values) -> sal::Result<()> {
+    let all = values.all()?;
+    let roles = crate::config::ROLES;
+    let (kept, theme): (Vec<&str>, Vec<&str>) = (all.as_object().into_iter().flatten())
+        .map(|(key, _)| key.as_str())
+        .partition(|key| roles.contains(key));
+    if kept.is_empty() {
+        values.forget_all()?;
+        return Ok(());
+    }
+    for key in theme {
+        values.forget(&sal::key(&[key]))?;
+    }
+    Ok(())
 }
 
 fn user_theme() -> Option<PathBuf> {
@@ -533,6 +552,34 @@ mod tests {
         // Неизвестная стадия: слой пропущен, действует та, что под ним.
         values.set("stage", "nigrido").unwrap();
         assert_eq!(source.load().unwrap().stage, Stage::Rubedo);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Разделы ролей в том же файле Соли теме не мешают, даже сломанные.
+    #[test]
+    fn role_sections_in_sal_are_not_theme() {
+        let (dir, source) = source("roles");
+        let values = source.sal.as_ref().unwrap();
+        values.set("stage", "albedo").unwrap();
+        values.set("wallpaper.art.style", "orrery").unwrap();
+        values.set("bar", "не раздел").unwrap();
+        assert_eq!(source.load().unwrap().stage, Stage::Albedo);
+
+        // «Как в конфиге» забывает вид, а не роли.
+        forget(values).unwrap();
+        assert_eq!(source.load().unwrap().stage, Stage::default());
+        assert_eq!(
+            values
+                .get::<String>("wallpaper.art.style")
+                .unwrap()
+                .as_deref(),
+            Some("orrery")
+        );
+        values.forget("wallpaper").unwrap();
+        values.forget("bar").unwrap();
+        values.set("font.size", &17).unwrap();
+        forget(values).unwrap();
+        assert!(!values.path().exists(), "ролей нет — файл не нужен");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

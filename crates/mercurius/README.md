@@ -314,7 +314,8 @@ root. Настройки — [osd.toml](osd.toml).
 `config-notify`).
 
 В галерее (`mercurius gallery`) есть карточка «Вид»: акцент, размер текста
-и анимации. Выбор там уходит в Соль, а «Как в конфиге» его забывает. Что
+и анимации. Выбор там уходит в Соль, а «Как в конфиге» его забывает
+(настройки ролей остаются). Что
 задано в `configuration.nix` руками, карточка только показывает: «задан в
 configuration.nix:42».
 
@@ -334,6 +335,33 @@ size = 13.0
 [icons]
 theme = "Papirus-Dark"
 ```
+
+### Настройки ролей
+
+Панель, лаунчер, обои, уведомления и указатель складывают свои настройки
+из таких же слоёв, у каждой роли — свой файл и свой раздел в Соли:
+
+| Слой | Откуда (на примере обоев) |
+|---|---|
+| встроенный | [wallpaper.toml](wallpaper.toml) в исходниках |
+| системный | `/etc/xdg/mercurius/wallpaper.toml`; в NixOS — `custom.mercurius.wallpaper.settings` |
+| свой | `~/.config/mercurius/wallpaper.toml` |
+| выбор в интерфейсе | раздел `wallpaper` в `sal/mercurius.nix`, кроме закреплённого в `custom.mercurius.wallpaper.settings` |
+
+Файл Соли один на всё: разделы `bar`, `launcher`, `wallpaper`, `notify` и
+`osd` — настройки ролей, остальные ключи — тема.
+
+```sh
+sal set mercurius wallpaper.art.style orrery   # обои сменятся сразу
+sal set mercurius bar.position bottom          # панель переедет вниз
+sal set mercurius stage albedo                 # тема: ключ без раздела
+sal forget mercurius wallpaper                 # обои снова как в конфиге
+sal freeze mercurius                           # строки для configuration.nix
+```
+
+Раздел с ошибкой пропускается целиком, с предупреждением в журнале; тему и
+другие роли он не задевает. Роль перечитывает настройки, только когда
+поменялся её раздел или её файлы: смена темы не перезапускает панель.
 
 ### Анимации
 

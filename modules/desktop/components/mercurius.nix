@@ -8,7 +8,9 @@
 # громкости (mercurius osd) — службы systemd сеанса: стартуют с его target и
 # уходят вместе с ним. Их настройки — bar.toml, launcher.toml и т. д. в
 # /etc/xdg/mercurius, поверх — ~/.config/mercurius/ (образцы — в
-# crates/mercurius).
+# crates/mercurius). Выбранное в интерфейсе для роли — раздел с её именем в
+# той же sal/mercurius.nix (bar.position): он идёт в settings роли, тоже ниже
+# строк configuration.nix.
 {
   config,
   lib,
@@ -21,6 +23,16 @@ let
   cfg = config.custom.mercurius;
   sal = import ../../system/sal/lib.nix { inherit lib; };
   toml = pkgs.formats.toml { };
+
+  # Роли: у каждой свои settings и свой раздел в Соли. Этот же список — в
+  # crates/mercurius/src/config.rs (ROLES).
+  roles = [
+    "bar"
+    "launcher"
+    "wallpaper"
+    "notify"
+    "osd"
+  ];
 
   # Служба оболочки: живёт, пока жив сеанс; упала — поднимется.
   # KillMode=process: запущенное без композитора (запасной путь лаунчера)
@@ -50,7 +62,7 @@ let
     };
 in
 {
-  imports = [ (sal.module "mercurius") ];
+  imports = [ (sal.moduleWith "mercurius" roles) ];
 
   options.custom.mercurius = {
     enable = lib.mkEnableOption "Mercurius: виджеты и их общую тему";
@@ -174,8 +186,10 @@ in
         environment.etc."xdg/mercurius/theme.toml".source =
           toml.generate "mercurius-theme.toml" cfg.settings;
         environment.etc."sal/mercurius.locks.json".text = builtins.toJSON (
-          sal.locks options.custom.mercurius.settings
+          sal.locksWith roles options.custom.mercurius
         );
+        # По нему sal freeze раскладывает строки по опциям ролей.
+        environment.etc."sal/mercurius.sections.json".text = builtins.toJSON roles;
         # Шрифты темы: Geist и Martian Mono — текст и цифры, Cormorant —
         # крупные надписи (у всех трёх есть кириллица), Noto Sans Symbols и
         # JuliaMono — алхимические знаки (U+1F700) и планеты.

@@ -22,6 +22,7 @@ sal — значения из интерфейса и память програ�
 Что не разбирается как данные и не начинается со скобки или кавычки,
 записывается строкой:
   sal set mercurius colors.accent '#7aa2f7'
+  sal set mercurius wallpaper.art.style orrery
 Ключ — путь, как в Nix: colors.accent, windows.\"org.gnome.Nautilus\".size.
 ";
 
