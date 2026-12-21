@@ -97,7 +97,11 @@ size = 16.0
 #   notification.open, notification.close   уведомление появляется и уходит
 #   notification.move                   карточки съезжают на место ушедшей
 #   osd.open, osd.close                 указатель громкости и яркости
-#   menu.open, menu.close               меню панели (#tray, #bluetooth, #media)
+#   menu.open, menu.close               меню и карточки панели (#tray,
+#                                       #bluetooth, #media, #audio, #network,
+#                                       #battery, #clock)
+#   calendar.move                       месяц в календаре часов сменяется
+#   pick.hover, sign.hover              выбор и знак-выключатель в карточках
 #   results.move, results.scroll        выбор и прокрутка в списке лаунчера
 #   chip.hover, chip.press, drop.hover  перетаскивание
 #   bar.open                            панель выезжает из-за края экрана

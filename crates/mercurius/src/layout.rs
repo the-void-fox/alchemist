@@ -250,6 +250,57 @@ pub(crate) fn compute(
     placed
 }
 
+/// Сколько места хочет всё содержимое корня, с его отступами: открыть
+/// всплывающее ровно по нему.
+pub(crate) fn natural(
+    groups: &[Group],
+    sizes: &[(f64, f64)],
+    grows: &[Grow],
+    shape: &Shape,
+) -> (f64, f64) {
+    let mut build = Build {
+        groups,
+        sizes,
+        grows,
+        shape,
+        tree: TaffyTree::new(),
+        group_nodes: vec![None; groups.len()],
+        children: vec![Vec::new(); groups.len()],
+        cap: (f64::INFINITY, f64::INFINITY),
+    };
+    let root = build.group(0, Some((0.0, 0.0)));
+    let Ok(style) = build.tree.style(root).cloned() else {
+        return (0.0, 0.0);
+    };
+    let auto = Style {
+        size: Size::auto(),
+        ..style
+    };
+    let space = Size {
+        width: AvailableSpace::MaxContent,
+        height: AvailableSpace::MaxContent,
+    };
+    let done = build.tree.set_style(root, auto).and_then(|()| {
+        (build.tree).compute_layout_with_measure(root, space, |inputs, _, own, style| {
+            let (w, h) = own.map_or((0.0, 0.0), |own| *own);
+            compute_leaf_layout(
+                inputs,
+                style,
+                |_, _| 0.0,
+                |known, _| Size {
+                    width: known.width.unwrap_or(w),
+                    height: known.height.unwrap_or(h),
+                },
+            )
+        })
+    });
+    if done.is_err() {
+        return (0.0, 0.0);
+    }
+    let rect = build.rect(root, (0.0, 0.0));
+    (rect.width(), rect.height())
+}
+
 struct Build<'a> {
     groups: &'a [Group],
     sizes: &'a [(f64, f64)],

@@ -2,6 +2,9 @@
 //! (PipeWire), яркость — через logind (`SetBrightness`): без прав root и
 //! без сторонних утилит.
 
+#[cfg(all(feature = "bar-cards", feature = "bar-audio"))]
+pub mod devices;
+
 use std::{fs, path::PathBuf, process::Command};
 
 #[derive(Clone, Debug, PartialEq)]

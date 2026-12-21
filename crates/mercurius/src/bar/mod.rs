@@ -5,7 +5,8 @@
 //! опроса в своём потоке, часы тикают по таймеру ровно на границе минуты.
 //!
 //! Модули — плагины: cargo-фича `bar-…` и место в `left`/`center`/`right`
-//! в `bar.toml`; «|» там же — черта между группами (`rule.rs`).
+//! в `bar.toml`; «|» там же — черта между группами (`rule.rs`). Щелчок по
+//! звуку, сети, заряду и часам открывает их карточку (`cards`).
 
 // Модули выключаются фичами: с неполным набором часть общего кода не
 // нужна — это не ошибка.
@@ -22,13 +23,17 @@
         feature = "bar-system",
         feature = "bar-tray",
         feature = "bar-media",
-        feature = "bar-bluetooth"
+        feature = "bar-bluetooth",
+        feature = "bar-cards",
+        feature = "bar-power-profiles"
     )),
     allow(dead_code, unused_imports, unused_variables)
 )]
 
 #[cfg(feature = "bar-bluetooth")]
 mod bluetooth;
+#[cfg(feature = "bar-cards")]
+mod cards;
 mod cell;
 mod line;
 #[cfg(feature = "bar-media")]
@@ -118,6 +123,7 @@ struct Config {
     tray: TrayConfig,
     media: MediaConfig,
     bluetooth: BluetoothConfig,
+    cards: CardsConfig,
     menu: MenuConfig,
 }
 
@@ -144,6 +150,15 @@ struct IslandsConfig {
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct LineConfig {
     enabled: bool,
+}
+
+/// Карточки модулей — все разом; у модуля — ещё и свой ключ `card`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct CardsConfig {
+    enabled: bool,
+    /// Как часто открытая карточка перечитывает своё, секунды.
+    interval: f64,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -247,6 +262,7 @@ struct ClockConfig {
     seconds: bool,
     date: bool,
     planet: bool,
+    card: bool,
     label: String,
     on_click: String,
 }
@@ -265,6 +281,10 @@ struct AudioConfig {
     label: String,
     step: u32,
     max: u32,
+    card: bool,
+    /// Знаки выходов и входов на карточке.
+    glyph_output: String,
+    glyph_input: String,
     on_click: String,
 }
 
@@ -273,6 +293,7 @@ struct AudioConfig {
 struct BatteryConfig {
     label: String,
     warn: u32,
+    card: bool,
     on_click: String,
 }
 
@@ -281,6 +302,7 @@ struct BatteryConfig {
 struct NetworkConfig {
     label: String,
     speed: bool,
+    card: bool,
     on_click: String,
 }
 
@@ -346,6 +368,23 @@ impl Config {
             "bluetooth" => &self.bluetooth.on_click,
             _ => "",
         }
+    }
+
+    /// Щелчок по модулю открывает его карточку: собрана, не выключена и не
+    /// заменена своей командой.
+    fn card(&self, module: &str) -> bool {
+        let own = match module {
+            "audio" => self.audio.card,
+            "network" => self.network.card,
+            "battery" => self.battery.card,
+            "clock" => self.clock.card,
+            _ => false,
+        };
+        cfg!(feature = "bar-cards")
+            && built(module)
+            && self.cards.enabled
+            && own
+            && self.on_click(module).is_empty()
     }
 }
 
@@ -443,6 +482,8 @@ struct Bar {
     menu: MenuState,
     #[cfg(feature = "bar-bluetooth")]
     bluetooth: BluetoothState,
+    #[cfg(feature = "bar-cards")]
+    cards: cards::Cards,
     subscribed: bool,
     /// Номер очередного тика часов: перечитали настройки — старый тик
     /// не заводит второй.
@@ -480,6 +521,8 @@ impl Bar {
             menu: MenuState::default(),
             #[cfg(feature = "bar-bluetooth")]
             bluetooth: BluetoothState::default(),
+            #[cfg(feature = "bar-cards")]
+            cards: cards::Cards::default(),
             subscribed: false,
             ticks: 0,
         }
@@ -532,6 +575,8 @@ impl Bar {
         });
         #[cfg(any(feature = "bar-tray", feature = "bar-bluetooth", feature = "bar-media"))]
         self.forget_closed_menu(shell);
+        #[cfg(feature = "bar-cards")]
+        self.forget_closed_card(shell);
         for output in outputs {
             if self.panels.iter().any(|p| p.output == output) {
                 continue;
@@ -574,6 +619,8 @@ impl Bar {
     fn close_all(&mut self, shell: &mut Shell) {
         #[cfg(any(feature = "bar-tray", feature = "bar-bluetooth", feature = "bar-media"))]
         self.close_menu(shell, false);
+        #[cfg(feature = "bar-cards")]
+        self.close_card(shell, false);
         for p in self.panels.drain(..) {
             shell.close(p.id);
         }
@@ -661,7 +708,15 @@ impl Bar {
             return;
         }
         let c = &self.config;
-        let cell = |id: &str| Cell::new(id).pad(pad);
+        // Своя команда или карточка — по модулю щёлкают, каким бы он ни был.
+        let cell = |id: &str| {
+            let cell = Cell::new(id).pad(pad);
+            if c.card(id) || !c.on_click(id).is_empty() {
+                cell.clickable()
+            } else {
+                cell
+            }
+        };
         let label = |cell: Cell, label: &str| match c.label(label) {
             Some(label) => cell.label(label),
             None => cell,
@@ -940,6 +995,16 @@ impl Bar {
         }
     }
 
+    /// На сколько точек ниже меню или карточка, пока не видны целиком: к
+    /// панели.
+    fn menu_rise(&self) -> f64 {
+        if self.config.position == Position::Bottom {
+            6.0
+        } else {
+            -6.0
+        }
+    }
+
     fn output_of(&self, surface: SurfaceId) -> Option<String> {
         self.panels
             .iter()
@@ -951,6 +1016,17 @@ impl Bar {
         if let Err(e) = alchemist::action(action) {
             warn!("{e:#}");
         }
+    }
+
+    fn toggle_mute(&self) {
+        crate::audio::toggle_mute();
+        self.poke();
+    }
+
+    /// Полная дата на часах и обратно.
+    fn toggle_date(&mut self, shell: &mut Shell) {
+        self.long_date = !self.long_date;
+        self.refresh(shell);
     }
 
     /// Звук поменялся — пусть опрос не ждёт своего срока.
@@ -1156,11 +1232,9 @@ impl MenuOwner {
     }
 }
 
-/// Поля под тень вокруг карточки меню.
-#[cfg(any(feature = "bar-tray", feature = "bar-bluetooth", feature = "bar-media"))]
+/// Поля под тень вокруг меню и карточек модулей.
 const MENU_SHADOW: u32 = 20;
-/// Зазор между плашкой и меню, между меню и подменю.
-#[cfg(any(feature = "bar-tray", feature = "bar-bluetooth", feature = "bar-media"))]
+/// Зазор между плашкой и меню (карточкой), между меню и подменю.
 const MENU_GAP: i32 = 6;
 #[cfg(any(feature = "bar-tray", feature = "bar-bluetooth", feature = "bar-media"))]
 const SUBMENU_GAP: f64 = 4.0;
@@ -1323,15 +1397,6 @@ impl Bar {
 
 #[cfg(any(feature = "bar-tray", feature = "bar-bluetooth", feature = "bar-media"))]
 impl Bar {
-    /// На сколько точек ниже меню, пока не видно целиком: к панели.
-    fn menu_rise(&self) -> f64 {
-        if self.config.position == Position::Bottom {
-            6.0
-        } else {
-            -6.0
-        }
-    }
-
     /// Уровень меню на поверхности `surface`.
     fn menu_level(&self, surface: SurfaceId) -> Option<usize> {
         self.menu.levels.iter().position(|(id, _)| *id == surface)
@@ -1398,6 +1463,8 @@ impl Bar {
         entries: Vec<menu::Entry>,
     ) {
         self.close_menu(shell, false);
+        #[cfg(feature = "bar-cards")]
+        self.close_card(shell, false);
         let Some((panel, cell)) = self.menu.clicked else {
             return;
         };
@@ -1734,16 +1801,26 @@ impl Program for Bar {
         if let Some(level) = self.menu_level(surface) {
             return self.menu_closed(shell, level);
         }
+        #[cfg(feature = "bar-cards")]
+        if self.is_card(surface) {
+            return self.close_card(shell, false);
+        }
         shell.close(surface);
         self.panels.retain(|p| p.id != surface);
         #[cfg(any(feature = "bar-tray", feature = "bar-bluetooth", feature = "bar-media"))]
         self.forget_closed_menu(shell);
+        #[cfg(feature = "bar-cards")]
+        self.forget_closed_card(shell);
     }
 
     fn response(&mut self, shell: &mut Shell, surface: SurfaceId, id: &str, response: Response) {
         #[cfg(any(feature = "bar-tray", feature = "bar-bluetooth", feature = "bar-media"))]
         if let Some(level) = self.menu_level(surface) {
             return self.menu_response(shell, level, response);
+        }
+        #[cfg(feature = "bar-cards")]
+        if self.is_card(surface) {
+            return self.card_response(shell, surface, id, &response);
         }
         let Some(output) = self.output_of(surface) else {
             return;
@@ -1752,6 +1829,10 @@ impl Program for Bar {
         if matches!(response, Response::Clicked | Response::Selected(_)) && !command.is_empty() {
             alchemist::spawn(&["sh".into(), "-c".into(), command.into()]);
             return;
+        }
+        #[cfg(feature = "bar-cards")]
+        if response == Response::Clicked && self.config.card(id) {
+            return self.open_card(shell, surface, id);
         }
         match (id, response) {
             ("sigil", Response::Clicked) => {
@@ -1768,19 +1849,13 @@ impl Program for Bar {
             } else {
                 "keyboard-layout prev"
             }),
-            ("audio", Response::Clicked) => {
-                crate::audio::toggle_mute();
-                self.poke();
-            }
+            ("audio", Response::Clicked) => self.toggle_mute(),
             ("audio", Response::Changed(steps)) => {
                 let audio = &self.config.audio;
                 crate::audio::change(steps < 0.0, audio.step, audio.max);
                 self.poke();
             }
-            ("clock", Response::Clicked) => {
-                self.long_date = !self.long_date;
-                self.refresh(shell);
-            }
+            ("clock", Response::Clicked) => self.toggle_date(shell),
             #[cfg(feature = "bar-bluetooth")]
             ("bluetooth", Response::Clicked) => self.bluetooth_menu(shell, surface),
             #[cfg(feature = "bar-tray")]
@@ -1809,6 +1884,21 @@ impl Program for Bar {
     }
 
     fn click(&mut self, shell: &mut Shell, surface: SurfaceId, at: Point, button: Button) {
+        // Правый щелчок — то, что левый делал до карточек: выключить звук,
+        // показать полную дату.
+        let hit = (button == Button::Right)
+            .then(|| shell.peek(surface))
+            .flatten()
+            .and_then(|ui| {
+                ["audio", "clock"]
+                    .into_iter()
+                    .find(|id| ui.get_mut::<Cell>(id).is_some_and(|c| c.contains(at)))
+            });
+        match hit {
+            Some("audio") => self.toggle_mute(),
+            Some("clock") => self.toggle_date(shell),
+            _ => {}
+        }
         // Правый щелчок на плеере: меню плееров.
         #[cfg(feature = "bar-media")]
         if button == Button::Right
@@ -1839,6 +1929,10 @@ impl Program for Bar {
         if !self.menu.levels.is_empty() {
             return self.menu_key(shell, key);
         }
+        #[cfg(feature = "bar-cards")]
+        if self.card_key(shell, key) {
+            return true;
+        }
         false
     }
 
@@ -1850,6 +1944,8 @@ impl Program for Bar {
         if token == CLOCK | self.ticks {
             self.refresh(shell);
             self.tick(shell);
+            #[cfg(feature = "bar-cards")]
+            self.card_tick(shell);
         }
     }
 
@@ -1871,6 +1967,13 @@ impl Program for Bar {
             }
             Err(other) => other,
         };
+        #[cfg(feature = "bar-cards")]
+        {
+            message = match message.downcast::<cards::Fresh>() {
+                Ok(fresh) => return self.card_fresh(shell, *fresh),
+                Err(other) => other,
+            };
+        }
         #[cfg(feature = "bar-media")]
         {
             message = match message.downcast::<media::Playing>() {
@@ -1976,7 +2079,7 @@ mod tests {
         }
     }
 
-    fn bar(user: &str) -> Bar {
+    pub(super) fn bar(user: &str) -> Bar {
         let mut table: toml::Table = toml::from_str(BUILTIN).unwrap();
         for (key, value) in toml::from_str::<toml::Table>(user).unwrap() {
             match (table.get_mut(&key), value) {
@@ -2077,6 +2180,48 @@ mod tests {
         assert_eq!(c.plate(), (0.0, 20.0), "плашка не выше панели");
         let wrong = BUILTIN.replace("\"islands\"", "\"остров\"");
         assert!(toml::from_str::<Config>(&wrong).is_err());
+    }
+
+    #[test]
+    #[cfg(all(
+        feature = "bar-cards",
+        feature = "bar-audio",
+        feature = "bar-battery",
+        feature = "bar-network",
+        feature = "bar-clock"
+    ))]
+    fn cards_can_be_off_and_a_command_wins() {
+        const WITH_CARDS: [&str; 4] = ["audio", "network", "battery", "clock"];
+        let cards = |user: &str| {
+            let c = bar(user).config;
+            WITH_CARDS.map(|m| c.card(m))
+        };
+        assert_eq!(cards(""), [true; 4]);
+        assert_eq!(cards("[cards]\nenabled = false\n"), [false; 4]);
+        assert_eq!(cards("[audio]\ncard = false\n"), [false, true, true, true]);
+        assert_eq!(
+            cards("[clock]\non-click = \"foot cal\"\n"),
+            [true, true, true, false],
+            "своя команда сильнее"
+        );
+        let c = bar("").config;
+        assert!(!c.card("cpu") && !c.card("sigil") && !c.card("нет такого"));
+        assert_eq!(c.cards.interval, 1.0);
+    }
+
+    #[test]
+    fn modules_with_a_command_can_be_clicked() {
+        use mercurius::widget::Input;
+        let clicks = |user: &str| {
+            let mut ui = filled(&bar(user), &[("cpu", "4%")]);
+            let at = place(&mut ui, "cpu").center();
+            let now = Duration::ZERO;
+            ui.pointer(Input::Enter(at), now);
+            ui.pointer(Input::Press(at), now);
+            ui.pointer(Input::Release(at), now).len()
+        };
+        assert_eq!(clicks(""), 0, "по процессору щёлкать незачем");
+        assert_eq!(clicks("[cpu]\non-click = \"foot htop\"\n"), 1);
     }
 
     #[test]

@@ -482,8 +482,12 @@ struct View {
     scale: i32,
     /// Картинка устарела.
     dirty: bool,
-    /// Ждём от композитора знака, что прошлый кадр показан.
+    /// Ждём от композитора знака, что прошлый кадр показан, — с этого
+    /// мгновения.
     frame_pending: bool,
+    pending_since: Duration,
+    /// Последний отданный кадр нарисован посреди появления или ухода.
+    unsettled: bool,
     /// Перерисовать только этот кусок (логические точки), если остальное
     /// цело (`dirty` нет): [`Shell::redraw_region`].
     region: Option<Rect>,
@@ -513,6 +517,8 @@ struct View {
     keyboard_lent: bool,
     /// Где композитор поставил всплывающее — от рамки родителя.
     placed: Option<(i32, i32)>,
+    /// Как просили поставить всплывающее: новый размер — с тем же якорем.
+    popup: Option<PopupSpec>,
 }
 
 /// Отступы слоя (сверху, справа, снизу, слева), которые могут ехать к
@@ -631,7 +637,13 @@ pub struct Shell {
     messages: Sender,
     program: Option<Box<dyn Program>>,
     exit: bool,
+    /// Когда проснётся страховка кадров ([`Shell::watch_frames`]).
+    frame_watch: Option<Duration>,
 }
+
+/// Сколько ждать от композитора знака, что кадр показан, если кадр
+/// нарисован посреди появления: не пришёл — рисовать дальше без него.
+const FRAME_STALL: Duration = Duration::from_millis(250);
 
 /// Запустить программу и жить, пока она не позовёт [`Shell::exit`]. Тема
 /// `theme` — для её виджетов; `source` — откуда брать новую, когда
@@ -727,6 +739,7 @@ pub fn run(program: impl Program, theme: Theme, source: Option<ThemeSource>) -> 
         messages,
         program: Some(Box::new(program)),
         exit: false,
+        frame_watch: None,
     };
 
     shell.with_program(|program, shell| program.start(shell));
@@ -987,6 +1000,8 @@ impl Shell {
             scale,
             dirty: true,
             frame_pending: false,
+            pending_since: Duration::ZERO,
+            unsettled: false,
             region: None,
             last: Vec::new(),
             region_painter: None,
@@ -1001,6 +1016,7 @@ impl Shell {
             keyboard,
             keyboard_lent: false,
             placed: None,
+            popup: popup_of,
         });
         Ok(id)
     }
@@ -1066,10 +1082,8 @@ impl Shell {
         }
     }
 
-    /// Всплывающее от родителя `spec.parent`: место — xdg_positioner,
-    /// родитель — слой (get_popup слоя), окно или другое всплывающее. Ещё
-    /// не показано: первый коммит — у вызывающего.
-    fn create_popup(&self, wl_surface: wl_surface::WlSurface, spec: &PopupSpec) -> Result<Popup> {
+    /// Где поставить всплывающее — для композитора (xdg_positioner).
+    fn positioner(&self, spec: &PopupSpec) -> Result<XdgPositioner> {
         let xdg =
             (self.xdg_shell.as_ref()).context("композитор не умеет всплывающие (xdg-shell)")?;
         let parent = (self.views.iter().find(|v| v.id == spec.parent))
@@ -1083,6 +1097,37 @@ impl Shell {
         positioner.set_gravity(place.gravity);
         positioner.set_constraint_adjustment(place.adjust);
         positioner.set_offset(place.offset.0, place.offset.1);
+        Ok(positioner)
+    }
+
+    /// Тень — не часть меню: к якорю прикладывается содержимое, щелчки по
+    /// полям уходят мимо. Размеры — поверхности, с полями `shadow`.
+    fn fit_popup(&self, popup: &Popup, shadow: i32, width: u32, height: u32) {
+        let s = shadow;
+        let (w, h) = (
+            (width as i32 - 2 * s).max(1),
+            (height as i32 - 2 * s).max(1),
+        );
+        popup.xdg_surface().set_window_geometry(s, s, w, h);
+        if s > 0
+            && let Ok(region) = Region::new(&self.compositor)
+        {
+            region.add(s, s, w, h);
+            popup
+                .wl_surface()
+                .set_input_region(Some(region.wl_region()));
+        }
+    }
+
+    /// Всплывающее от родителя `spec.parent`: место — xdg_positioner,
+    /// родитель — слой (get_popup слоя), окно или другое всплывающее. Ещё
+    /// не показано: первый коммит — у вызывающего.
+    fn create_popup(&self, wl_surface: wl_surface::WlSurface, spec: &PopupSpec) -> Result<Popup> {
+        let xdg =
+            (self.xdg_shell.as_ref()).context("композитор не умеет всплывающие (xdg-shell)")?;
+        let parent = (self.views.iter().find(|v| v.id == spec.parent))
+            .context("всплывающее: родителя уже нет")?;
+        let positioner = self.positioner(spec)?;
         let parent_xdg = match &parent.surface {
             Surface::Layer(_) => None,
             Surface::Window(window) => Some(window.xdg_surface()),
@@ -1093,19 +1138,7 @@ impl Shell {
         if let Surface::Layer(layer) = &parent.surface {
             layer.get_popup(popup.xdg_popup());
         }
-        // Тень — не часть меню: к якорю прикладывается содержимое, щелчки
-        // по полям уходят мимо.
-        let s = spec.shadow as i32;
-        let (w, h) = place.size;
-        popup.xdg_surface().set_window_geometry(s, s, w, h);
-        if s > 0
-            && let Ok(region) = Region::new(&self.compositor)
-        {
-            region.add(s, s, w, h);
-            popup
-                .wl_surface()
-                .set_input_region(Some(region.wl_region()));
-        }
+        self.fit_popup(&popup, spec.shadow as i32, spec.width, spec.height);
         if spec.grab {
             match &self.seat {
                 Some(seat) => popup.xdg_popup().grab(seat, self.input_serial),
@@ -1264,16 +1297,36 @@ impl Shell {
         view.region = Some(view.region.map_or(rect, |r| r.union(rect)));
     }
 
-    /// Новый размер поверхности слоя, в логических точках.
+    /// Новый размер поверхности слоя или всплывающего, в логических точках.
+    /// Всплывающее композитор ставит у его якоря заново
+    /// (`xdg_popup.reposition`); не умеет — оно остаётся, каким было.
     pub fn resize(&mut self, id: SurfaceId, width: u32, height: u32) {
-        let Some(view) = self.view_mut(id) else {
+        let Some(index) = self.views.iter().position(|v| v.id == id) else {
             return;
         };
-        if let Surface::Layer(layer) = &view.surface
-            && (view.width, view.height) != (width, height)
-        {
-            layer.set_size(width, height);
-            layer.commit();
+        let view = &self.views[index];
+        if (view.width, view.height) == (width, height) {
+            return;
+        }
+        match (&view.surface, &view.popup) {
+            (Surface::Layer(layer), _) => {
+                layer.set_size(width, height);
+                layer.commit();
+            }
+            // Пока композитор не поставил его в первый раз — рано.
+            (Surface::Popup(popup), Some(spec)) if view.configured => {
+                let spec = PopupSpec {
+                    width,
+                    height,
+                    ..spec.clone()
+                };
+                match self.positioner(&spec) {
+                    Ok(positioner) => popup.reposition(&positioner, 0),
+                    Err(e) => warn!("{e:#}"),
+                }
+                self.views[index].popup = Some(spec);
+            }
+            _ => {}
         }
     }
 
@@ -1378,6 +1431,45 @@ impl Shell {
                 self.draw(i);
             }
         }
+        self.watch_frames(now);
+    }
+
+    /// Страховка, чтобы поверхность не застыла полупрозрачной до следующего
+    /// события (мыши, клавиши): если кадр нарисован посреди появления или
+    /// ухода, а композитор дольше [`FRAME_STALL`] молчит, что показал его,
+    /// цикл сам проснётся и дорисует. Прочие анимации ждут композитор
+    /// сколько надо: на погашенном мониторе он кадров не просит, и рисовать
+    /// там незачем. В покое таймера нет.
+    fn watch_frames(&mut self, now: Duration) {
+        let stalled = |v: &View| v.frame_pending && v.unsettled && v.wants_frame();
+        let Some(at) = (self.views.iter())
+            .filter(|v| stalled(v))
+            .map(|v| v.pending_since + FRAME_STALL)
+            .min()
+        else {
+            return;
+        };
+        if self.frame_watch.is_some_and(|planned| planned <= at) {
+            return;
+        }
+        self.frame_watch = Some(at);
+        let timer = Timer::from_duration(at.saturating_sub(now));
+        let inserted = self.loop_handle.insert_source(timer, move |_, _, shell| {
+            shell.frame_watch = None;
+            let now = shell.now();
+            for view in &mut shell.views {
+                if stalled(view) && now.saturating_sub(view.pending_since) >= FRAME_STALL {
+                    debug!(id = ?view.id, "композитор молчит о кадре: рисуем дальше");
+                    view.frame_pending = false;
+                }
+            }
+            // Нарисует flush после этого витка; ещё молчит — новый таймер.
+            TimeoutAction::Drop
+        });
+        if let Err(e) = inserted {
+            warn!("таймер: {e}");
+            self.frame_watch = None;
+        }
     }
 
     fn draw(&mut self, index: usize) {
@@ -1394,6 +1486,7 @@ impl Shell {
             surface.frame(&self.qh, FrameCallbackData(surface.clone()));
             view.surface.commit();
             view.frame_pending = true;
+            view.pending_since = now;
             return;
         }
         if !view.dirty {
@@ -1444,6 +1537,8 @@ impl Shell {
         }
         view.surface.commit();
         view.frame_pending = true;
+        view.pending_since = now;
+        view.unsettled = view.ui.revealing(now);
         view.ui.committed(self.start.elapsed());
         view.dirty = view.ui.animating(now);
         // Ширины доехали — у виджетов новые места: диктору новое дерево.
@@ -1514,6 +1609,8 @@ impl Shell {
         }
         view.surface.commit();
         view.frame_pending = true;
+        view.pending_since = now;
+        view.unsettled = view.ui.revealing(now);
         view.ui.committed(self.start.elapsed());
         view.dirty = view.ui.animating(now);
         // Ширины доехали — у виджетов новые места: диктору новое дерево.
@@ -1768,10 +1865,15 @@ impl PopupHandler for Shell {
         let first = !view.configured;
         view.configured = true;
         view.placed = Some(configure.position);
-        if first || size != (view.width, view.height) {
+        let resized = size != (view.width, view.height);
+        if first || resized {
             (view.width, view.height) = size;
             view.dirty = true;
             view.frame_pending = false;
+        }
+        if resized {
+            let shadow = view.shadow;
+            self.fit_popup(popup, shadow, size.0, size.1);
         }
     }
 

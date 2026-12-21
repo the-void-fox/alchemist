@@ -256,6 +256,11 @@ impl Ui {
         }
     }
 
+    /// Поверхность ещё появляется или уходит ([`Ui::reveal`]).
+    pub(crate) fn revealing(&mut self, now: Duration) -> bool {
+        self.reveal.moving(now) || self.reveal_waits.is_some()
+    }
+
     /// Кадр уже отдан композитору хоть раз: поверхность была на экране.
     pub(crate) fn was_committed(&self) -> bool {
         self.committed
@@ -360,6 +365,16 @@ impl Ui {
         let (mut cx, widgets) = self.cx(now);
         let widget = widgets.iter_mut().find(|w| w.id() == id)?;
         Some(widget.measure(&mut cx))
+    }
+
+    /// Сколько места хотят все виджеты вместе, с отступами групп: открыть
+    /// всплывающее из многих виджетов ровно по содержимому.
+    pub fn natural_size(&mut self, now: Duration) -> (f64, f64) {
+        let shape = self.theme.shape.clone();
+        let (mut cx, widgets) = self.cx(now);
+        let sizes: Vec<_> = widgets.iter_mut().map(|w| w.measure(&mut cx)).collect();
+        let grows: Vec<_> = widgets.iter().map(|w| w.grow()).collect();
+        layout::natural(&self.groups, &sizes, &grows, &shape)
     }
 
     /// Виджет по имени, чтобы поменять: текст, значение.
