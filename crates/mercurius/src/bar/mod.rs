@@ -195,6 +195,8 @@ struct DndConfig {
     text: String,
     /// Показывать бледный знак и выключенным: щёлкнуть — включить.
     show_off: bool,
+    /// Число пропущенных уведомлений рядом со знаком (приглушённо).
+    badge: bool,
     on_click: String,
 }
 
@@ -435,6 +437,8 @@ struct Bar {
     long_date: bool,
     /// «Не беспокоить» у сервера уведомлений; `None` — сервера нет.
     dnd: Option<bool>,
+    /// Сколько пропущенных уведомлений (вторая строка файла сервера).
+    missed: u32,
     #[cfg(feature = "bar-tray")]
     tray: TrayState,
     #[cfg(feature = "bar-media")]
@@ -472,6 +476,7 @@ impl Bar {
             poke: None,
             long_date: false,
             dnd: None,
+            missed: 0,
             #[cfg(feature = "bar-tray")]
             tray: TrayState::default(),
             #[cfg(feature = "bar-media")]
@@ -837,10 +842,20 @@ impl Bar {
             }
             // Не беспокоить.
             if let Some(cell) = ui.get_mut::<Cell>("dnd") {
+                let missed = if c.dnd.badge { self.missed } else { 0 };
                 match self.dnd {
                     Some(true) => {
+                        let text = match missed {
+                            0 => c.dnd.text.clone(),
+                            n => format!("{} {n}", c.dnd.text),
+                        };
                         changed |= cell.set_glyph(Some(&c.dnd.glyph));
-                        changed |= cell.set(c.dnd.text.clone(), Ink::Full);
+                        changed |= cell.set(text, Ink::Full);
+                    }
+                    // Пропущенное — числом, приглушённо.
+                    Some(false) if missed > 0 => {
+                        changed |= cell.set_glyph(Some(&c.dnd.glyph));
+                        changed |= cell.set(missed.to_string(), Ink::Faint);
                     }
                     Some(false) if c.dnd.show_off => {
                         changed |= cell.set_glyph(Some(&c.dnd.glyph));
@@ -1062,11 +1077,28 @@ fn notify_file(extension: &str) -> Option<PathBuf> {
     Some(PathBuf::from(dir).join(format!("mercurius-notify.{display}.{extension}")))
 }
 
+/// Сказать серверу уведомлений слово. Ответ не ждём: файл поменяется —
+/// значок тоже.
+fn notify_say(line: &str) {
+    if let Some(path) = notify_file("sock")
+        && let Ok(mut stream) = std::os::unix::net::UnixStream::connect(path)
+    {
+        use std::io::Write;
+        let _ = stream.write_all(format!("{line}\n").as_bytes());
+    }
+}
+
 impl Bar {
     fn read_dnd(&mut self) {
-        self.dnd = notify_file("dnd")
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .map(|s| s.trim() == "on");
+        let text = notify_file("dnd").and_then(|p| std::fs::read_to_string(p).ok());
+        let mut lines = text.as_deref().unwrap_or_default().lines();
+        self.dnd = text
+            .is_some()
+            .then(|| lines.next().is_some_and(|l| l.trim() == "on"));
+        self.missed = lines
+            .next()
+            .and_then(|l| l.trim().parse().ok())
+            .unwrap_or(0);
     }
 }
 
@@ -1795,20 +1827,22 @@ impl Program for Bar {
             } else {
                 media::Ask::Previous
             }),
-            ("dnd", Response::Clicked) => {
-                // Ответ не ждём: файл поменяется — значок тоже.
-                if let Some(path) = notify_file("sock")
-                    && let Ok(mut stream) = std::os::unix::net::UnixStream::connect(path)
-                {
-                    use std::io::Write;
-                    let _ = stream.write_all(b"dnd toggle\n");
-                }
-            }
+            // Левый щелчок — центр уведомлений, правый — «не беспокоить».
+            ("dnd", Response::Clicked) => notify_say("center toggle"),
             _ => {}
         }
     }
 
     fn click(&mut self, shell: &mut Shell, surface: SurfaceId, at: Point, button: Button) {
+        if button == Button::Right
+            && self.config.on_click("dnd").is_empty()
+            && shell
+                .peek(surface)
+                .and_then(|ui| ui.get_mut::<Cell>("dnd"))
+                .is_some_and(|cell| cell.contains(at))
+        {
+            notify_say("dnd toggle");
+        }
         // Правый щелчок на плеере: меню плееров.
         #[cfg(feature = "bar-media")]
         if button == Button::Right
