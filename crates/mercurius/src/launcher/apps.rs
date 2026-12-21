@@ -5,6 +5,8 @@
 //! `$XDG_DATA_DIRS`; одноимённый файл из более ранней папки главнее (свой
 //! .desktop заменяет системный). Список перечитывается, только когда
 //! какая-то из папок поменялась.
+//!
+//! Знак и подпись строки — по категории программы (`super::category`).
 
 use std::{
     collections::{HashMap, HashSet},
@@ -14,7 +16,8 @@ use std::{
 
 use super::{
     Provider,
-    item::{Action, Icon, Item, score},
+    category::{self, Category, Signs},
+    item::{Action, Icon, Item, highlight, score},
 };
 
 /// Программа из .desktop.
@@ -31,6 +34,8 @@ pub struct Entry {
     pub exec: Vec<String>,
     pub terminal: bool,
     pub keywords: Vec<String>,
+    /// Главная категория freedesktop, если есть.
+    pub category: Option<&'static Category>,
     /// app_id окон программы, если он не совпадает с именем файла.
     pub wm_class: Option<String>,
     pub actions: Vec<DesktopAction>,
@@ -48,16 +53,94 @@ pub struct Apps {
     /// Когда папки менялись в прошлый раз: изменились — перечитать.
     stamps: Vec<(PathBuf, Option<SystemTime>)>,
     actions: bool,
+    /// Вместо значков программ — знаки их категорий.
+    signs: bool,
+    /// Те же знаки для источника окон.
+    known: Signs,
 }
 
 impl Apps {
-    pub fn new(actions: bool) -> Self {
+    pub fn new(actions: bool, signs: bool, known: Signs) -> Self {
         Self {
             entries: Vec::new(),
             stamps: Vec::new(),
             actions,
+            signs,
+            known,
         }
     }
+
+    /// Знак категории или значок программы `icon`; без значка — всё равно
+    /// знак.
+    fn icon(&self, e: &Entry, icon: Option<&String>) -> Icon {
+        match icon {
+            Some(icon) if !self.signs => Icon::App(icon.clone()),
+            _ => Icon::Glyph(category::sign(e.category).into()),
+        }
+    }
+}
+
+/// Чем найдено: по имени — видно и так, по другому слову — сказать.
+fn best_match<'a>(e: &'a Entry, query: &str) -> (f64, Option<&'a str>) {
+    let exec = e.exec.first().map(|x| basename(x)).unwrap_or_default();
+    let mut best = (score(query, &e.name), None);
+    let others = [
+        (e.name_c.as_str(), 0.98),
+        (e.generic.as_deref().unwrap_or(""), 0.85),
+        (exec, 0.85),
+        (e.comment.as_deref().unwrap_or(""), 0.5),
+    ];
+    let keywords = e.keywords.iter().map(|k| (k.as_str(), 0.8));
+    for (text, weight) in others.into_iter().chain(keywords) {
+        let s = score(query, text) * weight;
+        if s > best.0 {
+            // Пояснение и так под названием: в нём видно, что совпало.
+            let shown = Some(text) == e.generic.as_deref() || Some(text) == e.comment.as_deref();
+            best = (s, (!shown).then_some(text));
+        }
+    }
+    if best.1.is_some() && !highlight(&e.name, query).is_empty() {
+        best.1 = None;
+    }
+    best
+}
+
+/// Пояснение под названием: «Сеть · веб-браузер», а если нашлось не по
+/// имени — ещё и по какому слову.
+fn describe(e: &Entry, word: Option<&str>) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(c) = e.category {
+        parts.push(c.name.into());
+    }
+    if let Some(text) = e.generic.as_deref().or(e.comment.as_deref()) {
+        parts.push(if parts.is_empty() {
+            text.into()
+        } else {
+            lower_first(text, &e.name)
+        });
+    }
+    if let Some(word) = word {
+        parts.push(format!("по слову {}", word.to_lowercase()));
+    }
+    parts.join(" · ")
+}
+
+/// Со строчной буквы — продолжение после «·». Сокращения («IRC-клиент») и
+/// имя самой программы («Firefox для…») — как есть.
+fn lower_first(text: &str, name: &str) -> String {
+    let word: String = text.chars().take_while(|c| c.is_alphabetic()).collect();
+    let mut chars = text.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    let keep = word.chars().skip(1).any(char::is_uppercase)
+        || name
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|n| !n.is_empty() && n.to_lowercase() == word.to_lowercase());
+    if keep {
+        return text.into();
+    }
+    first.to_lowercase().chain(chars).collect()
 }
 
 impl Provider for Apps {
@@ -71,36 +154,30 @@ impl Provider for Apps {
         if stamps != self.stamps || self.entries.is_empty() {
             self.entries = scan(&dirs);
             self.stamps = stamps;
+            let mut known = self.known.borrow_mut();
+            known.clear();
+            for e in &self.entries {
+                let sign = category::sign(e.category);
+                let id = e.id.strip_suffix(".desktop").unwrap_or(&e.id);
+                known.insert(id.to_lowercase(), sign);
+                if let Some(class) = &e.wm_class {
+                    known.insert(class.to_lowercase(), sign);
+                }
+            }
             tracing::debug!(count = self.entries.len(), "программы перечитаны");
         }
     }
 
     fn query(&mut self, query: &str, _exclusive: bool, out: &mut Vec<Item>) {
         for e in &self.entries {
-            let exec = e.exec.first().map(|x| basename(x)).unwrap_or_default();
-            let s = if query.trim().is_empty() {
-                0.05
+            let (s, word) = if query.trim().is_empty() {
+                (0.05, None)
             } else {
-                let fields = [
-                    (e.name.as_str(), 1.0),
-                    (e.name_c.as_str(), 0.98),
-                    (e.generic.as_deref().unwrap_or(""), 0.85),
-                    (exec, 0.85),
-                    (e.comment.as_deref().unwrap_or(""), 0.5),
-                ];
-                let mut best = fields
-                    .iter()
-                    .map(|(text, weight)| score(query, text) * weight)
-                    .fold(0.0, f64::max);
-                for k in &e.keywords {
-                    best = best.max(score(query, k) * 0.8);
-                }
-                best
+                best_match(e, query)
             };
             if s <= 0.0 {
                 continue;
             }
-            let subtitle = e.generic.clone().or_else(|| e.comment.clone());
             out.push(
                 Item::new(
                     &e.name,
@@ -110,8 +187,8 @@ impl Provider for Apps {
                         terminal: e.terminal,
                     },
                 )
-                .subtitle(subtitle.unwrap_or_default())
-                .icon(e.icon.clone().map_or(Icon::Glyph("☿".into()), Icon::App))
+                .subtitle(describe(e, word))
+                .icon(self.icon(e, e.icon.as_ref()))
                 .score(s)
                 .key(format!("app:{}", e.id))
                 .complete(e.name.clone()),
@@ -136,12 +213,8 @@ impl Provider for Apps {
                             terminal: e.terminal,
                         },
                     )
-                    .icon(
-                        a.icon
-                            .clone()
-                            .or_else(|| e.icon.clone())
-                            .map_or(Icon::Glyph("☿".into()), Icon::App),
-                    )
+                    .subtitle(format!("Действие программы {}", e.name))
+                    .icon(self.icon(e, a.icon.as_ref().or(e.icon.as_ref())))
                     .score(s * 0.95)
                     .key(format!("app:{}:{}", e.id, a.name)),
                 );
@@ -367,6 +440,7 @@ pub fn parse(id: &str, text: &str, locale: &[String], desktops: &[String]) -> Op
         exec,
         terminal: yes("Terminal"),
         keywords,
+        category: category::of(&list("Categories")),
         wm_class: main.get("StartupWMClass").cloned(),
         actions,
     })
@@ -489,6 +563,7 @@ Comment=Browse the Web
 Icon=firefox
 Exec=firefox --name firefox %U
 Keywords=Internet;WWW;
+Categories=Network;WebBrowser;
 Actions=new-private-window;
 
 [Desktop Action new-private-window]
@@ -506,8 +581,49 @@ Exec=firefox --private-window %U
         assert_eq!(e.generic.as_deref(), Some("Веб-браузер"));
         assert_eq!(e.exec, ["firefox", "--name", "firefox"]);
         assert_eq!(e.keywords, ["Internet", "WWW"]);
+        assert_eq!(e.category.map(|c| c.sign), Some("🜁"));
         assert_eq!(e.actions[0].name, "Новое приватное окно");
         assert_eq!(e.actions[0].exec, ["firefox", "--private-window"]);
+    }
+
+    #[test]
+    fn subtitle_is_category_then_description() {
+        let ru = vec!["ru".to_string()];
+        let e = parse("firefox.desktop", FIREFOX, &ru, &[]).unwrap();
+        assert_eq!(describe(&e, None), "Сеть · веб-браузер");
+        // Нашлось по имени — слово не нужно, по ключевому — сказать.
+        assert_eq!(best_match(&e, "fire").1, None);
+        assert_eq!(best_match(&e, "веб").1, None);
+        let (s, word) = best_match(&e, "inter");
+        assert!(s > 0.5);
+        assert_eq!(describe(&e, word), "Сеть · веб-браузер · по слову internet");
+        // Данных меньше — только то, что есть.
+        let mut e = Entry {
+            name: "Irssi".into(),
+            generic: Some("IRC-клиент".into()),
+            ..Entry::default()
+        };
+        assert_eq!(describe(&e, None), "IRC-клиент");
+        e.category = category::of(&["Network".into()]);
+        assert_eq!(describe(&e, None), "Сеть · IRC-клиент");
+        e.generic = Some("Irssi для терминала".into());
+        assert_eq!(describe(&e, None), "Сеть · Irssi для терминала");
+        e.generic = None;
+        assert_eq!(describe(&e, None), "Сеть");
+    }
+
+    #[test]
+    fn signs_or_icons_by_choice() {
+        let known = Signs::default();
+        let e = parse("firefox.desktop", FIREFOX, &[], &[]).unwrap();
+        let signs = Apps::new(true, true, known.clone());
+        assert_eq!(
+            signs.icon(&e, e.icon.as_ref()),
+            Icon::Glyph("🜁".to_string())
+        );
+        let icons = Apps::new(true, false, known);
+        assert_eq!(icons.icon(&e, e.icon.as_ref()), Icon::App("firefox".into()));
+        assert_eq!(icons.icon(&e, None), Icon::Glyph("🜁".into()));
     }
 
     #[test]

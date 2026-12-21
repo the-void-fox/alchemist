@@ -31,6 +31,7 @@
 mod apps;
 #[cfg(feature = "launcher-calc")]
 mod calc;
+mod category;
 #[cfg(feature = "launcher-files")]
 mod files;
 mod footer;
@@ -98,7 +99,11 @@ pub trait Provider {
 struct Config {
     width: u32,
     height: u32,
+    /// Где плашка по высоте: 0 — сверху, 0.5 — посередине, 1 — внизу.
+    position: f64,
     scrim: bool,
+    /// Чем рисовать строки: знаками или значками программ.
+    icons: Icons,
     limit: usize,
     history: bool,
     terminal: Vec<String>,
@@ -109,6 +114,16 @@ struct Config {
     power: Toggle,
     symbols: Prefixed,
     files: Prefixed,
+}
+
+/// Что слева в строках.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Icons {
+    /// Алхимические знаки по категории программы.
+    Signs,
+    /// Значки программ и типов файлов из темы значков.
+    Apps,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -236,17 +251,29 @@ impl Launcher {
         let mut out: Vec<Box<dyn Provider>> = Vec::new();
         #[allow(unused_variables)]
         let c = &self.config;
+        #[allow(unused_variables)]
+        let signs = c.icons == Icons::Signs;
+        #[allow(unused_variables)]
+        let known = category::Signs::default();
         #[cfg(feature = "launcher-calc")]
         if c.calc.enable {
             out.push(Box::new(Prefixing::new(&c.calc.prefix, calc::Calc)));
         }
         #[cfg(feature = "launcher-apps")]
         if c.apps.enable {
-            out.push(Box::new(apps::Apps::new(c.apps.actions)));
+            out.push(Box::new(apps::Apps::new(
+                c.apps.actions,
+                signs,
+                known.clone(),
+            )));
         }
         #[cfg(feature = "launcher-windows")]
         if c.windows.enable {
-            out.push(Box::new(windows::Windows::new(&c.windows.prefix)));
+            out.push(Box::new(windows::Windows::new(
+                &c.windows.prefix,
+                signs,
+                known.clone(),
+            )));
         }
         #[cfg(feature = "launcher-power")]
         if c.power.enable {
@@ -258,7 +285,7 @@ impl Launcher {
         }
         #[cfg(feature = "launcher-files")]
         if c.files.enable {
-            out.push(Box::new(files::Files::new(&c.files.prefix)));
+            out.push(Box::new(files::Files::new(&c.files.prefix, signs)));
         }
         #[cfg(feature = "launcher-symbols")]
         if c.symbols.enable {
@@ -330,6 +357,12 @@ impl Launcher {
             spec.edges = Edges::ALL;
             spec.width = 0;
             spec.height = 0;
+        } else if let Some((output, top)) = self.place(shell) {
+            // Только плашка: выше середины её ставит отступ от верха — его
+            // высота известна, когда известен монитор.
+            spec.edges.top = true;
+            spec.margin[0] = top;
+            spec.output = output;
         }
         match shell.open(Spec::Layer(spec), ui) {
             Ok(id) => self.surface = Some(id),
@@ -348,6 +381,24 @@ impl Launcher {
             ui.set_revealed(0.0);
             ui.reveal(1.0, RISE, &motion, now);
         }
+    }
+
+    /// Без затемнения: на каком мониторе и насколько ниже его верха
+    /// плашка. `None` — не узнать, пусть стоит посередине.
+    fn place(&self, shell: &Shell) -> Option<(Option<String>, i32)> {
+        let outputs: Vec<_> = (shell.outputs().into_iter())
+            .map(|o| (o.name, o.height))
+            .collect();
+        // Какой монитор в фокусе, знает композитор; спрашивать — только если
+        // от этого что-то зависит.
+        let same = outputs.windows(2).all(|w| w[0].1 == w[1].1);
+        let focused = if same { None } else { focused_monitor() };
+        top_margin(
+            &outputs,
+            focused.as_deref(),
+            self.config.position,
+            self.config.height,
+        )
     }
 
     fn hide(&mut self, shell: &mut Shell) {
@@ -371,19 +422,20 @@ impl Launcher {
 
     fn build(&self, shell: &Shell) -> Ui {
         let (w, h) = (f64::from(self.config.width), f64::from(self.config.height));
+        let above = share_above(self.config.position);
         let plate = Group::column().gap(0.0).padding(1.0).card().outline();
         let mut ui = Ui::new(shell.theme().clone(), "Лаунчер").transparent();
         if self.config.scrim {
             ui = ui
                 .scrim()
                 .root(Group::column().gap(0.0).padding(0.0).align(Align::Center));
-            ui.spacer();
+            ui.spacer_share(above);
             ui.group(Group::row().gap(0.0).padding(0.0), |ui| {
                 ui.spacer();
                 ui.group(plate.width(w).height(h), Self::content);
                 ui.spacer();
             });
-            ui.spacer();
+            ui.spacer_share(1.0 - above);
         } else {
             ui = ui.root(plate);
             Self::content(&mut ui);
@@ -402,8 +454,10 @@ impl Launcher {
                 .height(68.0),
             |ui| {
                 ui.push(
+                    // Шрифтом знаков: в моноширинном ❯ нет, а в запасном —
+                    // ростом со строчную букву. Ростом почти со строку.
                     Label::new("glyph", "❯")
-                        .style(TextStyle::MONO.scale(1.23))
+                        .style(TextStyle::SYMBOL.scale(1.43))
                         .faint(),
                 )
                 .push(
@@ -626,6 +680,43 @@ impl Launcher {
     }
 }
 
+/// Какая доля свободного места — над плашкой.
+fn share_above(position: f64) -> f64 {
+    if position.is_finite() {
+        position.clamp(0.0, 1.0)
+    } else {
+        0.5
+    }
+}
+
+/// Отступ плашки высотой `height` от верха монитора — и на каком она.
+/// `outputs` — имена и высоты; монитор в фокусе известен — он, один или
+/// все одной высоты — без разницы, какой (`None`: выберет композитор).
+fn top_margin(
+    outputs: &[(String, i32)],
+    focused: Option<&str>,
+    position: f64,
+    height: u32,
+) -> Option<(Option<String>, i32)> {
+    let top = |screen: i32| {
+        let free = f64::from(screen) - f64::from(height);
+        (free.max(0.0) * share_above(position)).round() as i32
+    };
+    if let Some((name, h)) = outputs.iter().find(|o| Some(o.0.as_str()) == focused) {
+        return Some((Some(name.clone()), top(*h)));
+    }
+    let &(_, first) = outputs.first()?;
+    let same = first > 0 && outputs.iter().all(|o| o.1 == first);
+    same.then(|| (None, top(first)))
+}
+
+/// Монитор в фокусе, если сеанс — Alchemist.
+fn focused_monitor() -> Option<String> {
+    let reply = alchemist::request(&json!("monitors")).ok()?;
+    let monitors: Vec<alchemist::Monitor> = serde_json::from_value(reply).ok()?;
+    monitors.into_iter().find(|m| m.focused).map(|m| m.name)
+}
+
 /// Подпись режима по источнику.
 fn mode_of(name: &str) -> &'static str {
     match name {
@@ -836,6 +927,29 @@ mod tests {
         assert!(config.apps.enable);
         assert!(config.scrim);
         assert_eq!((config.width, config.height), (680, 468));
+        assert_eq!((config.position, config.icons), (0.37, Icons::Signs));
+    }
+
+    #[test]
+    fn plate_place_without_scrim() {
+        let out = |list: &[(&str, i32)]| -> Vec<(String, i32)> {
+            list.iter().map(|(n, h)| (n.to_string(), *h)).collect()
+        };
+        // Как в макете: 1440 − 468 = 972, 37 % — 360.
+        let one = out(&[("DP-1", 1440)]);
+        assert_eq!(top_margin(&one, None, 0.37, 468), Some((None, 360)));
+        assert_eq!(top_margin(&one, None, 0.0, 468), Some((None, 0)));
+        assert_eq!(top_margin(&one, None, 7.0, 468), Some((None, 972)));
+        assert_eq!(top_margin(&one, None, f64::NAN, 468), Some((None, 486)));
+        assert_eq!(top_margin(&one, None, 0.37, 2000), Some((None, 0)));
+        let two = out(&[("DP-1", 1440), ("HDMI-A-1", 1080)]);
+        assert_eq!(
+            top_margin(&two, Some("HDMI-A-1"), 0.5, 480),
+            Some((Some("HDMI-A-1".into()), 300))
+        );
+        // Высоты разные, а какой в фокусе — не узнать: посередине.
+        assert_eq!(top_margin(&two, None, 0.37, 468), None);
+        assert_eq!(top_margin(&[], None, 0.37, 468), None);
     }
 
     #[test]
@@ -844,10 +958,15 @@ mod tests {
             std::env::temp_dir().join(format!("mercurius-launcher-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let user = dir.join("launcher.toml");
-        std::fs::write(&user, "scrim = false\nwidth = 700\n").unwrap();
+        std::fs::write(
+            &user,
+            "scrim = false\nwidth = 700\nposition = 0.5\nicons = \"apps\"\n",
+        )
+        .unwrap();
         let config: Config = Layers::with_user(BUILTIN, user).load().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(!config.scrim);
         assert_eq!(config.width, 700);
+        assert_eq!((config.position, config.icons), (0.5, Icons::Apps));
     }
 }

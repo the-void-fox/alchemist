@@ -1,7 +1,8 @@
 //! Список результатов лаунчера: знак слева, название и пояснение двумя
 //! строками; буквы, что совпали с запросом, ярче и плотнее. Выбранная
 //! строка — подложкой `selection`, чертой слева и подсказками клавиш
-//! справа; значки программ — серыми, у выбранной — в цвете. Мышь
+//! справа; значки программ (`icons = "apps"`) — серыми, у выбранной — в
+//! цвете. Мышь
 //! подсвечивает, щелчок открывает. Выбор двигает программа (стрелки
 //! остаются у поля ввода).
 
@@ -10,7 +11,7 @@ use std::{any::Any, time::Duration};
 use accesskit::{Action, ActionRequest, Node, Role};
 use mercurius::{
     paint::Painter,
-    text::TextStyle,
+    text::{TextStyle, ink_bounds},
     theme::Rgba,
     widget::{Cx, Grow, Input, Response, Widget},
 };
@@ -25,24 +26,68 @@ const ROW: f64 = 56.0;
 /// Воздух над первой и под последней строкой.
 const PAD: f64 = 8.0;
 
-/// Подсказки клавиш у выбранной строки: только те, что в лаунчере есть.
-pub fn hints(action: &Do) -> String {
+/// Между знаком клавиши и её подписью, и между подсказками.
+const HINT_GAP: f64 = 7.0;
+const HINT_BETWEEN: f64 = 20.0;
+
+/// Подсказки клавиш у выбранной строки — (клавиша, подпись): только те, что
+/// в лаунчере есть.
+pub fn hints(action: &Do) -> Vec<(&'static str, &'static str)> {
     let mut out = match action {
-        Do::Copy(_) => String::from("↵ скопировать"),
-        _ => String::from("↵ открыть"),
+        Do::Copy(_) => vec![("↵", "скопировать")],
+        _ => vec![("↵", "открыть")],
     };
     if matches!(action, Do::Launch { .. } | Do::Shell { .. }) {
-        out.push_str("   ⇧↵ в терминале");
+        out.push(("⇧↵", "в терминале"));
     }
-    out.push_str("   ⇥ дополнить");
+    out.push(("⇥", "дополнить"));
     out
+}
+
+/// Знак клавиши: в Geist стрелки крупнее и одной руки, а в моноширинном их
+/// нет — запасной шрифт рисует их мельче строчных букв.
+const KEY_SCALE: f32 = 0.92;
+
+/// Свёрстанная подсказка: знак клавиши и подпись, с местом их краски —
+/// знак встаёт по середине подписи, а не по рамке строки.
+struct Hint {
+    key: Layout<Rgba>,
+    label: Layout<Rgba>,
+    /// На сколько ниже середины строки начинать знак и подпись.
+    key_dy: f64,
+    label_dy: f64,
+}
+
+impl Hint {
+    fn new(cx: &mut Cx, key: &str, label: &str, ink: Rgba) -> Self {
+        let key = cx.styled(key, TextStyle::BODY.scale(KEY_SCALE), ink);
+        let label = cx.styled(label, TextStyle::LABEL, ink);
+        let middle =
+            |l: &Layout<Rgba>| -ink_bounds(l).map_or(f64::from(l.height()) / 2.0, |r| r.center().y);
+        Self {
+            key_dy: middle(&key),
+            label_dy: middle(&label),
+            key,
+            label,
+        }
+    }
+
+    fn width(&self) -> f64 {
+        f64::from(self.key.width()) + HINT_GAP + f64::from(self.label.width())
+    }
+
+    fn paint(&self, p: &mut Painter, x: f64, mid: f64) {
+        p.text(&self.key, x, mid + self.key_dy);
+        let x = x + f64::from(self.key.width()) + HINT_GAP;
+        p.text(&self.label, x, mid + self.label_dy);
+    }
 }
 
 struct Texts {
     /// Название кусками: совпавшие с запросом — отдельно.
     title: Vec<Layout<Rgba>>,
     subtitle: Option<Layout<Rgba>>,
-    hints: Option<Layout<Rgba>>,
+    hints: Vec<Hint>,
     glyph: Option<Layout<Rgba>>,
     /// Цвет, которым свёрстано: выбор поменялся — заново.
     selected: bool,
@@ -215,8 +260,14 @@ impl Results {
                 .as_deref()
                 .map(|s| cx.styled(s, TextStyle::BODY.scale(0.92), c.text_faint))
         };
-        let hints = (selected && !armed)
-            .then(|| cx.styled(&hints(&item.action), TextStyle::LABEL, c.text_faint));
+        let hints = if selected && !armed {
+            hints(&item.action)
+                .into_iter()
+                .map(|(key, label)| Hint::new(cx, key, label, c.text_faint))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let ink = if selected {
             c.text_strong
         } else {
@@ -224,6 +275,7 @@ impl Results {
         };
         let glyph = match &item.icon {
             Icon::Glyph(g) => Some(cx.styled(g, TextStyle::SYMBOL.scale(1.385), ink)),
+            Icon::Mono(g) => Some(cx.styled(g, TextStyle::MONO.scale(1.385), ink)),
             // Значка не найдётся — первая буква названия, с засечками.
             Icon::App(_) => {
                 let first: String = item
@@ -336,10 +388,10 @@ impl Widget for Results {
                     p.text(glyph, icon_rect.center().x - gw / 2.0, mid - gh / 2.0);
                 }
                 let mut right = rect.x1 - 20.0;
-                if let Some(hints) = &t.hints {
-                    let w = f64::from(hints.width());
-                    p.text(hints, right - w, mid - f64::from(hints.height()) / 2.0);
-                    right -= w + 16.0;
+                for hint in t.hints.iter().rev() {
+                    right -= hint.width();
+                    hint.paint(p, right, mid);
+                    right -= HINT_BETWEEN;
                 }
                 let x = rect.x0 + 62.0;
                 let th = t
@@ -470,10 +522,10 @@ mod tests {
             argv: vec!["x".into()],
             terminal: false,
         };
-        let h = hints(&launch);
-        assert!(h.contains("открыть") && h.contains("в терминале") && h.contains("дополнить"));
-        let copy = hints(&Do::Copy("a".into()));
-        assert!(copy.contains("скопировать") && !copy.contains("терминале"));
-        assert!(!hints(&Do::FocusWindow(1)).contains("терминале"));
+        let labels = |action: &Do| -> Vec<&str> { hints(action).iter().map(|h| h.1).collect() };
+        assert_eq!(labels(&launch), ["открыть", "в терминале", "дополнить"]);
+        let copy = labels(&Do::Copy("a".into()));
+        assert_eq!(copy, ["скопировать", "дополнить"]);
+        assert!(!labels(&Do::FocusWindow(1)).contains(&"в терминале"));
     }
 }
