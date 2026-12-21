@@ -9,7 +9,7 @@
 # исчезает.
 
 # Ширина карточки, логические точки.
-width = 380
+width = 420
 # top-right, top-left, top, bottom-right, bottom-left, bottom.
 position = "top-right"
 # От края экрана (панель уже отступила сама): по вертикали, по горизонтали.

@@ -88,6 +88,8 @@ pub struct Ui {
     frame: Frame,
     /// Без заливки фона: то, что не нарисовали виджеты, прозрачно.
     transparent: bool,
+    /// Затемнение всей поверхности цветом `scrim`: плашка посреди неё.
+    scrim: bool,
 }
 
 /// Где у поверхности линия-край.
@@ -142,6 +144,7 @@ impl Ui {
             rise: 0.0,
             frame: Frame::None,
             transparent: false,
+            scrim: false,
         }
     }
 
@@ -149,6 +152,15 @@ impl Ui {
     /// Фон не заливать: поверхность прозрачна там, где нет виджетов
     /// (меню поверх экрана: щелчок мимо карточки — закрыть).
     pub fn transparent(mut self) -> Self {
+        self.transparent = true;
+        self
+    }
+
+    /// Затемнить всю поверхность цветом `scrim` (под лаунчером): при
+    /// появлении проявляется вместе со всем, но не сдвигается. Щелчок мимо
+    /// плашек (групп `.card()`) приходит как `("scrim", Activated(0))`.
+    pub fn scrim(mut self) -> Self {
+        self.scrim = true;
         self.transparent = true;
         self
     }
@@ -376,6 +388,10 @@ impl Ui {
         let shown = self.reveal.value(now).clamp(0.0, 1.0);
         let rise = (1.0 - shown) * self.rise;
         painter.faded(shown, |painter| {
+            if self.scrim {
+                let (w, h) = self.size;
+                painter.fill(Rect::new(0.0, 0.0, w, h), 0.0, self.theme.colors.scrim);
+            }
             painter.shifted(0.0, rise, |painter| self.paint_all(painter, now));
         });
     }
@@ -390,6 +406,10 @@ impl Ui {
         for (group, rect) in self.groups.iter().zip(&self.group_rects) {
             if group.card {
                 painter.fill(*rect, self.theme.shape.radius, c.card);
+                if group.outline {
+                    let r = Rect::new(rect.x0 + 0.5, rect.y0 + 0.5, rect.x1 - 0.5, rect.y1 - 0.5);
+                    painter.stroke(r, self.theme.shape.radius, 1.0, c.line_strong);
+                }
             }
         }
         for line in &self.separators {
@@ -449,6 +469,11 @@ impl Ui {
         any | self.sizing | self.reveal.moving(now) | self.reveal_waits.is_some()
     }
 
+    /// Точка над плашкой (группой `.card()`).
+    fn in_card(&self, pos: Point) -> bool {
+        (self.groups.iter().zip(&self.group_rects)).any(|(g, r)| g.card && r.contains(pos))
+    }
+
     fn at(&self, pos: Point) -> Option<usize> {
         self.rects.iter().position(|r| r.contains(pos))
     }
@@ -503,6 +528,11 @@ impl Ui {
         }
         // Нажатие мышью переводит фокус: на виджет, если он его берёт, иначе
         // фокус ни у кого. Рамку при этом не видно — работают мышью.
+        if let (Input::Press(p), true) = (input, self.scrim)
+            && !self.in_card(p)
+        {
+            out.push(("scrim".to_owned(), Response::Activated(0)));
+        }
         if let Input::Press(p) = input {
             let focus = self.at(p).filter(|&i| self.widgets[i].focusable());
             self.focus_visible = false;

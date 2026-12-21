@@ -42,7 +42,10 @@ pub struct Group {
     align: Option<Align>,
     grow: bool,
     share: bool,
+    width: Option<f64>,
+    height: Option<f64>,
     pub(crate) card: bool,
+    pub(crate) outline: bool,
     pub(crate) items: Vec<Item>,
 }
 
@@ -63,7 +66,10 @@ impl Group {
             align: None,
             grow: false,
             share: false,
+            width: None,
+            height: None,
             card: false,
+            outline: false,
             items: Vec::new(),
         }
     }
@@ -111,6 +117,23 @@ impl Group {
     /// Карточка: подложка цвета `card` со скруглением и отступом внутри.
     pub fn card(mut self) -> Self {
         self.card = true;
+        self
+    }
+
+    /// Рамка в точку цвета `line-strong` по краю карточки.
+    pub fn outline(mut self) -> Self {
+        self.outline = true;
+        self
+    }
+
+    /// Свой размер, точек: у плашки посреди пустого окна (лаунчер).
+    pub fn width(mut self, width: f64) -> Self {
+        self.width = Some(width);
+        self
+    }
+
+    pub fn height(mut self, height: f64) -> Self {
+        self.height = Some(height);
         self
     }
 
@@ -272,7 +295,14 @@ impl Build<'_> {
                     width: Dimension::length(w as f32),
                     height: Dimension::length(h as f32),
                 },
-                None => Size::auto(),
+                None => Size {
+                    width: group
+                        .width
+                        .map_or(Dimension::auto(), |w| Dimension::length(w as f32)),
+                    height: group
+                        .height
+                        .map_or(Dimension::auto(), |h| Dimension::length(h as f32)),
+                },
             },
             ..Style::default()
         };
@@ -399,6 +429,25 @@ mod tests {
         assert_eq!(line.y0, a.y1 + 8.0);
         assert_eq!(slider.y0, line.y1 + 8.0);
         assert_eq!((slider.x0, slider.x1), (6.0, 294.0));
+    }
+
+    #[test]
+    fn fixed_size_plate_stays_centered() {
+        // Плашка заданного размера посреди пустого окна: распорки по бокам.
+        let mut root = Group::column().padding(0.0).align(Align::Center);
+        root.items = vec![Item::Spacer, Item::Group(1), Item::Spacer];
+        let mut plate = Group::column().width(100.0).height(40.0).card();
+        plate.items = vec![Item::Widget(0)];
+        let placed = compute(
+            &[root, plate],
+            &[(10.0, 10.0)],
+            &[Grow::NONE],
+            &shape(),
+            (300.0, 200.0),
+        );
+        let r = placed.groups[1];
+        assert_eq!((r.width(), r.height()), (100.0, 40.0));
+        assert_eq!((r.x0, r.y0), (100.0, 80.0));
     }
 
     #[test]

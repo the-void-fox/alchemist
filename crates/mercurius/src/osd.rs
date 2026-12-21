@@ -93,7 +93,7 @@ impl Command {
                 let text = if a.muted {
                     "выкл".to_string()
                 } else {
-                    format!("{}%", a.percent)
+                    a.percent.to_string()
                 };
                 Some(("звук", f64::from(a.percent) / full, text, a.muted))
             }
@@ -103,7 +103,7 @@ impl Command {
                     warn!("яркость: {e:#}");
                 }
                 let p = light.percent()?;
-                Some(("яркость", f64::from(p) / 100.0, format!("{p}%"), false))
+                Some(("яркость", f64::from(p) / 100.0, p.to_string(), false))
             }
         }
     }
@@ -188,11 +188,30 @@ impl Osd {
         let motion = shell.theme().motion("osd", "open", "osd");
         if self.surface.is_none() {
             let mut ui = Ui::new(shell.theme().clone(), "Указатель")
-                .root(Group::row().inset(20.0, 0.0).gap(16.0).align(Align::Center))
+                .root(
+                    Group::row()
+                        .inset(22.0, 0.0)
+                        .gap(18.0)
+                        .align(Align::Center)
+                        .card(),
+                )
+                .transparent()
                 .frame();
-            ui.push(Label::new("label", label).style(TextStyle::LABEL).faint())
-                .push(Meter::new("meter", value))
-                .push(Label::new("value", &text).style(TextStyle::MONO.scale(0.95)));
+            ui.push(
+                Label::new("label", label)
+                    .style(TextStyle {
+                        spacing: 0.22,
+                        ..TextStyle::LABEL
+                    })
+                    .faint(),
+            )
+            .push(Meter::new("meter", value))
+            .push(
+                Label::new("value", &text)
+                    .style(TextStyle::MONO.scale(1.077).weight(500.0))
+                    .strong()
+                    .reserve("100"),
+            );
             ui.set_revealed(0.0);
             let (edges, margin) = match self.config.position {
                 Position::Bottom => (
@@ -325,8 +344,8 @@ impl Program for Osd {
     }
 }
 
-/// Шкала в волос: дорожка цвета линии, заполнение — чернилами (бледнее,
-/// если звук выключен).
+/// Шкала в волос: дорожка в точку, заполнение и засечка — чернилами
+/// (бледнее, если звук выключен).
 struct Meter {
     id: String,
     value: Tween,
@@ -363,19 +382,28 @@ impl Widget for Meter {
     }
     fn paint(&mut self, cx: &mut Cx, painter: &mut Painter, rect: Rect) {
         let c = &cx.theme.colors;
-        let y = rect.center().y;
-        let track = Rect::new(rect.x0, y - 1.0, rect.x1, y + 1.0);
-        painter.fill(track, 0.0, c.line);
-        let v = self.value.value(cx.now).clamp(0.0, 1.0);
-        let fill = if self.muted { c.text_faint } else { c.text };
+        let y = rect.center().y.round();
+        // Дорожка в точку (line-strong), заполнение в две, засечка — столбик.
         painter.fill(
-            Rect::new(rect.x0, y - 1.0, rect.x0 + rect.width() * v, y + 1.0),
+            Rect::new(rect.x0, y - 0.5, rect.x1, y + 0.5),
+            0.0,
+            c.line_strong,
+        );
+        let v = self.value.value(cx.now).clamp(0.0, 1.0);
+        let fill = if self.muted {
+            c.text_faint
+        } else {
+            c.text_strong
+        };
+        let x = rect.x0 + rect.width() * v;
+        painter.fill(Rect::new(rect.x0, y - 1.0, x, y + 1.0), 0.0, fill);
+        // Засечка на конце: как стрелка прибора.
+        let tick = x.clamp(rect.x0 + 0.5, rect.x1 - 0.5);
+        painter.fill(
+            Rect::new(tick - 0.5, y - 4.0, tick + 0.5, y + 4.0),
             0.0,
             fill,
         );
-        // Отметка на конце: как стрелка прибора.
-        let x = rect.x0 + rect.width() * v;
-        painter.fill(Rect::new(x - 1.0, y - 5.0, x + 1.0, y + 5.0), 0.0, fill);
     }
     fn input(&mut self, _: &mut Cx, _: Rect, _: Input) -> Option<Response> {
         None
