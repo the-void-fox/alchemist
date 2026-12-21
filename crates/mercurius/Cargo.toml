@@ -55,6 +55,8 @@ default = [
     "bar-tray",
     "bar-media",
     "bar-bluetooth",
+    "bar-cards",
+    "bar-power-profiles",
     "wallpaper",
     "notify",
     "osd",
@@ -89,6 +91,11 @@ bar-tray = ["bar", "dep:zbus"]
 bar-media = ["bar", "dep:zbus"]
 # Bluetooth: BlueZ по D-Bus (org.bluez), меню сопряжённых устройств.
 bar-bluetooth = ["bar", "dep:zbus"]
+# Карточки модулей по щелчку: громкость устройств, подключения, время до
+# конца заряда, календарь — у тех модулей, что собраны.
+bar-cards = ["bar"]
+# Режим питания в карточке заряда: power-profiles-daemon по D-Bus.
+bar-power-profiles = ["bar-cards", "bar-battery", "dep:zbus"]
 # Обои (mercurius wallpaper): рисунок, картинка или цвет.
 wallpaper = []
 # Уведомления (mercurius notify): сервер org.freedesktop.Notifications.

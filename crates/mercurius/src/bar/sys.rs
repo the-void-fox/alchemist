@@ -206,7 +206,7 @@ impl NetMeter {
 }
 
 /// Интерфейс маршрута по умолчанию (с наименьшей метрикой).
-fn default_route(table: &str) -> Option<String> {
+pub fn default_route(table: &str) -> Option<String> {
     table
         .lines()
         .skip(1)

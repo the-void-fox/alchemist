@@ -39,7 +39,7 @@ pub enum Ink {
 }
 
 impl Ink {
-    fn color(self, cx: &Cx) -> Rgba {
+    pub fn color(self, cx: &Cx) -> Rgba {
         let c = &cx.theme.colors;
         match self {
             Ink::Strong => c.text_strong,
