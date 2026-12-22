@@ -93,7 +93,7 @@ use crate::{
     paint::Painter,
     theme::{Theme, ThemeSource},
     ui::Ui,
-    widget::{Input, Key, Response},
+    widget::{Input, Key, Response, Scroll},
 };
 
 pub use keys::short_layout;
@@ -522,6 +522,9 @@ struct View {
     scale: i32,
     /// Картинка устарела.
     dirty: bool,
+    /// На это мгновение заведён таймер кадра, который поверхность
+    /// попросила на потом ([`Ui::wake_at`]).
+    wake: Option<Duration>,
     /// Ждём от композитора знака, что прошлый кадр показан, — с этого
     /// мгновения.
     frame_pending: bool,
@@ -1143,6 +1146,7 @@ impl Shell {
             height,
             scale,
             dirty: true,
+            wake: None,
             frame_pending: false,
             pending_since: Duration::ZERO,
             unsettled: false,
@@ -1578,7 +1582,41 @@ impl Shell {
                 self.draw(i);
             }
         }
+        self.plan_wakes(now);
         self.watch_frames(now);
+    }
+
+    /// Поверхность попросила кадр на потом ([`Ui::wake_at`]): полоса
+    /// прокрутки отстояла своё и начинает таять. До того мгновения кадров
+    /// нет — только таймер.
+    fn plan_wakes(&mut self, now: Duration) {
+        for view in &mut self.views {
+            if view.wants_frame() {
+                continue;
+            }
+            let Some(at) = view.ui.wake_at() else {
+                continue;
+            };
+            if view.wake.is_some_and(|planned| planned <= at) {
+                continue;
+            }
+            view.wake = Some(at);
+            let id = view.id;
+            let timer = Timer::from_duration(at.saturating_sub(now));
+            let inserted = self.loop_handle.insert_source(timer, move |_, _, shell| {
+                let now = shell.now();
+                if let Some(view) = shell.views.iter_mut().find(|v| v.id == id) {
+                    view.wake = None;
+                    // Рано (полосу снова тронули) — flush заведёт новый.
+                    view.dirty |= view.ui.wake_at().is_some_and(|at| at <= now);
+                }
+                TimeoutAction::Drop
+            });
+            if let Err(e) = inserted {
+                warn!("таймер: {e}");
+                view.wake = None;
+            }
+        }
     }
 
     /// Страховка, чтобы поверхность не застыла полупрозрачной до следующего
@@ -2259,16 +2297,28 @@ impl PointerHandler for Shell {
                     self.with_program(|program, shell| program.click(shell, id, at, button));
                     continue;
                 }
-                PointerEventKind::Axis { vertical, .. } => {
-                    let steps = if vertical.discrete != 0 {
-                        f64::from(vertical.discrete)
+                PointerEventKind::Axis {
+                    vertical, source, ..
+                } => {
+                    // Колесо — щелчками (новые композиторы шлют их долями
+                    // по 120), тачпад — точками пути.
+                    let wheel = matches!(
+                        source,
+                        Some(wl_pointer::AxisSource::Wheel | wl_pointer::AxisSource::WheelTilt)
+                    );
+                    let scroll = if vertical.value120 != 0 {
+                        Scroll::wheel(f64::from(vertical.value120) / 120.0)
+                    } else if vertical.discrete != 0 {
+                        Scroll::wheel(f64::from(vertical.discrete))
+                    } else if wheel {
+                        Scroll::wheel(vertical.absolute / 15.0)
                     } else {
-                        vertical.absolute / 15.0
+                        Scroll::touch(vertical.absolute)
                     };
-                    if steps == 0.0 {
+                    if scroll.steps == 0.0 {
                         continue;
                     }
-                    Input::Scroll(steps)
+                    Input::Scroll(scroll)
                 }
                 _ => continue,
             };

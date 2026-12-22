@@ -12,7 +12,7 @@ use vello_cpu::kurbo::{Point, Rect};
 use crate::{
     paint::Painter,
     theme::Rgba,
-    widget::{Cx, Grow, Input, Key, KeyName, Response, Widget, bounds},
+    widget::{Cx, Grow, Input, Key, KeyName, Response, Scroll, Wheel, Widget, bounds},
     widgets::icon::Source,
 };
 
@@ -271,7 +271,7 @@ impl Widget for List {
                 self.last_click = Some((i, cx.now));
                 return self.choose(cx, rect, i);
             }
-            Input::Scroll(steps) => {
+            Input::Scroll(Scroll { steps, .. }) => {
                 let to = self.scroll.target() + steps * self.row * 3.0;
                 self.scroll_to(cx, rect, to);
             }
@@ -345,6 +345,15 @@ impl Widget for List {
             _ => return None,
         };
         self.choose(cx, rect, to)
+    }
+    fn wheel(&self) -> Wheel {
+        Wheel::Own
+    }
+    fn takes_key(&self, key: &Key) -> bool {
+        matches!(
+            key.name,
+            KeyName::PageUp | KeyName::PageDown | KeyName::Home | KeyName::End
+        )
     }
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
@@ -422,7 +431,7 @@ mod tests {
         ui.pointer(Input::Press(p), 900 * MS);
         assert!(ui.pointer(Input::Release(p), 901 * MS).is_empty());
 
-        ui.pointer(Input::Scroll(100.0), 1000 * MS);
+        ui.pointer(Input::Scroll(Scroll::wheel(100.0)), 1000 * MS);
         let row = list(&mut ui).row;
         assert_eq!(list(&mut ui).scroll.target(), row * 16.0, "не дальше конца");
         assert!(ui.animating(1001 * MS));

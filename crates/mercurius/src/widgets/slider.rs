@@ -9,7 +9,7 @@ use vello_cpu::kurbo::Rect;
 use crate::{
     paint::Painter,
     theme::Rgba,
-    widget::{Cx, Grow, Input, Key, KeyName, Response, Widget, bounds},
+    widget::{Cx, Grow, Input, Key, KeyName, Response, Scroll, Wheel, Widget, bounds},
 };
 
 pub struct Slider {
@@ -164,7 +164,7 @@ impl Widget for Slider {
                     self.hover.go(0.0, &hover, cx.now);
                 }
             }
-            Input::Scroll(steps) => {
+            Input::Scroll(Scroll { steps, .. }) => {
                 let to = self.shown.target() - steps * 0.05;
                 return self.set(cx, to, true);
             }
@@ -214,6 +214,15 @@ impl Widget for Slider {
             (Action::SetValue, Some(ActionData::NumericValue(v))) => self.set(cx, v / 100.0, true),
             _ => None,
         }
+    }
+    fn wheel(&self) -> Wheel {
+        Wheel::Value
+    }
+    fn takes_key(&self, key: &Key) -> bool {
+        matches!(
+            key.name,
+            KeyName::PageUp | KeyName::PageDown | KeyName::Home | KeyName::End
+        )
     }
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self

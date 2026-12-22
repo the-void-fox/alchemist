@@ -38,6 +38,9 @@ use widgets::{CONTROL_W, GlyphButton, Locked, NavItem, Pick, StageCard};
 const SECTION_TITLE: f32 = 5.0;
 const APP_TITLE: f32 = 2.9;
 
+/// Правая часть окна — прокручиваемая группа с этим именем.
+const CONTENT: &str = "content";
+
 /// Через сколько перечитать плагины после щелчка: Alchemist успеет применить.
 const RECHECK: Duration = Duration::from_millis(500);
 
@@ -271,8 +274,15 @@ impl Settings {
             this.sidebar(ui, &snap)
         });
         ui.separator();
+        // Разделы бывают выше окна: правая часть крутится, колонка слева —
+        // нет.
         ui.group(
-            Group::column().grow().shrinkable().padding(40.0).gap(28.0),
+            Group::column()
+                .grow()
+                .shrinkable()
+                .padding(40.0)
+                .gap(28.0)
+                .scroll(CONTENT),
             |ui| {
                 this.content(ui, &snap, &theme, list.as_ref());
             },
@@ -980,6 +990,14 @@ impl Settings {
         }
     }
 
+    /// Правая часть показывает другое (раздел, поиск, «Закрепить в Nix»):
+    /// прокрутку — в начало. Пересборка из-за выбора её не трогает.
+    fn new_page(&self, shell: &mut Shell, surface: SurfaceId) {
+        if let Some(ui) = shell.ui(surface) {
+            ui.scroll_reset(CONTENT);
+        }
+    }
+
     fn put(&mut self, key: &str, value: sal::Value) {
         let result = match &self.values {
             Some(values) => values.set(key, &value).map_err(|e| e.to_string()),
@@ -1136,6 +1154,14 @@ impl Program for Settings {
             ("search", Response::Edited(text)) => {
                 self.query = text;
                 self.freeze = None;
+                self.new_page(shell, surface);
+                // Найденная строка — в виду (её имя или пояснение стадии).
+                if !self.query.trim().is_empty()
+                    && let Some(row) = filter(&self.query).first()
+                    && let Some(ui) = shell.ui(surface)
+                {
+                    ui.scroll_into_view(&rows::anchor(row));
+                }
                 true
             }
             ("reset", Response::Clicked) => {
@@ -1143,6 +1169,7 @@ impl Program for Settings {
                 false
             }
             ("freeze", Response::Clicked) => {
+                self.new_page(shell, surface);
                 self.freeze = Some(match &self.values {
                     Some(values) => values.freeze().map_err(|e| e.to_string()),
                     None => Err("Соль недоступна".into()),
@@ -1157,6 +1184,7 @@ impl Program for Settings {
                 true
             }
             ("freeze:back", Response::Clicked) => {
+                self.new_page(shell, surface);
                 self.freeze = None;
                 self.status.clear();
                 true
@@ -1179,6 +1207,7 @@ impl Program for Settings {
             }
             (id, Response::Clicked) if id.starts_with("nav:") => {
                 if let Some(section) = Section::from_id(&id["nav:".len()..]) {
+                    self.new_page(shell, surface);
                     self.section = section;
                     if section == Section::Plugins && matches!(self.plugins, Plugins::Idle) {
                         self.fetch_plugins(shell, None);
@@ -1217,6 +1246,7 @@ impl Program for Settings {
             return true;
         }
         if key.name == KeyName::Escape && !self.query.is_empty() {
+            self.new_page(shell, surface);
             self.query.clear();
             if let Some(search) = shell
                 .ui(surface)
@@ -1262,6 +1292,8 @@ impl Program for Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mercurius::widget::{Input, Scroll};
+    use vello_cpu::kurbo::Point;
 
     /// Ни один виджет не выходит за окно такой ширины.
     fn assert_fits(width: f64, height: f64) {
@@ -1285,6 +1317,57 @@ mod tests {
             assert!(b.y1 <= height + 0.5, "{what}: {b:?} по высоте {height}");
         }
         assert!(seen > 20, "виджетов должно быть много, а их {seen}");
+    }
+
+    /// Узел диктора с этим именем или текстом: где он сейчас.
+    fn bounds_of(ui: &mut Ui, label: &str, now: Duration) -> accesskit::Rect {
+        let tree = ui.access_tree(now);
+        let node =
+            (tree.nodes.iter()).find(|(_, n)| n.label() == Some(label) || n.value() == Some(label));
+        node.and_then(|(_, n)| n.bounds())
+            .unwrap_or_else(|| panic!("нет «{label}»"))
+    }
+
+    #[test]
+    fn long_section_scrolls_to_its_end_and_the_sidebar_stays() {
+        let mut settings = Settings::new(None);
+        settings.values = None;
+        settings.alchemist = None;
+        settings.section = Section::Bar;
+        let root = Group::row().gap(0.0).padding(0.0).align(Align::Stretch);
+        let mut ui = Ui::new(Theme::default(), "test").root(root);
+        settings.populate(&mut ui);
+        let (w, h) = (1280.0, 720.0);
+        ui.resize(w, h);
+        let end = "кнопки «Сохранить» нет · всё применяется сразу";
+        let t = Duration::ZERO;
+        assert!(bounds_of(&mut ui, end, t).y0 > h, "раздел выше окна");
+        let nav = bounds_of(&mut ui, "Панель", t);
+        // Колесо над правой частью — до самого низа раздела.
+        ui.pointer(Input::Enter(Point::new(w - 100.0, h / 2.0)), t);
+        for i in 0..200 {
+            ui.pointer(
+                Input::Scroll(Scroll::wheel(1.0)),
+                t + Duration::from_millis(i),
+            );
+        }
+        let later = Duration::from_secs(5);
+        let last = bounds_of(&mut ui, end, later);
+        assert!(last.y0 >= 0.0 && last.y1 <= h, "{last:?}");
+        assert_eq!(
+            bounds_of(&mut ui, "Панель", later),
+            nav,
+            "колонка слева стоит"
+        );
+        // Пересборка от выбора не дёргает прокрутку, смена раздела — в начало.
+        let scrolled = ui.scrolled(CONTENT);
+        assert!(scrolled > 0.0);
+        ui.rebuild(&Settings::kept_ids(), later, |ui| settings.populate(ui));
+        assert_eq!(ui.scrolled(CONTENT), scrolled);
+        ui.scroll_reset(CONTENT);
+        settings.section = Section::Look;
+        ui.rebuild(&Settings::kept_ids(), later, |ui| settings.populate(ui));
+        assert_eq!(ui.scrolled(CONTENT), 0.0);
     }
 
     #[test]

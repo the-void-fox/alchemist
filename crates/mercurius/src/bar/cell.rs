@@ -19,7 +19,7 @@ use mercurius::{
     paint::Painter,
     text::TextStyle,
     theme::Rgba,
-    widget::{Cx, Grow, Input, Response, Widget, bounds},
+    widget::{Cx, Grow, Input, Response, Scroll, Wheel, Widget, bounds},
 };
 use parley::Layout;
 use transmutatio::Tween;
@@ -604,7 +604,7 @@ impl Widget for Cell {
                 let clicked = clicked && self.clickable && self.visible();
                 return clicked.then_some(Response::Clicked);
             }
-            Input::Scroll(steps) => return Some(Response::Changed(steps)),
+            Input::Scroll(Scroll { steps, .. }) => return Some(Response::Changed(steps)),
             Input::Move(_) => {}
         }
         None
@@ -644,6 +644,9 @@ impl Widget for Cell {
     }
     fn action(&mut self, _: &mut Cx, request: &accesskit::ActionRequest) -> Option<Response> {
         (self.clickable && request.action == Action::Click).then_some(Response::Clicked)
+    }
+    fn wheel(&self) -> Wheel {
+        Wheel::Value
     }
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
