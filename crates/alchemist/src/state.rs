@@ -40,18 +40,11 @@ use smithay::{
         cursor_shape::CursorShapeManagerState,
         dmabuf::DmabufState,
         drm_syncobj::DrmSyncobjState,
-        idle_inhibit::IdleInhibitManagerState,
-        idle_notify::IdleNotifierState,
-        keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState,
         output::OutputManagerState,
         pointer_constraints::PointerConstraintsState,
         presentation::PresentationState,
         relative_pointer::RelativePointerManagerState,
-        selection::{
-            data_device::DataDeviceState, ext_data_control,
-            primary_selection::PrimarySelectionState, wlr_data_control,
-        },
-        session_lock::SessionLockManagerState,
+        selection::{data_device::DataDeviceState, ext_data_control, wlr_data_control},
         shell::xdg::SurfaceCachedState,
         shell::{
             wlr_layer::{Layer, WlrLayerShellState},
@@ -59,22 +52,19 @@ use smithay::{
         },
         shm::ShmState,
         socket::ListeningSocketSource,
-        viewporter::ViewporterState,
-        xdg_activation::XdgActivationState,
     },
 };
 use tracing::{debug, info, trace, warn};
 
+#[cfg(feature = "session-lock")]
+use crate::handlers::session_lock::{Lock, LockSurfaces};
 use crate::{
     animation::{AnimationConfig, Animator},
     backend::Backend,
     binds,
     binds::{Action, Binds, Mods, Target},
     config::{self, Decorations, InputConfig, PointerConfig, RenderConfig, WorkspacesConfig},
-    handlers::{
-        session_lock::{Lock, LockSurfaces},
-        xdg_shell::PopupGrabState,
-    },
+    handlers::xdg_shell::PopupGrabState,
     ipc::{self, Ipc},
     monitors::{Monitor, Monitors},
     permissions::{self, Identity, PermissionsConfig},
@@ -85,6 +75,18 @@ use crate::{
     workspace::{Cover, Env, Kind, Workspace},
     xwayland::Xwayland,
 };
+#[cfg(feature = "shortcuts-inhibit")]
+use smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState;
+#[cfg(feature = "primary-selection")]
+use smithay::wayland::selection::primary_selection::PrimarySelectionState;
+#[cfg(feature = "session-lock")]
+use smithay::wayland::session_lock::SessionLockManagerState;
+#[cfg(feature = "viewporter")]
+use smithay::wayland::viewporter::ViewporterState;
+#[cfg(feature = "xdg-activation")]
+use smithay::wayland::xdg_activation::XdgActivationState;
+#[cfg(feature = "idle-protocol")]
+use smithay::wayland::{idle_inhibit::IdleInhibitManagerState, idle_notify::IdleNotifierState};
 
 /// Таблицы конфига, которые применяются на ходу (`[input]` — кроме мыши и
 /// тачпада).
@@ -171,13 +173,19 @@ pub struct Alchemist {
     /// не получают.
     pub exclusive_layer: Option<WlSurface>,
     pub decorations: Decorations,
+    #[cfg(feature = "session-lock")]
     pub session_lock_state: SessionLockManagerState,
     /// Сеанс заблокирован (или блокируется).
+    #[cfg(feature = "session-lock")]
     pub lock: Option<Lock>,
+    #[cfg(feature = "session-lock")]
     pub lock_surfaces: LockSurfaces,
+    #[cfg(feature = "idle-protocol")]
     pub idle_notifier_state: IdleNotifierState<Self>,
+    #[cfg(feature = "idle-protocol")]
     pub _idle_inhibit_state: IdleInhibitManagerState,
     /// Поверхности, которые просят не засыпать (видео, звонок).
+    #[cfg(feature = "idle-protocol")]
     pub inhibitors: HashSet<WlSurface>,
     /// Когда человек в последний раз что-то делал (idle.rs).
     pub last_input: Instant,
@@ -185,7 +193,9 @@ pub struct Alchemist {
     pub screen_off: bool,
     /// Когда дополнениям в последний раз сказали о вводе.
     pub told_input: Instant,
+    #[cfg(feature = "xdg-activation")]
     pub xdg_activation_state: XdgActivationState,
+    #[cfg(feature = "primary-selection")]
     pub primary_selection_state: PrimarySelectionState,
     /// Буфер обмена без фокуса — для менеджеров истории; кому можно,
     /// решает `permissions`.
@@ -193,7 +203,9 @@ pub struct Alchemist {
     pub ext_data_control_state: ext_data_control::DataControlState,
     pub permissions: permissions::Shared,
     /// Программа в фокусе может забрать сочетания себе (shortcuts.rs).
+    #[cfg(feature = "shortcuts-inhibit")]
     pub keyboard_shortcuts_inhibit_state: KeyboardShortcutsInhibitState,
+    #[cfg(feature = "viewporter")]
     pub _viewporter_state: ViewporterState,
     pub _pointer_constraints_state: PointerConstraintsState,
     pub _relative_pointer_state: RelativePointerManagerState,
@@ -309,23 +321,35 @@ impl Alchemist {
         let layer_shell_state = WlrLayerShellState::new::<Self>(&dh);
         let xdg_decoration_state = XdgDecorationState::new::<Self>(&dh);
         let cursor_shape_state = CursorShapeManagerState::new::<Self>(&dh);
+        #[cfg(feature = "session-lock")]
         let session_lock_state = SessionLockManagerState::new::<Self, _>(&dh, |_| true);
+        #[cfg(feature = "idle-protocol")]
         let idle_notifier_state = IdleNotifierState::new(&dh, event_loop.handle());
+        #[cfg(feature = "idle-protocol")]
         let idle_inhibit_state = IdleInhibitManagerState::new::<Self>(&dh);
+        #[cfg(feature = "xdg-activation")]
         let xdg_activation_state = XdgActivationState::new::<Self>(&dh);
+        #[cfg(feature = "primary-selection")]
         let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
+        // Без фичи data-control отдаёт только обычный буфер.
+        #[cfg(feature = "primary-selection")]
+        let primary = Some(&primary_selection_state);
+        #[cfg(not(feature = "primary-selection"))]
+        let primary = None;
         let permissions: permissions::Shared = Arc::new(RwLock::new(setup.permissions));
         let wlr_data_control_state = wlr_data_control::DataControlState::new::<Self, _>(
             &dh,
-            Some(&primary_selection_state),
+            primary,
             permissions::clipboard_filter(permissions.clone()),
         );
         let ext_data_control_state = ext_data_control::DataControlState::new::<Self, _>(
             &dh,
-            Some(&primary_selection_state),
+            primary,
             permissions::clipboard_filter(permissions.clone()),
         );
+        #[cfg(feature = "shortcuts-inhibit")]
         let keyboard_shortcuts_inhibit_state = KeyboardShortcutsInhibitState::new::<Self>(&dh);
+        #[cfg(feature = "viewporter")]
         let viewporter_state = ViewporterState::new::<Self>(&dh);
         let pointer_constraints_state = PointerConstraintsState::new::<Self>(&dh);
         let relative_pointer_state = RelativePointerManagerState::new::<Self>(&dh);
@@ -384,21 +408,31 @@ impl Alchemist {
             _cursor_shape_state: cursor_shape_state,
             exclusive_layer: None,
             decorations: setup.decorations,
+            #[cfg(feature = "session-lock")]
             session_lock_state,
+            #[cfg(feature = "session-lock")]
             lock: None,
+            #[cfg(feature = "session-lock")]
             lock_surfaces: LockSurfaces::new(),
+            #[cfg(feature = "idle-protocol")]
             idle_notifier_state,
+            #[cfg(feature = "idle-protocol")]
             _idle_inhibit_state: idle_inhibit_state,
+            #[cfg(feature = "idle-protocol")]
             inhibitors: HashSet::new(),
             last_input: Instant::now(),
             screen_off: false,
             told_input: Instant::now(),
+            #[cfg(feature = "xdg-activation")]
             xdg_activation_state,
+            #[cfg(feature = "primary-selection")]
             primary_selection_state,
             wlr_data_control_state,
             ext_data_control_state,
             permissions,
+            #[cfg(feature = "shortcuts-inhibit")]
             keyboard_shortcuts_inhibit_state,
+            #[cfg(feature = "viewporter")]
             _viewporter_state: viewporter_state,
             _pointer_constraints_state: pointer_constraints_state,
             _relative_pointer_state: relative_pointer_state,
@@ -997,7 +1031,7 @@ impl Alchemist {
     /// переезжают на столы с теми же номерами монитора в фокусе.
     pub fn monitor_removed(&mut self, output: &Output) {
         self.close_layers(output);
-        self.lock_surfaces.remove(&output.name());
+        self.forget_lock_surface(&output.name());
         self.screencopy_output_gone(output);
         let name = output.name();
         let Some(gone) = self.monitors.remove(&name) else {

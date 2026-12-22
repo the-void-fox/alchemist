@@ -19,7 +19,6 @@ use smithay::{
         RegistrationToken,
         timer::{TimeoutAction, Timer},
     },
-    wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat,
 };
 use tracing::{info, warn};
 
@@ -332,34 +331,5 @@ impl Alchemist {
         }
         info!("режим клавиш: {}", mode.as_deref().unwrap_or("обычный"));
         self.mode = mode;
-    }
-
-    /// Программа в фокусе забрала сочетания себе.
-    pub fn shortcuts_inhibited(&self) -> bool {
-        self.seat
-            .get_keyboard()
-            .and_then(|k| k.current_focus())
-            .and_then(|surface| self.seat.keyboard_shortcuts_inhibitor_for_surface(&surface))
-            .is_some_and(|inhibitor| inhibitor.is_active())
-    }
-
-    /// Вернуть сочетания себе у программы в фокусе или снова отдать ей.
-    pub fn toggle_shortcuts_inhibit(&mut self) {
-        let inhibitor = self
-            .seat
-            .get_keyboard()
-            .and_then(|k| k.current_focus())
-            .and_then(|surface| self.seat.keyboard_shortcuts_inhibitor_for_surface(&surface));
-        match inhibitor {
-            None => info!("программа в фокусе сочетаний себе не просила"),
-            Some(inhibitor) if inhibitor.is_active() => {
-                inhibitor.inactivate();
-                info!("сочетания снова работают у программы в фокусе");
-            }
-            Some(inhibitor) => {
-                inhibitor.activate();
-                info!("сочетания отданы программе в фокусе");
-            }
-        }
     }
 }

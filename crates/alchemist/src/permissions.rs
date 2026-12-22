@@ -45,6 +45,8 @@ pub struct PermissionsConfig {
     /// Забрать сочетания себе, пока окно в фокусе: виртуальные машины,
     /// удалённый рабочий стол. Сочетания с `allow-inhibit = false` и
     /// Ctrl+Alt+F1…F12 работают всё равно.
+    // Без фичи ключ только разбирается: конфиг не должен стать ошибочным.
+    #[cfg_attr(not(feature = "shortcuts-inhibit"), allow(dead_code))]
     pub inhibit_shortcuts: Access,
 }
 

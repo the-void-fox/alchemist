@@ -140,6 +140,21 @@ impl Alchemist {
             .map(|s| s.wl_surface().clone())
     }
 
+    /// Блокировщик ещё ждёт подтверждения.
+    pub fn lock_pending(&self) -> bool {
+        matches!(self.lock, Some(Lock::Locking { .. }))
+    }
+
+    /// Поверхности блокировщика на всех мониторах.
+    pub fn all_lock_surfaces(&self) -> impl Iterator<Item = &LockSurface> {
+        self.lock_surfaces.values()
+    }
+
+    /// Монитора `name` больше нет — и его поверхности тоже.
+    pub fn forget_lock_surface(&mut self, name: &str) {
+        self.lock_surfaces.remove(name);
+    }
+
     /// Вернуть клавиатуру и окна после блокировки.
     fn end_lock(&mut self) {
         self.lock = None;

@@ -10,12 +10,19 @@ license.workspace = true
 # (pkgs/alchemist.nix), и невыбранных нет ни в бинаре, ни на диске.
 #
 # Необязательное в самом ядре — тоже фичи: x11 (X11-программы через
-# xwayland-satellite) и script-input (alchemist msg pointer/key/type, для
-# проверок). В cargo по умолчанию есть всё; пакет Nix script-input не берёт.
+# xwayland-satellite), script-input (alchemist msg pointer/key/type, для
+# проверок) и протоколы Wayland — они подписаны у самих фич. В cargo по
+# умолчанию есть всё; пакет Nix script-input не берёт.
 [features]
 default = [
   "x11",
   "script-input",
+  "session-lock",
+  "idle-protocol",
+  "viewporter",
+  "xdg-activation",
+  "primary-selection",
+  "shortcuts-inhibit",
   "floating",
   "scrolling",
   "tiling",
@@ -27,8 +34,21 @@ default = [
   "switcher",
   "frames",
 ]
-x11 = []
+# Satellite без wp_viewporter не запускается.
+x11 = ["viewporter"]
 script-input = []
+# Экран блокировки (ext-session-lock): без него mercurius lock и swaylock не работают.
+session-lock = []
+# ext-idle-notify для swayidle и idle-inhibit (видео просит не гасить экран).
+idle-protocol = []
+# Обрезка и масштаб буфера (wp_viewporter).
+viewporter = []
+# Фокус окну по просьбе программы (xdg-activation).
+xdg-activation = []
+# Вставка средней кнопкой (primary selection).
+primary-selection = []
+# Программа забирает сочетания себе (keyboard-shortcuts-inhibit): ВМ, удалённый стол.
+shortcuts-inhibit = []
 floating = ["dep:alchemist-floating"]
 scrolling = ["dep:alchemist-scrolling"]
 tiling = ["dep:alchemist-tiling"]

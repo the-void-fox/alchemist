@@ -55,7 +55,6 @@ use tracing::warn;
 
 use crate::{
     animation::{Snapshot, ZOOM_FROM},
-    handlers::session_lock::Lock,
     state::Alchemist,
 };
 
@@ -164,7 +163,7 @@ impl Alchemist {
         }
         if on {
             self.queue_redraw();
-        } else if let Some(Lock::Locking { .. }) = &self.lock {
+        } else if self.lock_pending() {
             // Тёмный экран ничего не показывает: блокировка уже надёжна.
             let names: Vec<String> = self.monitors.iter().map(|m| m.name.clone()).collect();
             for name in names {
@@ -663,7 +662,7 @@ impl Alchemist {
             }
         }
         if scope.lock {
-            for surface in self.lock_surfaces.values() {
+            for surface in self.all_lock_surfaces() {
                 send_frames_surface_tree(surface.wl_surface(), output, time, throttle, nobody);
             }
         }

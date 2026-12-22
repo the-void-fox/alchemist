@@ -352,6 +352,15 @@ center = true
 - **Без X11 и ввода из скриптов** — то же для частей ядра:
   `alchemist.override { withX11 = false; }`, cargo-фичи `x11` и
   `script-input`.
+- **Без протоколов** — каждый своей cargo-фичей (по умолчанию все есть; в
+  пакете Nix — `withSessionLock = false` и так далее):
+  - `session-lock` — экран блокировки (ext-session-lock);
+  - `idle-protocol` — ext-idle-notify и idle-inhibit (плагин `idle` работает и
+    без них, но программы не могут запретить сон);
+  - `viewporter` — обрезка и масштаб буфера (с `x11` есть всегда);
+  - `xdg-activation` — фокус окну по просьбе программы;
+  - `primary-selection` — вставка средней кнопкой;
+  - `shortcuts-inhibit` — сочетания программе по её просьбе.
 - **Написать свой** — см. [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Дальше
