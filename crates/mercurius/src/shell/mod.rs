@@ -677,6 +677,10 @@ pub struct Shell {
     messages: Sender,
     program: Option<Box<dyn Program>>,
     exit: bool,
+    /// Монитор, который сейчас уходит: sctk зовёт `output_destroyed`, пока
+    /// он ещё в списке, а программам его уже не видать — иначе они откроют
+    /// на нём поверхность заново, и композитор отдаст её другому монитору.
+    departing: Option<wl_output::WlOutput>,
     /// Когда проснётся страховка кадров ([`Shell::watch_frames`]).
     frame_watch: Option<Duration>,
     /// Блокировка сеанса (ext-session-lock): протокол и наша просьба.
@@ -785,6 +789,7 @@ pub fn run(program: impl Program, theme: Theme, source: Option<ThemeSource>) -> 
         messages,
         program: Some(Box::new(program)),
         exit: false,
+        departing: None,
         frame_watch: None,
         session_locks: SessionLockState::new(&globals, &qh),
         session_lock: None,
@@ -876,8 +881,7 @@ impl Shell {
 
     /// Мониторы, которые композитор уже назвал.
     pub fn outputs(&self) -> Vec<OutputInfo> {
-        self.outputs
-            .outputs()
+        self.live_outputs()
             .filter_map(|o| {
                 let info = self.outputs.info(&o)?;
                 let (x, y) = info.logical_position.unwrap_or(info.location);
@@ -892,6 +896,22 @@ impl Shell {
                 })
             })
             .collect()
+    }
+
+    /// Мониторы, кроме уходящего ([`Shell::departing`]).
+    fn live_outputs(&self) -> impl Iterator<Item = wl_output::WlOutput> + '_ {
+        self.outputs
+            .outputs()
+            .filter(|o| self.departing.as_ref() != Some(o))
+    }
+
+    /// Монитор по имени, если он есть и не уходит.
+    fn output_named(&self, name: &str) -> Option<wl_output::WlOutput> {
+        self.live_outputs().find(|o| {
+            (self.outputs.info(o))
+                .and_then(|i| i.name)
+                .is_some_and(|n| n == name)
+        })
     }
 
     /// Отправлять программе сообщения из своих потоков: придут в
@@ -1026,12 +1046,7 @@ impl Shell {
                 let shell = (self.layer_shell.as_ref())
                     .context("композитор не умеет панели (layer-shell)")?;
                 let output = spec.output.as_ref().and_then(|name| {
-                    let found = self.outputs.outputs().find(|o| {
-                        self.outputs
-                            .info(o)
-                            .and_then(|i| i.name)
-                            .is_some_and(|n| &n == name)
-                    });
+                    let found = self.output_named(name);
                     if found.is_none() {
                         warn!("монитора {name} нет — пусть выберет композитор");
                     }
@@ -1101,12 +1116,7 @@ impl Shell {
                     wl_surface.destroy();
                     anyhow::bail!("поверхность блокировки: сеанс не запирали");
                 };
-                let output = self.outputs.outputs().find(|o| {
-                    (self.outputs.info(o))
-                        .and_then(|i| i.name)
-                        .is_some_and(|n| n == spec.output)
-                });
-                let Some(output) = output else {
+                let Some(output) = self.output_named(&spec.output) else {
                     wl_surface.destroy();
                     anyhow::bail!("поверхность блокировки: монитора {} нет", spec.output);
                 };
@@ -1931,8 +1941,15 @@ impl OutputHandler for Shell {
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
         self.with_program(|program, shell| program.outputs_changed(shell));
     }
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
+    fn output_destroyed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        output: wl_output::WlOutput,
+    ) {
+        self.departing = Some(output);
         self.with_program(|program, shell| program.outputs_changed(shell));
+        self.departing = None;
     }
 }
 
