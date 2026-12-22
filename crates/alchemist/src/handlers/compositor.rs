@@ -55,6 +55,9 @@ impl CompositorHandler for Alchemist {
         }
         self.popup_commit(surface);
         self.queue_redraw();
+        // Коммит мог попросить кадр у невидимой поверхности: показанным его
+        // даст монитор, остальным — редкий таймер.
+        self.hidden_frames_soon();
     }
 
     /// Исчезла поверхность (меню, курсор, подповерхность): её место на экране

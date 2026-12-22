@@ -37,6 +37,32 @@ pub fn built() -> Vec<&'static Plugin> {
     list
 }
 
+/// Имена плагинов, не вошедших в сборку: интерфейс покажет, что такие
+/// бывают и как их собрать.
+#[allow(unused_mut, clippy::vec_init_then_push)]
+pub fn missing() -> Vec<&'static str> {
+    let mut list: Vec<&'static str> = Vec::new();
+    #[cfg(not(feature = "floating"))]
+    list.push("floating");
+    #[cfg(not(feature = "scrolling"))]
+    list.push("scrolling");
+    #[cfg(not(feature = "tiling"))]
+    list.push("tiling");
+    #[cfg(not(feature = "special"))]
+    list.push("special");
+    #[cfg(not(feature = "pin"))]
+    list.push("pin");
+    #[cfg(not(feature = "memory"))]
+    list.push("memory");
+    #[cfg(not(feature = "idle"))]
+    list.push("idle");
+    #[cfg(not(feature = "overview"))]
+    list.push("overview");
+    #[cfg(not(feature = "switcher"))]
+    list.push("switcher");
+    list
+}
+
 /// Подкоманда `alchemist <name>` какого-нибудь собранного плагина.
 pub fn cli(name: &str) -> Option<&'static alchemist_api::Cli> {
     built()
@@ -291,5 +317,28 @@ impl Registry {
             cycle,
             workspaces,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{built, missing};
+
+    /// Каждый плагин из `plugins/` — либо в сборке, либо в списке
+    /// несобранных: раздел «Плагины» в настройках показывает все.
+    #[test]
+    fn every_plugin_is_built_or_missing() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins");
+        let mut on_disk: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        on_disk.sort();
+        let mut known: Vec<String> = (built().iter().map(|p| p.name()))
+            .chain(missing())
+            .map(String::from)
+            .collect();
+        known.sort();
+        assert_eq!(known, on_disk);
     }
 }

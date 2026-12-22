@@ -162,6 +162,8 @@ pub struct Alchemist {
     pub _presentation_state: PresentationState,
     /// Как кадры попадают на монитор, `[render]`.
     pub render: RenderConfig,
+    /// Таймер кадров для невидимых окон уже стоит (`hidden_frames_soon`).
+    pub hidden_frames_armed: bool,
     pub layer_shell_state: WlrLayerShellState,
     pub _xdg_decoration_state: XdgDecorationState,
     pub _cursor_shape_state: CursorShapeManagerState,
@@ -371,6 +373,7 @@ impl Alchemist {
             syncobj_state: None,
             _presentation_state: presentation_state,
             render: setup.render,
+            hidden_frames_armed: false,
             layer_shell_state,
             _xdg_decoration_state: xdg_decoration_state,
             _cursor_shape_state: cursor_shape_state,
@@ -872,6 +875,7 @@ impl Alchemist {
             later.push("render.explicit-sync".into());
         }
         self.render.direct_scanout = config.render.direct_scanout;
+        self.render.hidden_frames = config.render.hidden_frames;
         // Таблицы дополнений — на ходу: их принимает само дополнение.
         let extended: Vec<&'static str> = self.extensions.iter().map(|l| l.plugin).collect();
         for plugin in extended {
