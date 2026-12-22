@@ -90,6 +90,47 @@ impl Rect {
     }
 }
 
+/// Отступы от краёв окна внутрь: место под украшения.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Insets {
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+    pub left: i32,
+}
+
+impl Insets {
+    /// Что останется от `r`. Меньше одного пикселя не бывает.
+    pub fn shrink(self, r: Rect) -> Rect {
+        Rect::new(
+            r.x + self.left,
+            r.y + self.top,
+            (r.w - self.left - self.right).max(1),
+            (r.h - self.top - self.bottom).max(1),
+        )
+    }
+
+    /// Обратно: прямоугольник вместе с отступами.
+    pub fn grow(self, r: Rect) -> Rect {
+        Rect::new(
+            r.x - self.left,
+            r.y - self.top,
+            r.w + self.left + self.right,
+            r.h + self.top + self.bottom,
+        )
+    }
+
+    /// Отступы, в которые влезут оба.
+    pub fn max(self, other: Self) -> Self {
+        Self {
+            top: self.top.max(other.top),
+            right: self.right.max(other.right),
+            bottom: self.bottom.max(other.bottom),
+            left: self.left.max(other.left),
+        }
+    }
+}
+
 /// Края окна, которые тянут мышью.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Edges {
@@ -210,5 +251,19 @@ mod tests {
     #[test]
     fn shrink_never_collapses() {
         assert_eq!(Rect::new(0, 0, 10, 10).shrink(20).size(), Size::new(1, 1));
+    }
+
+    #[test]
+    fn insets_shrink_and_grow_back() {
+        let i = Insets {
+            top: 6,
+            right: 1,
+            bottom: 1,
+            left: 1,
+        };
+        let r = Rect::new(10, 20, 300, 200);
+        assert_eq!(i.shrink(r), Rect::new(11, 26, 298, 193));
+        assert_eq!(i.grow(i.shrink(r)), r);
+        assert_eq!(i.shrink(Rect::new(0, 0, 1, 1)).w, 1);
     }
 }

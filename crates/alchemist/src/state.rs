@@ -226,6 +226,9 @@ pub struct Alchemist {
     pub held: crate::shortcuts::Held,
     /// Виды дополнений на этот кадр (views.rs).
     pub views: crate::views::Views,
+    /// Украшения окон на этот кадр (decor.rs) и место под них.
+    pub ornaments: HashMap<WindowId, Vec<crate::decor::Part>>,
+    pub insets: alchemist_api::Insets,
     /// Дополнение, взявшее клавиатуру и мышь себе.
     pub grab: Option<&'static str>,
     /// Окна по тому, как давно у них был фокус: сначала последнее.
@@ -435,6 +438,8 @@ impl Alchemist {
                 ..Default::default()
             },
             views: Default::default(),
+            ornaments: HashMap::new(),
+            insets: Default::default(),
             grab: None,
             focus_history: Vec::new(),
             windows: HashMap::new(),
@@ -1299,6 +1304,7 @@ impl Alchemist {
             area,
             full,
             sizes: &sizes,
+            insets: self.insets,
         };
         f(&mut self.workspaces[index], &env)
     }

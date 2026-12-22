@@ -1,0 +1,501 @@
+//! Рамка окна: черта по его краю, в верхнюю черту справа врезано имя окна
+//! (заголовок; нет его — app-id). Окно в фокусе — с чертой заметнее. Слева
+//! может стоять ярлык с app-id, по умолчанию он выключен. Окно во весь экран
+//! — без рамки.
+//!
+//! Цвета и шрифт — из темы Mercurius (`theme.toml`, стадия, Соль) и меняются
+//! вместе с ней на ходу; любой цвет можно задать своим в `[frames]`.
+//!
+//! Подписи рисуются один раз и лежат картинками: пока имя, ширина, фокус и
+//! тема прежние, на кадр уходит только поиск в таблице.
+
+use std::{collections::HashMap, sync::Arc};
+
+use alchemist_api::{
+    Color, Core, Decorated, Extension, Insets, Ornament, Picture, Plugin, Rect, Settings, WindowId,
+    WorkspaceId,
+};
+use mercurius::{
+    paint::Painter,
+    text::{Fonts, TextStyle},
+    theme::{Rgba, Theme, ThemeSource},
+};
+use serde::Deserialize;
+
+pub static PLUGIN: Plugin =
+    Plugin::new("frames", "Рамка окна с его именем, врезанным в черту").with_extension(new);
+
+/// Поле вокруг подписи: черта до неё не доходит.
+const PAD: i32 = 8;
+/// Короче подпись не нужна: не прочесть.
+const MIN_LABEL: i32 = 24;
+
+/// Таблица `[frames]`. Цвета без своего значения — из темы.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+struct Config {
+    /// Толщина черты.
+    width: i32,
+    /// Просвет между окном и чертой.
+    gap: i32,
+    /// Имя окна справа.
+    title: bool,
+    /// Ярлык с app-id слева.
+    tag: bool,
+    /// От угла рамки до подписи.
+    offset: i32,
+    /// Сколько ширины окна может занять подпись, доля.
+    max_label: f64,
+    color: Option<Color>,
+    active_color: Option<Color>,
+    text: Option<Color>,
+    active_text: Option<Color>,
+    /// Подложка подписи.
+    background: Option<Color>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            width: 1,
+            gap: 0,
+            title: true,
+            tag: false,
+            offset: 16,
+            max_label: 0.45,
+            color: None,
+            active_color: None,
+            text: None,
+            active_text: None,
+            background: None,
+        }
+    }
+}
+
+fn parse(settings: &Settings) -> Result<Config, String> {
+    let config: Config = settings.parse()?;
+    if config.width < 0 || config.gap < 0 || config.offset < 0 {
+        return Err("width, gap и offset — 0 или больше".into());
+    }
+    if !(0.0..=1.0).contains(&config.max_label) {
+        return Err(format!("max-label = {}: нужно от 0 до 1", config.max_label));
+    }
+    Ok(config)
+}
+
+fn new(settings: &Settings) -> Result<Box<dyn Extension>, String> {
+    let source = ThemeSource::new(None);
+    let theme = source.load().unwrap_or_default();
+    Ok(Box::new(Frames::new(parse(settings)?, Some(source), theme)))
+}
+
+/// Какая из двух подписей окна.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Side {
+    Title,
+    Tag,
+}
+
+/// Готовая подпись и то, от чего она зависит.
+struct Label {
+    text: String,
+    focused: bool,
+    scale: f64,
+    limit: i32,
+    /// Влезла целиком: от ширины окна не зависит, пока та не меньше её.
+    whole: bool,
+    /// Ширина и высота в логических пикселях и сама картинка. `None` —
+    /// места нет.
+    drawn: Option<(i32, i32, Arc<Picture>)>,
+}
+
+impl Label {
+    fn fits(&self, text: &str, focused: bool, scale: f64, limit: i32) -> bool {
+        let width = self.drawn.as_ref().map_or(i32::MAX, |d| d.0);
+        self.text == text
+            && self.focused == focused
+            && self.scale == scale
+            && (self.limit == limit || (self.whole && width <= limit))
+    }
+}
+
+struct Frames {
+    config: Config,
+    source: Option<ThemeSource>,
+    theme: Theme,
+    /// Шрифты системы читаются с первой подписью.
+    fonts: Option<Fonts>,
+    painter: Painter,
+    labels: HashMap<(WindowId, Side), Label>,
+}
+
+impl Frames {
+    fn new(config: Config, source: Option<ThemeSource>, theme: Theme) -> Self {
+        Self {
+            config,
+            source,
+            theme,
+            fonts: None,
+            painter: Painter::new(),
+            labels: HashMap::new(),
+        }
+    }
+
+    /// Высота подписи: строка мелкого моноширинного.
+    fn label_height(&self) -> i32 {
+        (self.theme.font.size * TextStyle::TAG.scale * 1.4).ceil() as i32
+    }
+
+    fn labels_on(&self) -> bool {
+        self.config.title || self.config.tag
+    }
+
+    /// Подпись `text` не шире `limit`: из готовых или новая.
+    fn label(
+        &mut self,
+        key: (WindowId, Side),
+        text: &str,
+        window: &Decorated,
+        limit: i32,
+    ) -> Option<(i32, i32, Arc<Picture>)> {
+        let (focused, scale) = (window.focused, window.scale);
+        let ready = (self.labels.get(&key)).is_some_and(|l| l.fits(text, focused, scale, limit));
+        if !ready {
+            let (whole, drawn) = self.draw(key.1, text, focused, scale, limit);
+            let label = Label {
+                text: text.to_owned(),
+                focused,
+                scale,
+                limit,
+                whole,
+                drawn,
+            };
+            self.labels.insert(key, label);
+        }
+        self.labels.get(&key)?.drawn.clone()
+    }
+
+    fn draw(
+        &mut self,
+        side: Side,
+        text: &str,
+        focused: bool,
+        scale: f64,
+        limit: i32,
+    ) -> (bool, Option<(i32, i32, Arc<Picture>)>) {
+        let colors = &self.theme.colors;
+        let own = if focused {
+            self.config.active_text
+        } else {
+            self.config.text
+        };
+        let ink = own.map_or(
+            if focused {
+                colors.text_muted
+            } else {
+                colors.text_faint
+            },
+            rgba,
+        );
+        let back = self.config.background.map_or(colors.card, rgba);
+        let style = match side {
+            Side::Title => TextStyle::TAG,
+            Side::Tag => TextStyle::LABEL,
+        };
+        let room = (limit - 2 * PAD) as f32;
+        if limit < MIN_LABEL {
+            return (false, None);
+        }
+        let font = &self.theme.font;
+        let fonts = self.fonts.get_or_insert_with(Fonts::new);
+        let mut layout = fonts.styled(text, font, style, ink, None);
+        let whole = layout.width() <= room;
+        if !whole {
+            // Самое длинное начало, которое влезает вместе с «…».
+            let ends: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+            let (mut low, mut high) = (0, ends.len());
+            while low < high {
+                let middle = (low + high).div_ceil(2);
+                let end = ends.get(middle).copied().unwrap_or(text.len());
+                let cut = shorten(&text[..end]);
+                if fonts.styled(&cut, font, style, ink, None).width() <= room {
+                    low = middle;
+                } else {
+                    high = middle - 1;
+                }
+            }
+            if low == 0 {
+                return (false, None);
+            }
+            let end = ends.get(low).copied().unwrap_or(text.len());
+            layout = fonts.styled(&shorten(&text[..end]), font, style, ink, None);
+        }
+        let width = layout.width().ceil() as i32 + 2 * PAD;
+        let height = self.label_height();
+        let pixels = |len: i32| (f64::from(len) * scale).round().clamp(1.0, 16384.0) as u16;
+        let (w, h) = (pixels(width), pixels(height));
+        self.painter.begin(w, h, scale);
+        let all = self.painter.visible();
+        self.painter.fill(all, 0.0, back);
+        let y = (f64::from(height) - f64::from(layout.height())) / 2.0;
+        self.painter.text(&layout, f64::from(PAD), y);
+        let mut buffer = vec![0; usize::from(w) * usize::from(h) * 4];
+        self.painter.finish(&mut buffer);
+        let picture = Picture::new(w, h, buffer).map(|p| (width, height, Arc::new(p)));
+        (whole, picture)
+    }
+}
+
+/// Начало имени и многоточие; переводы строк в имени — пробелами.
+fn shorten(text: &str) -> String {
+    format!("{}…", text.trim_end())
+}
+
+fn rgba(color: Color) -> Rgba {
+    Rgba(color.0.map(|c| (c * 255.0).round().clamp(0.0, 255.0) as u8))
+}
+
+fn color(rgba: Rgba) -> Color {
+    Color(rgba.0.map(|c| f32::from(c) / 255.0))
+}
+
+impl Extension for Frames {
+    fn configure(&mut self, settings: &Settings) -> Result<(), String> {
+        self.config = parse(settings)?;
+        self.labels.clear();
+        Ok(())
+    }
+
+    fn action(&mut self, _name: &str, _args: &str, _core: &mut dyn Core) {}
+
+    fn started(&mut self, core: &mut dyn Core) {
+        for path in self.source.iter().flat_map(ThemeSource::paths) {
+            core.watch_file(&path);
+        }
+    }
+
+    fn file_changed(&mut self, _core: &mut dyn Core) {
+        // Тема с ошибкой — остаётся прежняя.
+        if let Some(Ok(theme)) = self.source.as_ref().map(ThemeSource::load) {
+            self.theme = theme;
+            self.labels.clear();
+        }
+    }
+
+    fn window_left(&mut self, id: WindowId, _from: WorkspaceId, gone: bool, _core: &mut dyn Core) {
+        if gone {
+            self.labels.retain(|(window, _), _| *window != id);
+        }
+    }
+
+    fn insets(&self) -> Insets {
+        let edge = self.config.width + self.config.gap;
+        // Подпись стоит посередине черты и выступает над ней.
+        let above = if self.labels_on() {
+            ((self.label_height() - self.config.width + 1) / 2).max(0)
+        } else {
+            0
+        };
+        Insets {
+            top: edge + above,
+            right: edge,
+            bottom: edge,
+            left: edge,
+        }
+    }
+
+    fn decorate(&mut self, window: &Decorated) -> Vec<Ornament> {
+        let (t, edge) = (self.config.width, self.config.width + self.config.gap);
+        let (w, h) = (window.size.w + 2 * edge, window.size.h + 2 * edge);
+        let frame = Rect::new(-edge, -edge, w, h);
+        let colors = &self.theme.colors;
+        let line = if window.focused {
+            (self.config.active_color).unwrap_or(color(colors.line_strong))
+        } else {
+            self.config.color.unwrap_or(color(colors.line))
+        };
+
+        let offset = self.config.offset;
+        let limit = (f64::from(w) * self.config.max_label) as i32;
+        let limit = limit.min(w - 2 * offset);
+        let app = window.info.app_id.clone().filter(|a| !a.trim().is_empty());
+        let title = window
+            .info
+            .title
+            .as_deref()
+            .filter(|t| !t.trim().is_empty());
+        // Заголовок — одной строкой, что бы в нём ни было.
+        let title = title.or(app.as_deref()).map(|t| {
+            t.split(char::is_control)
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ")
+        });
+        let id = window.info.id;
+        let tag = app.filter(|_| self.config.tag);
+        let tag = tag.and_then(|text| self.label((id, Side::Tag), &text, window, limit));
+        // Место справа — то, что осталось от ярлыка слева.
+        let taken = tag.as_ref().map_or(0, |(width, ..)| width + PAD);
+        let limit = limit.min(w - 2 * offset - taken);
+        let title = title.filter(|_| self.config.title);
+        let title = title.and_then(|text| self.label((id, Side::Title), &text, window, limit));
+
+        let mut out = Vec::new();
+        let mut solid = |rect: Rect| {
+            if rect.w > 0 && rect.h > 0 {
+                out.push(Ornament::Solid { rect, color: line });
+            }
+        };
+        // Верхняя черта — с разрывами под подписи: цвет темы прозрачный, и
+        // под подложкой черта просвечивала бы.
+        let right = frame.x + frame.w;
+        let left_gap = tag.as_ref().map(|(width, ..)| (frame.x + offset, *width));
+        let right_gap = title
+            .as_ref()
+            .map(|(width, ..)| (right - offset - width, *width));
+        let mut x = frame.x;
+        for (start, width) in left_gap.into_iter().chain(right_gap) {
+            solid(Rect::new(x, frame.y, start - x, t));
+            x = start + width;
+        }
+        solid(Rect::new(x, frame.y, right - x, t));
+        solid(Rect::new(frame.x, frame.y + frame.h - t, frame.w, t));
+        // Бока — между чертами, чтобы углы не темнели дважды.
+        solid(Rect::new(frame.x, frame.y + t, t, frame.h - 2 * t));
+        solid(Rect::new(right - t, frame.y + t, t, frame.h - 2 * t));
+
+        let labels = [(left_gap, tag), (right_gap, title)];
+        for (gap, label) in labels {
+            if let (Some((x, _)), Some((width, height, picture))) = (gap, label) {
+                let above = (height - t + 1) / 2;
+                out.push(Ornament::Image {
+                    rect: Rect::new(x, frame.y - above, width, height),
+                    picture,
+                });
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alchemist_api::{Size, WindowInfo};
+
+    use super::*;
+
+    fn frames(config: &str) -> Frames {
+        let settings = Settings::new(toml::from_str(config).unwrap());
+        Frames::new(parse(&settings).unwrap(), None, Theme::default())
+    }
+
+    fn window(title: &str, w: i32) -> Decorated {
+        let mut info = WindowInfo::new(WindowId(1));
+        info.app_id = Some("app".into());
+        info.title = Some(title.into());
+        Decorated {
+            info,
+            size: Size::new(w, 300),
+            focused: true,
+            floating: false,
+            scale: 1.0,
+        }
+    }
+
+    fn images(ornaments: &[Ornament]) -> Vec<(Rect, Arc<Picture>)> {
+        ornaments
+            .iter()
+            .filter_map(|o| match o {
+                Ornament::Image { rect, picture } => Some((*rect, picture.clone())),
+                Ornament::Solid { .. } => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn plain_frame_goes_around_the_window() {
+        let mut f = frames("title = false\nwidth = 2\ngap = 3");
+        let out = f.decorate(&window("x", 400));
+        let rects: Vec<Rect> = out.iter().map(Ornament::rect).collect();
+        assert_eq!(
+            rects,
+            [
+                Rect::new(-5, -5, 410, 2),
+                Rect::new(-5, 303, 410, 2),
+                Rect::new(-5, -3, 2, 306),
+                Rect::new(403, -3, 2, 306),
+            ]
+        );
+        let i = f.insets();
+        assert_eq!((i.top, i.right, i.bottom, i.left), (5, 5, 5, 5));
+    }
+
+    #[test]
+    fn everything_stays_inside_the_insets() {
+        let mut f = frames("tag = true");
+        let outer = f.insets().grow(Rect::new(0, 0, 400, 300));
+        for o in f.decorate(&window("Имя окна", 400)) {
+            let r = o.rect();
+            assert!(r.y >= outer.y && r.x >= outer.x, "{r:?} за {outer:?}");
+            assert!(r.x + r.w <= outer.x + outer.w && r.y + r.h <= outer.y + outer.h);
+        }
+    }
+
+    #[test]
+    fn active_window_has_the_stronger_line() {
+        let mut f = frames("color = \"#000000ff\"\nactive-color = \"#ffffffff\"\ntitle = false");
+        let mut w = window("x", 400);
+        let line = |out: Vec<Ornament>| match out[0] {
+            Ornament::Solid { color, .. } => color,
+            _ => panic!("черта первой"),
+        };
+        assert_eq!(line(f.decorate(&w)), Color::rgba(0xffffffff));
+        w.focused = false;
+        assert_eq!(line(f.decorate(&w)), Color::rgba(0x000000ff));
+    }
+
+    #[test]
+    fn label_is_reused_until_something_changes() {
+        let mut f = frames("");
+        let first = images(&f.decorate(&window("Имя", 600)));
+        assert_eq!(first.len(), 1, "справа имя, слева ничего");
+        let same = images(&f.decorate(&window("Имя", 640)));
+        assert!(Arc::ptr_eq(&first[0].1, &same[0].1), "влезло — та же");
+        let other = images(&f.decorate(&window("Другое", 640)));
+        assert!(!Arc::ptr_eq(&first[0].1, &other[0].1));
+        // Масштаб монитора — картинка крупнее, место то же.
+        let mut big = window("Другое", 640);
+        big.scale = 2.0;
+        let big = images(&f.decorate(&big));
+        assert_eq!(big[0].0, other[0].0);
+        assert_eq!(big[0].1.width(), other[0].1.width() * 2);
+    }
+
+    #[test]
+    fn long_title_is_cut_and_a_tiny_window_has_none() {
+        let mut f = frames("max-label = 0.5");
+        let long = "Очень длинное имя окна, ".repeat(20);
+        let out = images(&f.decorate(&window(&long, 400)));
+        assert!(out[0].0.w <= 201, "{:?}", out[0].0);
+        assert!(images(&f.decorate(&window(&long, 40))).is_empty());
+    }
+
+    #[test]
+    fn window_without_title_shows_app_id() {
+        let mut f = frames("");
+        let named = images(&f.decorate(&window("app", 600)));
+        let mut w = window("  ", 600);
+        let blank = images(&f.decorate(&w));
+        assert_eq!(named[0].0, blank[0].0);
+        w.info.app_id = None;
+        assert!(images(&f.decorate(&w)).is_empty());
+    }
+
+    #[test]
+    fn bad_settings_are_errors() {
+        for bad in ["width = -1", "max-label = 2.0", "titel = true"] {
+            let settings = Settings::new(toml::from_str(bad).unwrap());
+            assert!(parse(&settings).is_err(), "{bad}");
+        }
+    }
+}

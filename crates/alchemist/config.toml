@@ -254,6 +254,9 @@ height = 270
 # Лаунчер Mercurius: программы, команды, вычисления, окна, знаки. Живёт
 # демоном (mercurius launcher --daemon), сочетание его открывает и прячет.
 "Mod+D" = "spawn mercurius launcher"
+# История буфера обмена: лаунчер сразу с её префиксом ([clipboard] prefix в
+# launcher.toml — поменяли там, поменяйте и здесь).
+"Mod+Shift+V" = "spawn mercurius launcher --query '\"'"
 "Mod+Q" = "close"
 "Mod+Shift+E" = "quit"
 "Mod+Escape" = { action = "lock", allow-inhibit = false }
@@ -457,6 +460,23 @@ height = 270
 # ring = "#c8cad4"         # рамка окна под курсором
 # ring-width = 2
 # show = "occupied"        # "all" — все девять столов
+#
+# Рамка окна (frames): черта по краю, справа в неё врезано имя окна; у окна
+# в фокусе черта заметнее, во весь экран рамки нет. Цвета и шрифт — из темы
+# Mercurius (theme.toml, стадия) и меняются вместе с ней; свои — ниже.
+# Без рамки совсем — убрать frames из plugins.
+# [frames]
+# width = 1                # толщина черты
+# gap = 0                  # просвет между окном и чертой
+# title = true             # имя окна справа (нет заголовка — app-id)
+# tag = false              # ярлык с app-id слева
+# offset = 16              # от угла до подписи
+# max-label = 0.45         # подпись не шире этой доли окна, дальше — «…»
+# color = "#e0d0ab29"      # черта; в теме — line
+# active-color = "#e0d0ab66"   # у окна в фокусе; line-strong
+# text = "#e0d0ab6b"       # имя; text-faint
+# active-text = "#e0d0aba8"    # у окна в фокусе; text-muted
+# background = "#282627"   # подложка имени; card
 #
 # Переключатель окон (switcher): живые миниатюры посередине монитора в
 # фокусе. Пока он открыт: Tab и стрелки листают, курсор над миниатюрой

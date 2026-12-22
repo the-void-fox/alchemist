@@ -1,0 +1,17 @@
+[package]
+name = "alchemist-frames"
+description = "Плагин Alchemist: рамка окна с его именем, врезанным в черту"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+alchemist-api.workspace = true
+serde.workspace = true
+# Тема, шрифты и рисование — те же, что у оболочки, без её ролей: рамка
+# меняет стадию вместе с панелью, а второго разбора темы нет.
+mercurius.workspace = true
+
+[dev-dependencies]
+toml.workspace = true

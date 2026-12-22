@@ -25,6 +25,7 @@ default = [
   "idle",
   "overview",
   "switcher",
+  "frames",
 ]
 x11 = []
 script-input = []
@@ -37,6 +38,7 @@ memory = ["dep:alchemist-memory"]
 idle = ["dep:alchemist-idle"]
 overview = ["dep:alchemist-overview"]
 switcher = ["dep:alchemist-switcher"]
+frames = ["dep:alchemist-frames"]
 
 [dependencies]
 alchemist-api.workspace = true
@@ -50,6 +52,7 @@ alchemist-memory = { workspace = true, optional = true }
 alchemist-idle = { workspace = true, optional = true }
 alchemist-overview = { workspace = true, optional = true }
 alchemist-switcher = { workspace = true, optional = true }
+alchemist-frames = { workspace = true, optional = true }
 anyhow = "1.0.105"
 # Сигналы завершения через signalfd.
 libc = "0.2.191"

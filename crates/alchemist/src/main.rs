@@ -4,6 +4,7 @@ mod animation;
 mod backend;
 mod binds;
 mod config;
+mod decor;
 mod extensions;
 mod grabs;
 mod handlers;

@@ -2,6 +2,7 @@
   lib,
   rustPlatform,
   pkg-config,
+  fontconfig,
   libGL,
   libgbm,
   libinput,
@@ -21,6 +22,7 @@
     "idle"
     "overview"
     "switcher"
+    "frames"
   ],
   # Необязательное в ядре. X11-программы — через xwayland-satellite. Ввод из
   # скриптов (alchemist msg pointer/key/type) — для автоматических проверок,
@@ -68,8 +70,10 @@ rustPlatform.buildRustPackage {
 
   nativeBuildInputs = [ pkg-config ];
   # libseat — сессия (права на видеокарту и ввод без root), libinput и udev —
-  # мыши, клавиатуры и мониторы, libgbm — буферы кадров для мониторов.
+  # мыши, клавиатуры и мониторы, libgbm — буферы кадров для мониторов,
+  # fontconfig — шрифты для имён на рамках (frames; нужен и тестам).
   buildInputs = [
+    fontconfig
     libgbm
     libinput
     libxkbcommon

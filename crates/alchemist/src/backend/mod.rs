@@ -23,6 +23,7 @@ use smithay::{
             Bind, Color32F, Frame, ImportDma, Offscreen, Renderer,
             element::{
                 AsRenderElements, Kind, RenderElementStates,
+                memory::MemoryRenderBufferRenderElement,
                 solid::SolidColorRenderElement,
                 surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
                 texture::{TextureBuffer, TextureRenderElement},
@@ -93,6 +94,9 @@ render_elements! {
     Snapshot = RescaleRenderElement<TextureRenderElement<GlesTexture>>,
     // Сплошной цвет: затемнение стола под спецстолом, полоски вкладок.
     Solid = SolidColorRenderElement,
+    // Украшения окна (рамка, ярлык): вместе с окном.
+    Line = RescaleRenderElement<SolidColorRenderElement>,
+    Picture = RescaleRenderElement<MemoryRenderBufferRenderElement<GlesRenderer>>,
     // Окно в виде дополнения: уменьшено и обрезано по своему месту.
     Cropped = CropRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>,
 }
@@ -268,7 +272,7 @@ impl Alchemist {
                     None => (1.0, 1.0),
                 };
                 self.push_tabs(&mut elements, window, loc - origin, scale, alpha * shown);
-                push_window(
+                self.push_framed(
                     &mut elements,
                     renderer,
                     window,
@@ -285,7 +289,7 @@ impl Alchemist {
             self.push_closing(&mut elements, veil.workspace, origin, scale, now);
             for (window, loc) in veil.leaving.iter().rev() {
                 self.push_tabs(&mut elements, window, loc.to_f64() - origin, scale, shown);
-                push_window(
+                self.push_framed(
                     &mut elements,
                     renderer,
                     window,
@@ -320,7 +324,7 @@ impl Alchemist {
                 };
                 let (dx, dy) = self.animator.offset(id, now);
                 let loc = loc.to_f64() + Point::from((dx, dy));
-                push_window(
+                self.push_framed(
                     &mut elements,
                     renderer,
                     window,
@@ -382,7 +386,7 @@ impl Alchemist {
                 None => (1.0, 1.0),
             };
             self.push_tabs(&mut elements, window, loc - origin, scale, alpha);
-            push_window(
+            self.push_framed(
                 &mut elements,
                 renderer,
                 window,
@@ -399,7 +403,7 @@ impl Alchemist {
             for (window, loc) in switch.leaving.iter().rev() {
                 let loc = loc.to_f64() + Point::from((sx, sy));
                 self.push_tabs(&mut elements, window, loc - origin, scale, 1.0);
-                push_window(
+                self.push_framed(
                     &mut elements,
                     renderer,
                     window,
@@ -412,6 +416,36 @@ impl Alchemist {
             }
         }
         elements
+    }
+
+    /// Окно с его украшениями.
+    #[allow(clippy::too_many_arguments)]
+    fn push_framed(
+        &self,
+        elements: &mut Vec<WindowElement>,
+        renderer: &mut GlesRenderer,
+        window: &Window,
+        loc: Point<f64, Logical>,
+        scale: f64,
+        alpha: f64,
+        zoom: f64,
+        stretch: Option<(f64, f64)>,
+    ) {
+        let geometry = window.geometry().to_f64();
+        let center = (loc + geometry.loc + geometry.size.downscale(2.0).to_point())
+            .to_physical(scale)
+            .to_i32_round();
+        crate::decor::push(
+            elements,
+            renderer,
+            self.decoration(Alchemist::window_id(window)),
+            loc + geometry.loc,
+            center,
+            scale,
+            alpha,
+            zoom,
+        );
+        push_window(elements, renderer, window, loc, scale, alpha, zoom, stretch);
     }
 
     /// Полоска вкладок над окном `window`, если она у него есть. `loc` — где
@@ -502,8 +536,14 @@ impl Alchemist {
         if bbox.is_empty() {
             return None;
         }
+        // Вместе с украшениями: рамка тает с окном.
+        let parts = self.ornaments.get(&id).map_or(&[][..], Vec::as_slice);
+        let bbox = match crate::decor::bounds(parts) {
+            Some(r) => bbox.merge(Rectangle::new(r.loc + window.geometry().loc, r.size)),
+            None => bbox,
+        };
         let renderer = self.backend.as_mut()?.renderer();
-        match render_snapshot(renderer, &window, bbox, scale) {
+        match render_snapshot(renderer, &window, parts, bbox, scale) {
             Ok(buffer) => {
                 let at = loc + bbox.loc + Point::from((dx.round() as i32, dy.round() as i32));
                 Some(Snapshot {
@@ -765,15 +805,32 @@ fn size_of(window: &Window) -> (f64, f64) {
 fn render_snapshot(
     renderer: &mut GlesRenderer,
     window: &Window,
+    parts: &[crate::decor::Part],
     bbox: Rectangle<i32, Logical>,
     scale: f64,
 ) -> anyhow::Result<TextureBuffer<GlesTexture>> {
     let size = bbox.size.to_physical_precise_ceil(scale);
-    let elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> = window.render_elements(
+    let origin = Point::from((-bbox.loc.x, -bbox.loc.y));
+    let mut elements = Vec::new();
+    crate::decor::push(
+        &mut elements,
         renderer,
-        Point::from((-bbox.loc.x, -bbox.loc.y)).to_physical_precise_round(scale),
-        Scale::from(scale),
+        parts,
+        (origin + window.geometry().loc).to_f64(),
+        (0, 0).into(),
+        scale,
         1.0,
+        1.0,
+    );
+    push_window(
+        &mut elements,
+        renderer,
+        window,
+        origin.to_f64(),
+        scale,
+        1.0,
+        1.0,
+        None,
     );
     let mut texture: GlesTexture = renderer.create_buffer(
         Fourcc::Abgr8888,

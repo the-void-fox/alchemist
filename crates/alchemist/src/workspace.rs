@@ -8,8 +8,8 @@
 use std::collections::HashMap;
 
 use alchemist_api::{
-    Anchor, Command, Ctx, Direction, Edges, Hint, Layout, MIN_SIZE, Place, Placement, Point, Rect,
-    Response, Size, TabBar, WindowId, WindowInfo, neighbor,
+    Anchor, Command, Ctx, Direction, Edges, Hint, Insets, Layout, MIN_SIZE, Place, Placement,
+    Point, Rect, Response, Size, TabBar, WindowId, WindowInfo, neighbor,
 };
 
 /// То, что макету нужно знать о мониторе и окнах.
@@ -19,6 +19,8 @@ pub struct Env<'a> {
     /// Весь монитор, в тех же координатах (панели — за краем `area`).
     pub full: Rect,
     pub sizes: &'a dyn Fn(WindowId) -> Size,
+    /// Место под украшения вокруг окон макета (`Extension::insets`).
+    pub insets: Insets,
 }
 
 impl Env<'_> {
@@ -408,9 +410,12 @@ impl Workspace {
                 return false;
             }
             let ctx = env.ctx(self.tiled_focus);
-            return self
-                .current()
-                .resize(id, edges, edges.apply(from, delta), &ctx);
+            return self.current().resize(
+                id,
+                edges,
+                env.insets.grow(edges.apply(from, delta)),
+                &ctx,
+            );
         }
         let Some(f) = self.floating_mut(id) else {
             return false;
@@ -601,6 +606,7 @@ impl Workspace {
             return true;
         }
         let ctx = env.ctx(self.focused);
+        let to = Point::new(to.x - env.insets.left, to.y - env.insets.top);
         self.current().drag(id, to, &ctx)
     }
 
@@ -610,7 +616,7 @@ impl Workspace {
         let cover = self.cover.map(|(id, cover)| {
             let rect = match cover {
                 Cover::Fullscreen => env.full,
-                Cover::Maximized => env.area,
+                Cover::Maximized => env.insets.shrink(env.area),
             };
             (id, Placement::tiled(id, rect))
         });
@@ -619,7 +625,15 @@ impl Workspace {
             Some(_) => Vec::new(),
             None => {
                 let ctx = env.ctx(self.tiled_focus);
-                self.current().arrange(&ctx)
+                let mut placements = self.current().arrange(&ctx);
+                // Макету — окно вместе с украшениями, окну — остальное.
+                for p in &mut placements {
+                    if let Some(size) = p.size {
+                        let rect = env.insets.shrink(Rect::from_parts(p.loc, size));
+                        *p = Placement::tiled(p.id, rect);
+                    }
+                }
+                placements
             }
         };
         for f in &self.floating {
@@ -731,11 +745,34 @@ mod tests {
             area: Rect::new(0, 0, 1000, 600),
             full: Rect::new(0, -30, 1000, 630),
             sizes: &size,
+            insets: Insets::default(),
         }
     }
 
     fn layout(plugin: &alchemist_api::Plugin) -> Box<dyn Layout> {
         (plugin.layout().unwrap())(&Settings::default()).unwrap()
+    }
+
+    /// Макет считает окно вместе с рамкой, окно получает остальное; во весь
+    /// экран рамки нет.
+    #[test]
+    fn insets_leave_room_for_decorations() {
+        let mut ws = Workspace::new("tiling", layout(&alchemist_tiling::PLUGIN));
+        ws.add(&WindowInfo::new(WindowId(1)), &env(), Kind::default());
+        let plain = ws.arrange(&env())[0];
+        let insets = Insets {
+            top: 6,
+            right: 1,
+            bottom: 1,
+            left: 1,
+        };
+        let framed = Env { insets, ..env() };
+        let rect = |p: Placement| Rect::from_parts(p.loc, p.size.unwrap());
+        assert_eq!(rect(ws.arrange(&framed)[0]), insets.shrink(rect(plain)));
+        ws.cover = Some((WindowId(1), Cover::Fullscreen));
+        assert_eq!(rect(ws.arrange(&framed)[0]), framed.full);
+        ws.cover = Some((WindowId(1), Cover::Maximized));
+        assert_eq!(rect(ws.arrange(&framed)[0]), insets.shrink(framed.area));
     }
 
     #[test]
@@ -988,6 +1025,7 @@ mod tests {
             area,
             full: area,
             sizes: &size,
+            insets: Insets::default(),
         };
         let mut other = Workspace::new("scrolling", layout(&alchemist_scrolling::PLUGIN));
         other.add(&WindowInfo::new(WindowId(1)), &small, kind);

@@ -40,10 +40,14 @@ impl XdgShellHandler for Alchemist {
 
     fn title_changed(&mut self, _: ToplevelSurface) {
         self.ipc_titles_changed();
+        // Имя окна может быть на его рамке.
+        self.queue_redraw();
     }
 
     fn app_id_changed(&mut self, _: ToplevelSurface) {
         self.ipc_titles_changed();
+        // Имя окна может быть на его рамке.
+        self.queue_redraw();
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {

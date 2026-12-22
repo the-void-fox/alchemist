@@ -157,6 +157,7 @@ impl Alchemist {
         // Бэкенд на время кадра — отдельно от состояния: отрисовке нужны и
         // окно, и окна программ.
         self.update_views();
+        self.update_decorations();
         let Some(mut backend) = self.backend.take() else {
             return;
         };
