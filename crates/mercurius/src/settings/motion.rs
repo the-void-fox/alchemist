@@ -86,7 +86,7 @@ const MERCURIUS: [(&str, &str, Figure); 25] = [
     ("calendar.move", "Календарь", Figure::Move),
     ("launcher.open", "Лаунчер · появление", Figure::Appear),
     ("launcher.close", "Лаунчер · закрытие", Figure::Vanish),
-    ("results.move", "Лаунчер · выбор строки", Figure::Move),
+    ("results.move", "Лаунчер · строка", Figure::Move),
     ("notification.open", "Уведомление", Figure::Appear),
     ("notification.move", "Уведомление · сдвиг", Figure::Move),
     (

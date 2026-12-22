@@ -426,10 +426,13 @@ impl Build<'_> {
                 bottom: pad_y,
             },
             min_size: Size {
-                width: if group.shrinkable {
-                    LengthPercentageAuto::length(0.0)
-                } else {
-                    LengthPercentageAuto::auto()
+                width: match group.width {
+                    _ if group.shrinkable => LengthPercentageAuto::length(0.0),
+                    // У прокручиваемой нижний предел — не содержимое, а
+                    // ноль: без этого колонка со своей шириной сжималась бы
+                    // от каждого слова у соседей.
+                    Some(w) if group.scroll.is_some() => LengthPercentageAuto::length(w as f32),
+                    _ => LengthPercentageAuto::auto(),
                 },
                 height: LengthPercentageAuto::auto(),
             },

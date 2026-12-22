@@ -44,9 +44,16 @@ const APP_TITLE: f32 = 2.9;
 
 /// Правая часть окна — прокручиваемая группа с этим именем.
 const CONTENT: &str = "content";
+/// Левая колонка — тоже, со своей прокруткой.
+const SIDEBAR: &str = "sidebar";
 
 /// Через сколько перечитать плагины после щелчка: Alchemist успеет применить.
 const RECHECK: Duration = Duration::from_millis(500);
+
+/// Отступ в «Закрепить в Nix»: ключ в памяти программы, шаг и предел.
+const INDENT: &str = "settings.freeze-indent";
+const INDENT_STEP: usize = 2;
+const INDENT_MAX: usize = 40;
 
 /// Таймер: Соль поменялась, пора перестроить окно.
 const SYNC: u64 = 1;
@@ -114,6 +121,10 @@ struct Settings {
     query: String,
     /// Окно «Закрепить в Nix»: вывод `freeze` или причина, почему его нет.
     freeze: Option<Result<String, String>>,
+    /// Память программы: отступ — привычка, а не настройка вида.
+    memory: Option<sal::State>,
+    /// Сколько пробелов ставить перед строками «Закрепить в Nix».
+    indent: usize,
     /// У какой строки раскрыт список шрифтов.
     open_font: Option<&'static str>,
     /// Какие из шрифтов-кандидатов есть в системе.
@@ -181,7 +192,15 @@ fn load_roles(with_sal: bool) -> Roles {
 
 impl Settings {
     fn new(theme_path: Option<PathBuf>) -> Self {
+        let memory = sal::State::open("mercurius")
+            .inspect_err(|e| tracing::warn!("память: {e}"))
+            .ok();
+        let indent = (memory.as_ref())
+            .and_then(|memory| memory.get::<usize>(INDENT).ok().flatten())
+            .map_or(0, |n| n.min(INDENT_MAX));
         Self {
+            memory,
+            indent,
             values: sal::Values::open("mercurius")
                 .inspect_err(|e| tracing::warn!("Соль: {e}"))
                 .ok(),
@@ -280,12 +299,14 @@ impl Settings {
         let this = &*self;
         // Всё окно — лист цвета `card` (Ui::sheet), колонку от разделов
         // отделяет черта, как в макете.
-        ui.group(Group::column().width(340.0).padding(24.0).gap(10.0), |ui| {
-            this.sidebar(ui, &snap)
-        });
+        let side = Group::column()
+            .width(340.0)
+            .padding(24.0)
+            .gap(10.0)
+            .scroll(SIDEBAR);
+        ui.group(side, |ui| this.sidebar(ui, &snap));
         ui.separator();
-        // Разделы бывают выше окна: правая часть крутится, колонка слева —
-        // нет.
+        // И разделы, и список слева бывают выше окна: крутятся порознь.
         ui.group(
             Group::column()
                 .grow()
@@ -377,7 +398,7 @@ impl Settings {
         );
         ui.group(Group::column().gap(2.0), |ui| {
             let lines = [
-                "Выбор лежит в sal/mercurius.nix.",
+                "Выбор лежит в Соли, папка sal.",
                 "Чтобы он стал частью системы,",
                 "закрепите его в configuration.nix.",
             ];
@@ -966,10 +987,34 @@ impl Settings {
                 ui.push(Label::new("freeze:empty", "В Соли пока ничего нет.").faint());
             }
             Ok(text) => {
-                ui.push(Label::new("freeze:hint", "Вставьте это в configuration.nix:").muted());
+                ui.row(|ui| {
+                    ui.push(Label::new("freeze:hint", "Вставьте это в configuration.nix:").muted())
+                        .spacer();
+                    ui.push(
+                        Label::new("freeze:indent", "отступ, в пробелах")
+                            .style(TextStyle::LABEL)
+                            .faint(),
+                    );
+                    let less = self.indent > 0;
+                    ui.push(GlyphButton::new("freeze:less", "−", "Меньше отступ", less));
+                    ui.push(
+                        Label::new("freeze:indent-value", &self.indent.to_string())
+                            .style(TextStyle::MONO)
+                            .strong()
+                            .reserve("00"),
+                    );
+                    let more = self.indent < INDENT_MAX;
+                    ui.push(GlyphButton::new(
+                        "freeze:more-indent",
+                        "+",
+                        "Больше отступ",
+                        more,
+                    ));
+                });
                 ui.group(
                     Group::column().card().outline().gap(2.0).padding(16.0),
                     |ui| {
+                        let text = sal::indent(text, self.indent);
                         for (i, line) in text.lines().take(40).enumerate() {
                             let line = if line.is_empty() { " " } else { line };
                             ui.push(
@@ -992,6 +1037,28 @@ impl Settings {
             }
             ui.push(Button::new("freeze:back", "Назад"));
         });
+    }
+
+    /// Что лежит в Соли обеих программ, строками для configuration.nix.
+    fn frozen(&self) -> Result<String, String> {
+        let mut out = String::new();
+        let values = self.values.as_ref().ok_or("Соль недоступна")?;
+        for values in [Some(values), self.alchemist.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            let all = values.all().map_err(|e| e.to_string())?;
+            // Без выборов `freeze` дал бы пустой набор: переносить нечего.
+            if all.as_object().is_some_and(|all| all.is_empty()) {
+                continue;
+            }
+            let text = values.freeze().map_err(|e| e.to_string())?;
+            if !out.is_empty() && !text.is_empty() {
+                out.push('\n');
+            }
+            out += &text;
+        }
+        Ok(out)
     }
 
     // Что делают ответы
@@ -1192,16 +1259,26 @@ impl Program for Settings {
             }
             ("freeze", Response::Clicked) => {
                 self.new_page(shell, surface);
-                self.freeze = Some(match &self.values {
-                    Some(values) => values.freeze().map_err(|e| e.to_string()),
-                    None => Err("Соль недоступна".into()),
-                });
+                self.freeze = Some(self.frozen());
                 true
             }
             ("freeze:copy", Response::Clicked) => {
                 if let Some(Ok(text)) = &self.freeze {
-                    shell.copy_text(text.clone());
+                    shell.copy_text(sal::indent(text, self.indent));
                     self.status = "Скопировано".into();
+                }
+                true
+            }
+            ("freeze:less" | "freeze:more-indent", Response::Clicked) => {
+                self.indent = if id == "freeze:less" {
+                    self.indent.saturating_sub(INDENT_STEP)
+                } else {
+                    (self.indent + INDENT_STEP).min(INDENT_MAX)
+                };
+                if let Some(Err(e)) =
+                    (self.memory.as_ref()).map(|memory| memory.set(INDENT, &self.indent))
+                {
+                    self.status = format!("отступ не запомнить: {e}");
                 }
                 true
             }
@@ -1412,6 +1489,46 @@ mod tests {
         assert_eq!(ui.scrolled(CONTENT), 0.0);
     }
 
+    /// Колонка слева не ходит по ширине от того, что справа.
+    #[test]
+    fn sidebar_keeps_its_width() {
+        let mut settings = Settings::new(None);
+        settings.values = None;
+        settings.alchemist = None;
+        let root = Group::row().gap(0.0).padding(0.0).align(Align::Stretch);
+        let mut ui = Ui::new(Theme::default(), "test").root(root);
+        settings.populate(&mut ui);
+        ui.resize(1100.0, 720.0);
+        let mut widths = Vec::new();
+        for section in Section::ALL {
+            settings.section = section;
+            ui.rebuild(&Settings::kept_ids(), Duration::ZERO, |ui| {
+                settings.populate(ui)
+            });
+            widths.push(bounds_of(&mut ui, "Плагины", Duration::ZERO).x1);
+        }
+        assert!(widths.iter().all(|w| *w == 340.0 - 24.0), "{widths:?}");
+    }
+
+    #[test]
+    fn freeze_joins_both_programs() {
+        let dir = std::env::temp_dir().join(format!("mercurius-freeze-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut settings = Settings::new(None);
+        settings.values = sal::Values::in_dir("mercurius", dir.join("sal")).ok();
+        settings.alchemist = sal::Values::in_dir("alchemist", dir.join("sal")).ok();
+        assert_eq!(settings.frozen(), Ok(String::new()));
+        let alchemist = settings.alchemist.as_ref().unwrap();
+        alchemist.set("animations.open.duration", &340).unwrap();
+        let only = settings.frozen().unwrap();
+        assert!(only.starts_with("custom.alchemist.settings"), "{only}");
+        settings.put("font.size", 14.into());
+        let both = settings.frozen().unwrap();
+        assert!(both.contains("custom.mercurius.settings"), "{both}");
+        assert!(both.contains("custom.alchemist.settings"), "{both}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn content_fits_any_window_width() {
         for width in [1600.0, 1268.0, 1100.0, 900.0] {
@@ -1426,6 +1543,12 @@ mod tests {
             settings.values = None;
             settings.alchemist = None;
             settings.section = section;
+            let layer = |name: &str| json!({"name": name, "about": "окно", "base": {"duration": 280}, "config": {}});
+            let windows = motion::parse_windows(&json!({
+                "config-slide": "vertical",
+                "layers": [layer("default"), layer("open"), layer("workspace")],
+            }));
+            settings.animations_reply(windows);
             settings.plugins = Plugins::Ready(vec![
                 PluginInfo {
                     name: "scrolling".into(),

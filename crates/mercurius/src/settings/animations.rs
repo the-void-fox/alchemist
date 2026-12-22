@@ -249,12 +249,9 @@ impl Settings {
                 };
                 ui.push(Label::new("motion:all:name", text).strong().shrink());
                 ui.push(
-                    Label::new(
-                        "motion:all:help",
-                        "Выключить — всё переключается сразу, у всех программ",
-                    )
-                    .muted()
-                    .shrink(),
+                    Label::new("motion:all:help", "Выключить — у всех программ всё сразу")
+                        .muted()
+                        .shrink(),
                 );
             });
             ui.push(
@@ -549,11 +546,11 @@ impl Settings {
         set: impl Fn(&MotionConfig) -> bool,
     ) -> String {
         if own {
-            return "Своё у этого слоя".into();
+            return "Своё".into();
         }
         match stack.source(&layer.name, set) {
-            Some(DEFAULT) => "↑ из «Общего»".into(),
-            Some(name) => format!("↑ из [{}.{name}]", layer.owner.root()),
+            Some(DEFAULT) => "↑ общее".into(),
+            Some(name) => format!("↑ {name}"),
             None => "Как встроено".into(),
         }
     }
@@ -586,7 +583,8 @@ impl Settings {
     // Что делают ответы
 
     /// `Some(true)` — окно надо перестроить сразу, `None` — не из этого
-    /// раздела.
+    /// раздела. Записанное в Соль окно покажет само, когда её файл поменяется:
+    /// до того тема прежняя, и выключатель прыгнул бы назад.
     pub(super) fn animations_response(
         &mut self,
         shell: &mut Shell,
@@ -637,7 +635,10 @@ impl Settings {
                     }
                 }
             }
-            ("motion:refresh", Response::Clicked) => self.fetch_animations(shell),
+            ("motion:refresh", Response::Clicked) => {
+                self.fetch_animations(shell);
+                return Some(true);
+            }
             (ENABLED, Response::Toggled(on)) => {
                 self.put_to(owner, &key(owner, &name, "enabled"), json!(on));
             }
@@ -669,7 +670,7 @@ impl Settings {
             }
             _ => {}
         }
-        Some(true)
+        Some(false)
     }
 
     /// Общее для всех программ. Нет Alchemist — остаётся оболочка.
