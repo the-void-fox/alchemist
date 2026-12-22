@@ -254,6 +254,9 @@ height = 270
 # Лаунчер Mercurius: программы, команды, вычисления, окна, знаки. Живёт
 # демоном (mercurius launcher --daemon), сочетание его открывает и прячет.
 "Mod+D" = "spawn mercurius launcher"
+# История буфера обмена: лаунчер сразу с её префиксом ([clipboard] prefix в
+# launcher.toml — поменяли там, поменяйте и здесь).
+"Mod+Shift+V" = "spawn mercurius launcher --query '\"'"
 "Mod+Q" = "close"
 "Mod+Shift+E" = "quit"
 "Mod+Escape" = { action = "lock", allow-inhibit = false }
