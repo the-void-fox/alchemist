@@ -1,7 +1,7 @@
 //! Карточка сети: поднятые подключения — кабель, Wi-Fi, туннели — с
-//! адресом, скоростью сейчас и переданным с загрузки. Всё локально:
-//! /sys/class/net, /proc/net/route и getifaddrs; в сеть и к NetworkManager
-//! не обращается.
+//! адресом, скоростью сейчас и переданным с загрузки, у Wi-Fi — ещё имя
+//! сети. Всё локально: /sys/class/net, /proc/net/route, getifaddrs и
+//! nl80211; в сеть и к NetworkManager не обращается.
 
 use std::{
     collections::HashMap,
@@ -14,7 +14,7 @@ use std::{
 use mercurius::{layout::Group, ui::Ui, widget::Response};
 
 use super::{
-    Ask, Facts, Source,
+    Ask, Facts, Source, nl80211,
     parts::{Fact, rule},
 };
 use crate::bar::{Config, cell::Ink, sys};
@@ -49,6 +49,8 @@ impl Kind {
 struct Link {
     name: String,
     kind: Kind,
+    /// Имя беспроводной сети; в журнал не пишется.
+    ssid: Option<String>,
     /// Первый адрес и сколько ещё.
     address: Option<String>,
     /// Через него — маршрут по умолчанию.
@@ -63,8 +65,14 @@ struct Link {
 type Addresses = HashMap<String, Vec<IpAddr>>;
 
 /// Подключения из `sys` (`/sys/class/net`) и `route` (`/proc/net/route`) —
-/// параметры, чтобы проверить на подставных. Скорости — у [`Meter`].
-fn links(sys: &Path, route: &Path, addresses: &Addresses) -> Vec<Link> {
+/// параметры, чтобы проверить на подставных; `ssid` — имя сети по имени
+/// беспроводного интерфейса. Скорости — у [`Meter`].
+fn links(
+    sys: &Path,
+    route: &Path,
+    addresses: &Addresses,
+    ssid: impl Fn(&str) -> Option<String>,
+) -> Vec<Link> {
     let default = (fs::read_to_string(route).ok()).and_then(|t| sys::default_route(&t));
     let Ok(dir) = fs::read_dir(sys) else {
         return Vec::new();
@@ -78,6 +86,9 @@ fn links(sys: &Path, route: &Path, addresses: &Addresses) -> Vec<Link> {
             link(&entry.path(), name, own, default)
         })
         .collect();
+    for l in found.iter_mut().filter(|l| l.kind == Kind::Wireless) {
+        l.ssid = ssid(&l.name);
+    }
     found.sort_by(|a, b| {
         let key = |l: &Link| (!l.default, l.kind, l.name.clone());
         key(a).cmp(&key(b))
@@ -113,6 +124,7 @@ fn link(dir: &Path, name: String, addresses: &[IpAddr], default: bool) -> Option
     Some(Link {
         name,
         kind,
+        ssid: None,
         address,
         default,
         received: bytes("rx_bytes"),
@@ -240,7 +252,7 @@ impl Meter {
 
 impl Source for Meter {
     fn read(&mut self, _: Vec<Ask>) -> Box<dyn Facts> {
-        let links = links(&self.sys, &self.route, &addresses());
+        let links = links(&self.sys, &self.route, &addresses(), nl80211::ssid);
         let now = Instant::now();
         let elapsed = (self.at.replace(now)).map_or(1.0, |at| (now - at).as_secs_f64());
         Box::new(Net(self.measure(links, elapsed.max(0.001))))
@@ -277,7 +289,10 @@ struct Net(Vec<Link>);
 impl Facts for Net {
     fn shape(&self) -> String {
         (self.0.iter())
-            .map(|l| format!("{} {} {}\n", l.name, l.kind.name(), l.default))
+            .map(|l| {
+                let named = l.ssid.is_some();
+                format!("{} {} {} {named}\n", l.name, l.kind.name(), l.default)
+            })
             .collect()
     }
 
@@ -294,6 +309,10 @@ impl Facts for Net {
             let ink = if l.default { Ink::Strong } else { Ink::Full };
             ui.group(Group::column().gap(0.0), |ui| {
                 ui.push(Fact::named(&format!("name:{name}"), name, l.kind.name()).ink(ink));
+                if l.ssid.is_some() {
+                    // Строкой, а не в метке типа: та — прописными.
+                    ui.push(Fact::new(&format!("ssid:{name}"), ""));
+                }
                 for row in ["address", "speed", "total"] {
                     ui.push(Fact::new(&format!("{row}:{name}"), ""));
                 }
@@ -313,6 +332,9 @@ impl Facts for Net {
         }
         for l in &self.0 {
             let name = &l.name;
+            if let Some(ssid) = &l.ssid {
+                set(format!("ssid:{name}"), "сеть", ssid);
+            }
             let address = l.address.as_deref().unwrap_or("ещё нет");
             set(format!("address:{name}"), "адрес", address);
             let speed = match l.speed {
@@ -358,7 +380,8 @@ mod tests {
             }
         }
         fn links(&self, addresses: &Addresses) -> Vec<Link> {
-            links(&self.0.join("net"), &self.0.join("route"), addresses)
+            let ssid = |name: &str| Some(format!("сеть у {name}"));
+            links(&self.0.join("net"), &self.0.join("route"), addresses, ssid)
         }
     }
 
@@ -435,10 +458,14 @@ mod tests {
                 ("br0", Kind::Bridge, Some("198.51.100.1")),
             ]
         );
+        // Имя сети спрашивается только у беспроводных.
+        let named: Vec<_> = found.iter().filter_map(|l| l.ssid.as_deref()).collect();
+        assert_eq!(named, ["сеть у wlan0"]);
         assert!(found[0].default && !found[1].default);
         assert_eq!((found[1].received, found[1].sent), (3_650_722_202, 1024));
         // Ни интерфейсов, ни маршрутов — пусто.
-        assert!(links(&root.0.join("нет"), &root.0.join("нет"), &addresses).is_empty());
+        let none = root.0.join("нет");
+        assert!(links(&none, &none, &addresses, |_| None).is_empty());
     }
 
     #[test]
@@ -446,6 +473,7 @@ mod tests {
         let link = |received, sent| Link {
             name: "eth0".into(),
             kind: Kind::Cable,
+            ssid: None,
             address: None,
             default: true,
             received,
