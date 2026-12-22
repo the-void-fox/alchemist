@@ -6,11 +6,12 @@
 //! Раздел — список описаний строк ([`rows`]); чистая логика (что лежит в
 //! Соли, закреплено ли в Nix, поиск) — в [`model`].
 
+mod lists;
 mod model;
 mod rows;
 mod widgets;
 
-use std::{path::PathBuf, time::Duration};
+use std::{collections::HashMap, path::PathBuf, time::Duration};
 
 use anyhow::{Result, bail};
 use mercurius::{
@@ -20,17 +21,25 @@ use mercurius::{
     theme::{Stage, Theme, ThemeSource},
     ui::Ui,
     widget::{Key, KeyName, Response},
-    widgets::{Button, Choice, Label, Slider, TextInput},
+    widgets::{Button, Choice, Label, Slider, TextInput, Toggle},
 };
+use serde_json::json;
 
+use lists::{Edit, Layout, PluginInfo, RULE, Side};
 use model::{LATER, Salt, Section, choices, family_value, filter, first_family, number, pinned};
-use rows::{Control, FontKind, Row, config_note, find, theme_family, theme_number};
+use rows::{
+    BUILTIN, Control, FontKind, Reader, Roles, Row, config_note, decimal, find, option_of, snap,
+    theme_family, theme_number,
+};
 use widgets::{CONTROL_W, GlyphButton, Locked, NavItem, Pick, StageCard};
 
 /// Размеры крупных надписей — во сколько раз больше текста темы (на макете
 /// при тексте 14: заголовок раздела около 72, «Настройки» около 40).
 const SECTION_TITLE: f32 = 5.0;
 const APP_TITLE: f32 = 2.9;
+
+/// Через сколько перечитать плагины после щелчка: Alchemist успеет применить.
+const RECHECK: Duration = Duration::from_millis(500);
 
 /// Таймер: Соль поменялась, пора перестроить окно.
 const SYNC: u64 = 1;
@@ -87,6 +96,11 @@ pub fn main(args: &[String], theme_path: Option<PathBuf>) -> Result<()> {
 
 struct Settings {
     values: Option<sal::Values>,
+    /// Соль Alchemist: туда пишется `plugins`.
+    alchemist: Option<sal::Values>,
+    plugins: Plugins,
+    /// Что ползунок записал последним: чтобы не писать одно и то же.
+    slid: HashMap<&'static str, f64>,
     theme_path: Option<PathBuf>,
     section: Section,
     query: String,
@@ -106,6 +120,53 @@ struct Snapshot {
     salt: Salt,
     /// Тема без Соли: «как в конфиге».
     config: Theme,
+    /// Разделы ролей со всеми слоями и без Соли.
+    roles: Roles,
+    config_roles: Roles,
+    /// `plugins` из Соли Alchemist и где он закреплён в Nix.
+    wish: Option<Vec<String>>,
+    plugins_lock: Option<String>,
+}
+
+/// Что известно о плагинах Alchemist.
+enum Plugins {
+    /// Раздел ещё не открывали.
+    Idle,
+    Loading,
+    Ready(Vec<PluginInfo>),
+    /// Alchemist не ответил: причина.
+    Down(String),
+}
+
+/// Ответ потока, который спрашивал Alchemist.
+struct PluginsReply(Result<Vec<PluginInfo>, String>);
+
+/// Спросить плагины у Alchemist. Всё, что говорит с сокетом, — здесь, в
+/// своём потоке.
+fn ask_plugins() -> Result<Vec<PluginInfo>, String> {
+    if crate::alchemist::socket().is_none() {
+        return Err("нет сокета".into());
+    }
+    let reply = crate::alchemist::request(&json!("plugins")).map_err(|e| format!("{e:#}"))?;
+    lists::parse_plugins(&reply)
+}
+
+/// Разделы ролей из слоёв. Не прочиталось — раздел пустой, а строки
+/// покажут значения темы или ничего.
+fn load_roles(with_sal: bool) -> Roles {
+    Roles::new(BUILTIN.into_iter().filter_map(|(role, builtin)| {
+        let mut layers = mercurius::config::Layers::new(&format!("{role}.toml"), builtin);
+        if !with_sal {
+            layers = layers.without_sal();
+        }
+        match layers.load::<toml::Table>() {
+            Ok(table) => Some((role.to_owned(), table)),
+            Err(e) => {
+                tracing::warn!("{role}.toml: {e:#}");
+                None
+            }
+        }
+    }))
 }
 
 impl Settings {
@@ -114,6 +175,11 @@ impl Settings {
             values: sal::Values::open("mercurius")
                 .inspect_err(|e| tracing::warn!("Соль: {e}"))
                 .ok(),
+            alchemist: sal::Values::open("alchemist")
+                .inspect_err(|e| tracing::warn!("Соль Alchemist: {e}"))
+                .ok(),
+            plugins: Plugins::Idle,
+            slid: HashMap::new(),
             theme_path,
             section: Section::Look,
             query: String::new(),
@@ -138,9 +204,14 @@ impl Settings {
             .and_then(|values| values.unlocked().ok())
             .map(|all| Salt::new(&all))
             .unwrap_or_default();
+        let alchemist = self.alchemist.as_ref();
         Snapshot {
             salt,
             config: self.config_theme(),
+            roles: load_roles(true),
+            config_roles: load_roles(false),
+            wish: alchemist.and_then(|v| v.get::<Vec<String>>("plugins").ok().flatten()),
+            plugins_lock: alchemist.and_then(|v| v.locked("plugins").ok().flatten()),
         }
     }
 
@@ -175,7 +246,7 @@ impl Settings {
     fn kept_ids() -> Vec<&'static str> {
         let mut ids = vec!["search"];
         for row in rows::all_rows() {
-            if matches!(row.control, Control::Slider { .. } | Control::Segments(_)) {
+            if !matches!(row.control, Control::Stage | Control::Font(_)) {
                 ids.push(row.id);
             }
         }
@@ -341,11 +412,16 @@ impl Settings {
             self.rows_view(ui, &found, snap, theme, fonts);
         } else {
             let rows = rows::rows(self.section);
-            if rows.is_empty() {
+            if self.section == Section::Animations {
                 ui.push(Label::new("wip", "Раздел в работе").faint());
             }
             let rows: Vec<&Row> = rows.iter().collect();
             self.rows_view(ui, &rows, snap, theme, fonts);
+            match self.section {
+                Section::Bar => self.modules_view(ui, snap),
+                Section::Plugins => self.plugins_view(ui, snap),
+                _ => {}
+            }
         }
         ui.spacer();
         if !self.status.is_empty() {
@@ -413,8 +489,16 @@ impl Settings {
         if let Control::Stage = row.control {
             return self.stage_view(ui, row, theme, lock.as_deref());
         }
+        let now = Reader {
+            theme,
+            roles: &snap.roles,
+        };
+        let conf = Reader {
+            theme: &snap.config,
+            roles: &snap.config_roles,
+        };
         let mut help = row.help.to_owned();
-        if salted && let Some(note) = config_note(row, &snap.config) {
+        if salted && let Some(note) = config_note(row, &conf) {
             help = format!("{help} · в конфиге {note}");
         }
         ui.group(Group::row().shrinkable().inset(0.0, 12.0).gap(16.0), |ui| {
@@ -430,7 +514,7 @@ impl Settings {
                 ui.push(Label::new(&format!("{id}:help"), &help).muted().shrink());
             });
             ui.group(Group::column().gap(4.0).align(Align::End), |ui| {
-                self.control_view(ui, row, snap, theme, lock.as_deref(), fonts);
+                self.control_view(ui, row, (&now, &conf), salted, lock.as_deref(), fonts);
             });
             ui.push(GlyphButton::new(
                 &format!("{id}:forget"),
@@ -448,8 +532,8 @@ impl Settings {
         &self,
         ui: &mut Ui,
         row: &Row,
-        snap: &Snapshot,
-        theme: &Theme,
+        (now, conf): (&Reader, &Reader),
+        salted: bool,
         lock: Option<&str>,
         fonts: Option<&(&'static str, Vec<String>)>,
     ) {
@@ -457,7 +541,7 @@ impl Settings {
         match &row.control {
             Control::Stage => {}
             Control::Font(kind) => {
-                let family = theme_family(theme, *kind);
+                let family = theme_family(now.theme, *kind);
                 let name = first_family(family);
                 if lock.is_some() {
                     ui.push(Locked::new(&format!("{id}:locked"), name, Some(family)));
@@ -480,21 +564,22 @@ impl Settings {
                 }
             }
             Control::Slider { min, max } => {
-                let now = theme_number(theme, row.keys[0]).unwrap_or(*min as f64);
+                let value = now.number(row.keys[0]).unwrap_or(*min as f64);
                 if lock.is_some() {
-                    ui.push(Locked::new(&format!("{id}:locked"), &number(now), None));
+                    ui.push(Locked::new(&format!("{id}:locked"), &number(value), None));
                 } else {
                     let unit = |v: f64| (v - *min as f64) / (*max - *min) as f64;
-                    let salted = snap.salt.has_any(row.keys);
-                    let config = theme_number(&snap.config, row.keys[0]);
+                    let config = conf.number(row.keys[0]);
                     ui.row(|ui| {
-                        ui.push_kept(Slider::new(id, row.name, unit(now)).width(CONTROL_W - 70.0));
+                        ui.push_kept(
+                            Slider::new(id, row.name, unit(value)).width(CONTROL_W - 70.0),
+                        );
                         if let Some(slider) = ui.get_mut::<Slider>(id) {
-                            slider.set_value(unit(now));
+                            slider.set_value(unit(value));
                             slider.set_mark((salted).then_some(config).flatten().map(unit));
                         }
                         ui.push(
-                            Label::new(&format!("{id}:value"), &number(now))
+                            Label::new(&format!("{id}:value"), &number(value))
                                 .style(TextStyle::MONO)
                                 .strong()
                                 .reserve("00"),
@@ -503,7 +588,7 @@ impl Settings {
                 }
             }
             Control::Segments(segments) => {
-                let selected = model::segment_of(&row.control, |key| theme_number(theme, key));
+                let selected = model::segment_of(&row.control, |key| now.number(key));
                 if lock.is_some() {
                     let text = selected.map_or("—", |i| segments[i].label);
                     ui.push(Locked::new(&format!("{id}:locked"), text, None));
@@ -515,6 +600,64 @@ impl Settings {
                         && choice.selected() != at
                     {
                         choice.set_selected(at);
+                    }
+                }
+            }
+            Control::Range { min, max, .. } => {
+                let value = now.number(row.keys[0]).unwrap_or(*min);
+                if lock.is_some() {
+                    ui.push(Locked::new(&format!("{id}:locked"), &decimal(value), None));
+                } else {
+                    let unit = |v: f64| (v - min) / (max - min);
+                    let config = conf.number(row.keys[0]);
+                    ui.row(|ui| {
+                        ui.push_kept(
+                            Slider::new(id, row.name, unit(value)).width(CONTROL_W - 70.0),
+                        );
+                        if let Some(slider) = ui.get_mut::<Slider>(id) {
+                            slider.set_value(unit(value));
+                            slider.set_mark((salted).then_some(config).flatten().map(unit));
+                        }
+                        ui.push(
+                            Label::new(&format!("{id}:value"), &decimal(value))
+                                .style(TextStyle::MONO)
+                                .strong()
+                                .reserve("0.00"),
+                        );
+                    });
+                }
+            }
+            Control::Options(options) => {
+                let selected = now.text(row.keys[0]).and_then(|v| option_of(options, v));
+                if lock.is_some() {
+                    let text = selected.map_or("—", |i| options[i].label);
+                    ui.push(Locked::new(&format!("{id}:locked"), text, None));
+                } else {
+                    let labels: Vec<&str> = options.iter().map(|o| o.label).collect();
+                    let at = selected.unwrap_or(0);
+                    ui.push_kept(Choice::new(id, row.name, &labels, at).quiet());
+                    if let Some(choice) = ui.get_mut::<Choice>(id)
+                        && choice.selected() != at
+                    {
+                        choice.set_selected(at);
+                    }
+                }
+            }
+            Control::Toggle => {
+                let on = now.flag(row.keys[0]).unwrap_or(false);
+                if lock.is_some() {
+                    let text = if on {
+                        "включено"
+                    } else {
+                        "выключено"
+                    };
+                    ui.push(Locked::new(&format!("{id}:locked"), text, None));
+                } else {
+                    ui.push_kept(Toggle::new(id, row.name, on));
+                    if let Some(toggle) = ui.get_mut::<Toggle>(id)
+                        && toggle.is_on() != on
+                    {
+                        toggle.set(on);
                     }
                 }
             }
@@ -548,6 +691,246 @@ impl Settings {
                 ));
             }
         });
+    }
+
+    /// Порядок модулей панели: список на каждой плашке и то, чего на
+    /// панели нет. Кнопки ↑ ↓ — вместо перетаскивания (см. отчёт).
+    fn modules_view(&self, ui: &mut Ui, snap: &Snapshot) {
+        let layout = Layout::from_roles(&snap.roles);
+        ui.group(Group::column().gap(4.0), |ui| {
+            ui.push(
+                Label::new("group:modules", "порядок модулей")
+                    .style(TextStyle::LABEL)
+                    .muted(),
+            );
+            for side in Side::ALL {
+                let salted = snap.salt.has(side.key());
+                let lock = self
+                    .values
+                    .as_ref()
+                    .and_then(|v| v.locked(side.key()).ok().flatten());
+                let sid = side.id();
+                ui.group(Group::row().shrinkable().inset(0.0, 12.0).gap(16.0), |ui| {
+                    ui.push(
+                        Label::new(&format!("mod:{sid}:mark"), if salted { "◆" } else { "" })
+                            .style(TextStyle::SYMBOL.scale(0.6))
+                            .reserve("◆"),
+                    );
+                    let mut name = Label::new(&format!("mod:{sid}:title"), side.title());
+                    name.set_strong(salted);
+                    ui.push(name).spacer();
+                    if let Some(at) = &lock {
+                        ui.push(
+                            Label::new(&format!("mod:{sid}:lock"), &format!("закреплено в {at}"))
+                                .style(TextStyle::LABEL)
+                                .faint(),
+                        );
+                    }
+                    ui.push(GlyphButton::new(
+                        &format!("mod:{sid}:forget"),
+                        "↺",
+                        "Вернуть как в конфиге",
+                        salted && lock.is_none(),
+                    ));
+                });
+                let list = layout.side(side);
+                for (i, name) in list.iter().enumerate() {
+                    let free = lock.is_none();
+                    ui.group(Group::row().shrinkable().inset(0.0, 4.0).gap(12.0), |ui| {
+                        let text = if name == RULE { "|  черта" } else { name };
+                        ui.push(Label::new(&format!("mod:{sid}:{i}:name"), text))
+                            .spacer();
+                        ui.push(GlyphButton::new(
+                            &format!("mod:{sid}:{i}:up"),
+                            "↑",
+                            "Выше",
+                            free && i > 0,
+                        ));
+                        ui.push(GlyphButton::new(
+                            &format!("mod:{sid}:{i}:down"),
+                            "↓",
+                            "Ниже",
+                            free && i + 1 < list.len(),
+                        ));
+                        ui.push(GlyphButton::new(
+                            &format!("mod:{sid}:{i}:del"),
+                            "×",
+                            "Убрать с панели",
+                            free,
+                        ));
+                    });
+                }
+                if list.is_empty() {
+                    ui.push(Label::new(&format!("mod:{sid}:empty"), "пусто").faint());
+                }
+                ui.separator();
+            }
+        });
+        let mut absent = layout.absent();
+        absent.push(RULE);
+        ui.group(Group::column().gap(4.0), |ui| {
+            ui.push(
+                Label::new("group:absent", "добавить на панель")
+                    .style(TextStyle::LABEL)
+                    .muted(),
+            );
+            for name in absent {
+                ui.group(Group::row().shrinkable().inset(0.0, 4.0).gap(8.0), |ui| {
+                    let text = if name == RULE { "|  черта" } else { name };
+                    ui.push(Label::new(&format!("mod:add:{name}:name"), text))
+                        .spacer();
+                    for side in Side::ALL {
+                        ui.push(Button::new(
+                            &format!("mod:add:{name}:{}", side.id()),
+                            side.title(),
+                        ));
+                    }
+                });
+            }
+        });
+    }
+
+    /// Плагины Alchemist.
+    fn plugins_view(&self, ui: &mut Ui, snap: &Snapshot) {
+        ui.group(Group::row().shrinkable().gap(16.0), |ui| {
+            ui.spacer();
+            if snap.wish.is_some() && snap.plugins_lock.is_none() {
+                ui.push(Button::new("plugins:forget", "↺ Как в конфиге").label_style());
+            }
+            ui.push(Button::new("plugins:refresh", "Обновить").label_style());
+        });
+        let list = match &self.plugins {
+            Plugins::Idle | Plugins::Loading => {
+                ui.push(Label::new("plugins:wait", "Спрашиваю Alchemist…").faint());
+                return;
+            }
+            Plugins::Down(why) => {
+                ui.push(Label::new("plugins:down", "Alchemist не отвечает").faint());
+                ui.push(
+                    Label::new("plugins:why", why)
+                        .style(TextStyle::LABEL)
+                        .faint()
+                        .shrink(),
+                );
+                return;
+            }
+            Plugins::Ready(list) => list,
+        };
+        // Показано то, что Alchemist применил на самом деле.
+        for p in list {
+            self.plugin_row(ui, p, list, snap.plugins_lock.as_deref());
+        }
+    }
+
+    fn plugin_row(&self, ui: &mut Ui, p: &PluginInfo, shown: &[PluginInfo], lock: Option<&str>) {
+        let id = format!("plugin:{}", p.name);
+        let mut help: Vec<String> = [p.kind(), p.about.as_str()]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let last = p.enabled && lists::is_last_layout(shown, &p.name);
+        if !p.built {
+            help.push(format!("собрать с фичей {}", p.name));
+        } else if last {
+            help.push(lists::Refusal::LastLayout.text().to_owned());
+        }
+        ui.group(Group::row().shrinkable().inset(0.0, 12.0).gap(16.0), |ui| {
+            ui.group(Group::column().shrinkable().gap(2.0).grow(), |ui| {
+                let mut name = Label::new(&format!("{id}:name"), &p.name).shrink();
+                name.set_strong(p.enabled);
+                if !p.built {
+                    name = name.faint();
+                }
+                ui.push(name);
+                let mut about = Label::new(&format!("{id}:help"), &help.join(" · ")).shrink();
+                about = if p.built {
+                    about.muted()
+                } else {
+                    about.faint()
+                };
+                ui.push(about);
+            });
+            ui.group(Group::column().gap(4.0).align(Align::End), |ui| {
+                if !p.built {
+                    return;
+                }
+                if last || lock.is_some() {
+                    let text = if p.enabled {
+                        "включён"
+                    } else {
+                        "выключен"
+                    };
+                    ui.push(Locked::new(&format!("{id}:locked"), text, None));
+                } else {
+                    ui.push(Toggle::new(&id, &p.name, p.enabled));
+                }
+                if let Some(at) = lock {
+                    ui.push(
+                        Label::new(&format!("{id}:lock"), &format!("закреплено в {at}"))
+                            .style(TextStyle::LABEL)
+                            .faint(),
+                    );
+                }
+            });
+        });
+        ui.separator();
+    }
+
+    /// Спросить Alchemist. `after` — подождать (в потоке) и спросить, не
+    /// стирая список: так выключатели покажут, что применилось.
+    fn fetch_plugins(&mut self, shell: &mut Shell, after: Option<Duration>) {
+        if after.is_none() {
+            self.plugins = Plugins::Loading;
+        }
+        let sender = shell.sender();
+        let spawned = std::thread::Builder::new()
+            .name("settings-plugins".into())
+            .spawn(move || {
+                if let Some(delay) = after {
+                    std::thread::sleep(delay);
+                }
+                let _ = sender.send(Box::new(PluginsReply(ask_plugins())));
+            });
+        if let Err(e) = spawned {
+            self.plugins = Plugins::Down(e.to_string());
+        }
+    }
+
+    /// Щелчок по выключателю плагина: `plugins` в Соль Alchemist.
+    fn toggle_plugin(&mut self, shell: &mut Shell, name: &str) {
+        let Plugins::Ready(shown) = &self.plugins else {
+            return;
+        };
+        self.status = match lists::toggled(shown, name) {
+            Ok(list) => match &self.alchemist {
+                Some(values) => match values.set("plugins", &list) {
+                    Ok(()) => String::new(),
+                    Err(e) => format!("не сохранить: {e}"),
+                },
+                None => "Соль недоступна".into(),
+            },
+            Err(refusal) => refusal.text().to_owned(),
+        };
+        self.fetch_plugins(shell, Some(RECHECK));
+    }
+
+    fn forget_plugins(&mut self, shell: &mut Shell) {
+        self.status = match self.alchemist.as_ref().map(|v| v.forget("plugins")) {
+            Some(Err(e)) => format!("не сбросить: {e}"),
+            _ => String::new(),
+        };
+        self.fetch_plugins(shell, Some(RECHECK));
+    }
+
+    /// Кнопка порядка модулей панели.
+    fn edit_modules(&mut self, id: &str) {
+        let layout = Layout::from_roles(&load_roles(true));
+        match lists::edit(id, &layout) {
+            Some(Edit::Set(side, list)) => self.put(side.key(), json!(list)),
+            Some(Edit::Forget(side)) => self.forget(side.key()),
+            None => {}
+        }
     }
 
     fn freeze_view(&self, ui: &mut Ui, freeze: &Result<String, String>) {
@@ -606,6 +989,7 @@ impl Settings {
             Some(values) => values.forget(key).map(|_| ()).map_err(|e| e.to_string()),
             None => Err("Соль недоступна".into()),
         };
+        self.slid.clear();
         self.status = match result {
             Ok(()) => String::new(),
             Err(e) => format!("не сбросить: {e}"),
@@ -666,6 +1050,23 @@ impl Settings {
         }
         let Some(row) = find(id) else { return false };
         match (&row.control, r) {
+            (Control::Range { min, max, step }, Response::Changed(v)) => {
+                let n = snap(v, *min, *max, *step);
+                if let Some(ui) = shell.ui(surface)
+                    && let Some(label) = ui.get_mut::<Label>(&format!("{id}:value"))
+                {
+                    label.set_text(decimal(n));
+                }
+                if self.slid.insert(row.id, n) != Some(n) {
+                    self.put(row.keys[0], n.into());
+                }
+            }
+            (Control::Options(options), Response::Selected(i)) => {
+                if let Some(option) = options.get(i) {
+                    self.put(row.keys[0], option.value.into());
+                }
+            }
+            (Control::Toggle, Response::Toggled(on)) => self.put(row.keys[0], on.into()),
             (Control::Slider { min, max }, Response::Changed(v)) => {
                 let n = (*min as f64 + v * (*max - *min) as f64).round() as i64;
                 let theme = shell.ui(surface).map(|ui| ui.theme.clone());
@@ -678,7 +1079,7 @@ impl Settings {
                     .as_ref()
                     .and_then(|t| theme_number(t, row.keys[0]))
                     .is_some_and(|now| now == n as f64);
-                if !same {
+                if !same && self.slid.insert(row.id, n as f64) != Some(n as f64) {
                     self.put(row.keys[0], n.into());
                 }
             }
@@ -714,8 +1115,10 @@ impl Program for Settings {
                 return;
             }
         }
-        if let Some(watch) = self.values.as_ref().and_then(|v| v.watch().ok()) {
-            shell.watch(watch, SYNC);
+        for values in [&self.values, &self.alchemist].into_iter().flatten() {
+            if let Ok(watch) = values.watch() {
+                shell.watch(watch, SYNC);
+            }
         }
     }
 
@@ -750,9 +1153,28 @@ impl Program for Settings {
                 self.status.clear();
                 true
             }
+            ("plugins:refresh", Response::Clicked) => {
+                self.fetch_plugins(shell, None);
+                true
+            }
+            ("plugins:forget", Response::Clicked) => {
+                self.forget_plugins(shell);
+                true
+            }
+            (id, Response::Toggled(_)) if id.starts_with("plugin:") => {
+                self.toggle_plugin(shell, &id["plugin:".len()..]);
+                true
+            }
+            (id, Response::Clicked) if id.starts_with("mod:") => {
+                self.edit_modules(id);
+                true
+            }
             (id, Response::Clicked) if id.starts_with("nav:") => {
                 if let Some(section) = Section::from_id(&id["nav:".len()..]) {
                     self.section = section;
+                    if section == Section::Plugins && matches!(self.plugins, Plugins::Idle) {
+                        self.fetch_plugins(shell, None);
+                    }
                     self.freeze = None;
                     self.open_font = None;
                     self.status.clear();
@@ -800,6 +1222,16 @@ impl Program for Settings {
         false
     }
 
+    fn message(&mut self, shell: &mut Shell, message: Box<dyn std::any::Any + Send>) {
+        if let Ok(reply) = message.downcast::<PluginsReply>() {
+            self.plugins = match reply.0 {
+                Ok(list) => Plugins::Ready(list),
+                Err(why) => Plugins::Down(why),
+            };
+            self.sync(shell);
+        }
+    }
+
     fn closed(&mut self, shell: &mut Shell, _: SurfaceId) {
         shell.exit();
     }
@@ -827,6 +1259,7 @@ mod tests {
     fn assert_fits(width: f64, height: f64) {
         let mut settings = Settings::new(None);
         settings.values = None;
+        settings.alchemist = None;
         let root = Group::row().gap(0.0).padding(0.0).align(Align::Stretch);
         let mut ui = Ui::new(Theme::default(), "test").root(root);
         settings.populate(&mut ui);
@@ -850,6 +1283,48 @@ mod tests {
     fn content_fits_any_window_width() {
         for width in [1600.0, 1268.0, 1100.0, 900.0] {
             assert_fits(width, 1180.0);
+        }
+    }
+
+    #[test]
+    fn every_section_fits_the_window() {
+        for section in Section::ALL {
+            let mut settings = Settings::new(None);
+            settings.values = None;
+            settings.alchemist = None;
+            settings.section = section;
+            settings.plugins = Plugins::Ready(vec![
+                PluginInfo {
+                    name: "scrolling".into(),
+                    about: "Прокрутка окон по ленте".into(),
+                    built: true,
+                    enabled: true,
+                    layout: true,
+                    extension: false,
+                },
+                PluginInfo {
+                    name: "gaps".into(),
+                    about: String::new(),
+                    built: false,
+                    enabled: false,
+                    layout: false,
+                    extension: false,
+                },
+            ]);
+            let root = Group::row().gap(0.0).padding(0.0).align(Align::Stretch);
+            let mut ui = Ui::new(Theme::default(), "test").root(root);
+            settings.populate(&mut ui);
+            for width in [1600.0, 1100.0] {
+                ui.resize(width, 1180.0);
+                for (_, node) in &ui.access_tree(Duration::ZERO).nodes {
+                    let Some(b) = node.bounds() else { continue };
+                    assert!(
+                        b.x0 >= -0.5 && b.x1 <= width + 0.5,
+                        "{section:?} {:?}: {b:?} при {width}",
+                        node.label()
+                    );
+                }
+            }
         }
     }
 }

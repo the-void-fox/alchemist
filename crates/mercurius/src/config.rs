@@ -68,6 +68,13 @@ impl Layers {
         }
     }
 
+    /// Без Соли: что стоит в конфиге (настройки показывают «как в
+    /// конфиге» и сбрасывают к нему).
+    pub fn without_sal(mut self) -> Self {
+        self.sal = None;
+        self
+    }
+
     /// Только встроенные и `user` поверх: для проверок.
     pub fn with_user(builtin: &'static str, user: PathBuf) -> Self {
         Self {
