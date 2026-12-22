@@ -119,6 +119,15 @@ size = 16.0
 #   workspaces.move                     черта под показанным столом
 # И вид.focus у всего, что берёт фокус, — рамка фокуса: button.focus,
 # toggle.focus, list.focus и так далее.
+#   lock.enter, lock.leave              экран блокировки: часы, знак и поле
+#                                       проявляются и гаснут (круг стоит)
+#   lock.dot                            ромб пароля проявляется
+#   lock.turn                           крупная шкала круга — на деление
+#                                       с каждым знаком
+#   lock.check                          капля бежит по черте, пока PAM
+#                                       проверяет пароль (один пробег)
+#   lock.shake                          пароль не подошёл: поле вздрагивает,
+#                                       ромбы стираются справа налево
 # Три скорости: щелчок — 90 мс, сдвиг — 170, перестановка — 210.
 [motion.default]
 duration = 170
@@ -141,6 +150,25 @@ duration = 90
 
 [motion."slider.move"]
 duration = 210
+
+# Экран блокировки: появляется спокойно, ромбы — щелчком, капля бежит
+# ровно, вздрог — три колебания.
+[motion."lock.enter"]
+duration = 420
+
+[motion."lock.leave"]
+duration = 260
+
+[motion."lock.dot"]
+duration = 90
+
+[motion."lock.check"]
+duration = 900
+curve = "ease-in-out-cubic"
+
+[motion."lock.shake"]
+duration = 480
+curve = "linear"
 
 # Примеры:
 # [motion.default]

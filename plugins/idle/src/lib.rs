@@ -23,7 +23,8 @@ struct Config {
     /// Секунды до того, как погаснут мониторы; 0 — не гасить.
     screen_off: u64,
     /// Чем блокировать (через sh -c). Программа должна уметь
-    /// ext-session-lock: swaylock, hyprlock, gtklock.
+    /// ext-session-lock: mercurius lock (по умолчанию), swaylock, hyprlock,
+    /// gtklock.
     lock_command: String,
 }
 
@@ -32,7 +33,7 @@ impl Default for Config {
         Self {
             lock: 0,
             screen_off: 600,
-            lock_command: "swaylock -f".into(),
+            lock_command: "mercurius lock".into(),
         }
     }
 }

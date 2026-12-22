@@ -2,7 +2,7 @@
 //! копия кода на диске и в памяти. Роли: `bar` (панель), `launcher`,
 //! `wallpaper` (обои), `notify` (уведомления), `osd` (громкость и яркость),
 //! `settings` (настройки),
-//! `demo` и `gallery`.
+//! `lock` (экран блокировки), `demo` и `gallery`.
 
 #[cfg(any(feature = "bar", feature = "launcher"))]
 mod alchemist;
@@ -10,16 +10,27 @@ mod alchemist;
 mod audio;
 #[cfg(feature = "bar")]
 mod bar;
-#[cfg(any(feature = "bar", feature = "wallpaper", feature = "notify"))]
+#[cfg(any(
+    feature = "bar",
+    feature = "wallpaper",
+    feature = "notify",
+    feature = "lock"
+))]
 mod clock;
 #[cfg(feature = "launcher")]
 mod launcher;
+#[cfg(feature = "lock")]
+mod lock;
+#[cfg(any(feature = "bar-media", feature = "lock-media"))]
+mod media;
 #[cfg(feature = "notify")]
 mod notify;
 #[cfg(feature = "osd")]
 mod osd;
 #[cfg(feature = "settings")]
 mod settings;
+#[cfg(any(feature = "wallpaper", feature = "lock"))]
+mod sign;
 #[cfg(feature = "wallpaper")]
 mod wallpaper;
 
@@ -59,6 +70,9 @@ mercurius — виджеты для Wayland
   mercurius osd                             указатель громкости и яркости
   mercurius osd volume up|down|mute         громкость (с картинкой, если
   mercurius osd brightness up|down          служба osd запущена) и яркость
+  mercurius lock                            запереть сеанс: экран блокировки
+                                            на каждом мониторе, пароль — PAM
+                                            (служба mercurius-lock)
 
   mercurius demo [--theme ПУТЬ] [--bottom]   панель-образец: кнопка, поле,
                                              ползунок, перетаскивание (хоть
@@ -75,8 +89,9 @@ mercurius — виджеты для Wayland
 ~/.config/mercurius/theme.toml (или --theme) → выбор из интерфейса (Соль,
 sal/mercurius.nix). Поменяли любой слой — программы перерисуются сами.
 Образец темы — theme.toml в исходниках. Настройки панели, лаунчера, обоев,
-уведомлений и указателя — такими же слоями: bar.toml, launcher.toml,
-wallpaper.toml, notify.toml, osd.toml, а в Соли — разделы с теми же именами:
+уведомлений, указателя и блокировки — такими же слоями: bar.toml,
+launcher.toml, wallpaper.toml, notify.toml, osd.toml, lock.toml, а в Соли —
+разделы с теми же именами:
 sal set mercurius wallpaper.art.style orrery.";
 
 fn main() -> Result<()> {
@@ -114,6 +129,8 @@ fn main() -> Result<()> {
         Some("osd") => return osd::main(&rest, theme),
         #[cfg(feature = "settings")]
         Some("settings") => return settings::main(&rest, theme),
+        #[cfg(feature = "lock")]
+        Some("lock") => return lock::main(&rest, theme),
         _ => {}
     }
     if let Some(other) = rest.first() {

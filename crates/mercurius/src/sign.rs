@@ -1,12 +1,17 @@
-//! Вид обоев «большой знак» (`style = "sign"`): один алхимический знак
-//! (сера, ртуть или соль) толстым штрихом в середине круга, вокруг —
-//! построение, шкалы с делениями, девиз дугой, знаки стихий, подпись и
-//! метка стадии на полях. Рисунок по макету 2560×1440; размеры в коде
-//! «макетные» и масштабируются от радиуса пояса девиза.
+// Обоям не нужны планеты, блокировке — сера и рисунок с подписью.
+#![cfg_attr(not(all(feature = "wallpaper", feature = "lock")), allow(dead_code))]
+
+//! Круг «большого знака» — общий у обоев (`style = "sign"`) и экрана
+//! блокировки: один знак толстым штрихом в середине круга (у обоев —
+//! сера, ртуть или соль, у блокировки — планета дня), вокруг — построение,
+//! шкалы с делениями, девиз дугой, знаки стихий, подпись и метка стадии на
+//! полях. Рисунок по макету 2560×1440; размеры в коде «макетные» и
+//! масштабируются от радиуса пояса девиза.
 //!
 //! Неподвижное (знак, построение, девиз, зерно, подписи) считается один
 //! раз на размер экрана и лежит готовыми путями и вёрстками; каждый кадр
-//! пересчитываются только деления шкал — они медленно вращаются.
+//! пересчитываются только деления шкал — они медленно вращаются (у обоев)
+//! или поворачиваются на деление с каждым знаком пароля (у блокировки).
 
 use std::{f64::consts::TAU, sync::Arc};
 
@@ -24,7 +29,7 @@ use vello_cpu::{
 };
 
 /// Радиус пояса девиза в макете: от него считается масштаб.
-const BELT: f64 = 575.0;
+pub const BELT: f64 = 575.0;
 /// Круги макета: внешний, внутренний, шкала, ряд знаков стихий.
 const OUTER: f64 = 540.0;
 const INNER: f64 = 440.0;
@@ -59,12 +64,19 @@ pub enum SignChoice {
     Salt,
 }
 
-/// Какой знак нарисован.
+/// Какой знак нарисован: вещество (обои) или планета (день недели на
+/// экране блокировки; у ртути и Меркурия знак один).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SignKind {
     Sulfur,
     Mercury,
     Salt,
+    Moon,
+    Mars,
+    Jupiter,
+    Venus,
+    Saturn,
+    Sun,
 }
 
 impl SignChoice {
@@ -81,11 +93,31 @@ impl SignChoice {
 }
 
 impl SignKind {
+    /// Все знаки — для проверок.
+    #[cfg(test)]
+    pub const ALL: [Self; 9] = [
+        Self::Sulfur,
+        Self::Mercury,
+        Self::Salt,
+        Self::Moon,
+        Self::Mars,
+        Self::Jupiter,
+        Self::Venus,
+        Self::Saturn,
+        Self::Sun,
+    ];
+
     fn name(self) -> &'static str {
         match self {
             Self::Sulfur => "Сера",
             Self::Mercury => "Ртуть",
             Self::Salt => "Соль",
+            Self::Moon => "Луна",
+            Self::Mars => "Марс",
+            Self::Jupiter => "Юпитер",
+            Self::Venus => "Венера",
+            Self::Saturn => "Сатурн",
+            Self::Sun => "Солнце",
         }
     }
     fn meaning(self) -> &'static str {
@@ -93,13 +125,25 @@ impl SignKind {
             Self::Sulfur => "СЕРА — ДУША ВЕЩЕСТВА",
             Self::Mercury => "РТУТЬ — ДУХ ВЕЩЕСТВА",
             Self::Salt => "СОЛЬ — ТЕЛО ВЕЩЕСТВА",
+            Self::Moon => "ЛУНА — СЕРЕБРО",
+            Self::Mars => "МАРС — ЖЕЛЕЗО",
+            Self::Jupiter => "ЮПИТЕР — ОЛОВО",
+            Self::Venus => "ВЕНЕРА — МЕДЬ",
+            Self::Saturn => "САТУРН — СВИНЕЦ",
+            Self::Sun => "СОЛНЦЕ — ЗОЛОТО",
         }
     }
-    fn glyph(self) -> &'static str {
+    pub fn glyph(self) -> &'static str {
         match self {
             Self::Sulfur => "🜍",
             Self::Mercury => "☿",
             Self::Salt => "🜔",
+            Self::Moon => "☽",
+            Self::Mars => "♂",
+            Self::Jupiter => "♃",
+            Self::Venus => "♀",
+            Self::Saturn => "♄",
+            Self::Sun => "☉",
         }
     }
     fn code(self) -> &'static str {
@@ -107,6 +151,12 @@ impl SignKind {
             Self::Sulfur => "U+1F70D",
             Self::Mercury => "U+263F",
             Self::Salt => "U+1F714",
+            Self::Moon => "U+263D",
+            Self::Mars => "U+2642",
+            Self::Jupiter => "U+2643",
+            Self::Venus => "U+2640",
+            Self::Saturn => "U+2644",
+            Self::Sun => "U+2609",
         }
     }
 }
@@ -114,8 +164,14 @@ impl SignKind {
 /// Какие части рисуются.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Parts {
+    /// Сам знак в середине круга (у блокировки по центру его нет: там часы
+    /// и поле, а знак — маленький, над часами).
+    pub sign: bool,
     pub motto: bool,
+    /// Окружности и продолжения линий знака.
     pub construction: bool,
+    /// Оси круга пунктиром.
+    pub axes: bool,
     pub grain: bool,
     pub margin_note: bool,
     /// Подпись внизу слева.
@@ -217,6 +273,107 @@ pub fn geometry(kind: SignKind) -> Geometry {
             sign.extend(Circle::new(p(0.0, 0.0), 190.0).to_path(0.1));
             seg(&mut sign, p(-190.0, 0.0), p(190.0, 0.0));
             levels = vec![-190.0, 0.0, 190.0];
+            lines = Vec::new();
+            (dashed, solid, anchor) = (285.0, 190.0, p(0.0, 0.0));
+        }
+        SignKind::Moon => {
+            // Серп: дуга большого круга слева и дуга меньшего, сдвинутого
+            // вправо; рога смотрят вправо.
+            let (outer, inner, shift_x): (f64, f64, f64) = (200.0, 180.0, 90.0);
+            // Где круги пересекаются: x² + y² = R², (x − d)² + y² = r².
+            let x = (outer * outer - inner * inner + shift_x * shift_x) / (2.0 * shift_x);
+            let y = (outer * outer - x * x).sqrt();
+            let a0 = (-y).atan2(x);
+            let a1 = y.atan2(x - shift_x);
+            sign.move_to(p(x, -y));
+            for i in 1..=48 {
+                let a = a0 - (TAU - 2.0 * a0.abs()) * f64::from(i) / 48.0;
+                sign.line_to(p(outer * a.cos(), outer * a.sin()));
+            }
+            for i in 1..=48 {
+                let a = a1 + (TAU - 2.0 * a1) * f64::from(i) / 48.0;
+                sign.line_to(p(shift_x + inner * a.cos(), inner * a.sin()));
+            }
+            sign.close_path();
+            let (placed, shift) = centered(sign);
+            sign = placed;
+            let o = p(0.0, 0.0) + shift;
+            levels = vec![o.y - y, o.y + y];
+            lines = Vec::new();
+            (dashed, solid, anchor) = (260.0, outer, o);
+        }
+        SignKind::Mars => {
+            // Круг внизу слева, из него — стрела вверх направо, остриё —
+            // уголком.
+            let ring = p(-55.0, 55.0);
+            let r = 143.0;
+            let tip = p(195.0, -198.0);
+            let d = (tip - ring) / (tip - ring).hypot();
+            sign.extend(Circle::new(ring, r).to_path(0.1));
+            seg(&mut sign, ring + d * r, tip);
+            sign.move_to(p(75.0, -198.0));
+            sign.line_to(tip);
+            sign.line_to(p(195.0, -78.0));
+            let (placed, shift) = centered(sign);
+            sign = placed;
+            let (ring, tip) = (ring + shift, tip + shift);
+            lines = vec![extend(ring, tip, INNER)];
+            levels = vec![tip.y];
+            (dashed, solid, anchor) = (200.0, r, ring);
+        }
+        SignKind::Jupiter => {
+            // Стойка справа, перекладина и крюк слева сверху, сходящийся
+            // к началу перекладины.
+            seg(&mut sign, p(100.0, -240.0), p(100.0, 240.0));
+            seg(&mut sign, p(-190.0, 110.0), p(200.0, 110.0));
+            sign.move_to(p(-170.0, -150.0));
+            sign.curve_to(p(-170.0, -235.0), p(-30.0, -250.0), p(-30.0, -150.0));
+            sign.curve_to(p(-30.0, -70.0), p(-130.0, 0.0), p(-190.0, 110.0));
+            let (placed, shift) = centered(sign);
+            sign = placed;
+            let o = p(0.0, 0.0) + shift;
+            let stem = o.x + 100.0;
+            lines = vec![extend(p(stem, -1.0), p(stem, 1.0), INNER)];
+            levels = vec![o.y + 110.0, o.y - 240.0];
+            (dashed, solid, anchor) = (290.0, 140.0, o);
+        }
+        SignKind::Venus => {
+            // Круг, под ним крест.
+            let ring = p(0.0, -95.0);
+            let r = 135.0;
+            sign.extend(Circle::new(ring, r).to_path(0.1));
+            seg(&mut sign, p(0.0, ring.y + r), p(0.0, 300.0));
+            seg(&mut sign, p(-105.0, 190.0), p(105.0, 190.0));
+            let (placed, shift) = centered(sign);
+            sign = placed;
+            let ring = ring + shift;
+            levels = vec![shift.y + 190.0, ring.y - r];
+            lines = Vec::new();
+            (dashed, solid, anchor) = (2.0 * r, r, ring);
+        }
+        SignKind::Saturn => {
+            // Стойка с перекладиной наверху, от середины стойки — дуга
+            // вправо и вниз, хвост загнут.
+            seg(&mut sign, p(-90.0, -260.0), p(-90.0, 230.0));
+            seg(&mut sign, p(-180.0, -170.0), p(0.0, -170.0));
+            sign.move_to(p(-90.0, -30.0));
+            sign.curve_to(p(-40.0, -110.0), p(110.0, -120.0), p(110.0, -10.0));
+            sign.curve_to(p(110.0, 70.0), p(40.0, 120.0), p(60.0, 190.0));
+            sign.curve_to(p(70.0, 240.0), p(130.0, 250.0), p(160.0, 210.0));
+            let (placed, shift) = centered(sign);
+            sign = placed;
+            let o = p(0.0, 0.0) + shift;
+            let stem = o.x - 90.0;
+            lines = vec![extend(p(stem, -1.0), p(stem, 1.0), INNER)];
+            levels = vec![o.y - 170.0, o.y - 260.0];
+            (dashed, solid, anchor) = (290.0, 140.0, o);
+        }
+        SignKind::Sun => {
+            // Круг с точкой в середине: точка — крошечный круг, штрих
+            // заливает его целиком.
+            sign.extend(Circle::new(p(0.0, 0.0), 190.0).to_path(0.1));
+            sign.extend(Circle::new(p(0.0, 0.0), 8.0).to_path(0.1));
+            levels = vec![-190.0, 190.0];
             lines = Vec::new();
             (dashed, solid, anchor) = (285.0, 190.0, p(0.0, 0.0));
         }
@@ -360,11 +517,12 @@ pub struct SignArt {
     /// Для чего построено: радиус пояса и размер экрана.
     key: (f64, f64, f64),
     k: f64,
-    sign: BezPath,
+    sign: Option<BezPath>,
     circles: BezPath,
     elements: BezPath,
     motto: Option<BezPath>,
     construction: Option<Construction>,
+    axes: Option<BezPath>,
     grain: Option<Arc<Pixmap>>,
     caption: Option<Caption>,
     note: Option<Note>,
@@ -374,7 +532,42 @@ struct Construction {
     solid: BezPath,
     dashed: BezPath,
     lines: BezPath,
-    axes: BezPath,
+}
+
+/// Повороты шкал, радианы: мелкой и крупной.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Turn {
+    pub small: f64,
+    pub large: f64,
+}
+
+impl Turn {
+    /// Обои: шкалы медленно вращаются, `t` — секунды от начала.
+    pub fn at(t: f64) -> Self {
+        let rpm = TAU / 60.0;
+        Self {
+            small: t * SMALL_SPEED * rpm,
+            large: t * LARGE_SPEED * rpm,
+        }
+    }
+}
+
+/// Одно деление мелкой шкалы, радианы: на столько поворачивается крупная
+/// шкала блокировки с каждым знаком пароля.
+pub const TICK: f64 = TAU / 72.0;
+
+/// Знак `kind` штрихом, как в середине круга, но любого размера: `k` —
+/// масштаб от макета (у круга — радиус пояса / 575), середина — в начале
+/// координат. Ширина штриха — [`sign_stroke`] с тем же `k`.
+pub fn sign_path(kind: SignKind, k: f64) -> BezPath {
+    Affine::scale(k) * geometry(kind).sign
+}
+
+/// Перо знака: толстое, углы острые, концы срезаны.
+pub fn sign_stroke(k: f64) -> Stroke {
+    Stroke::new(16.0 * k)
+        .with_join(Join::Miter)
+        .with_caps(Cap::Butt)
 }
 
 struct Caption {
@@ -425,15 +618,17 @@ impl SignArt {
                 let [p, q] = chord(*y);
                 seg(&mut lines, p, q);
             }
-            let mut axes = BezPath::new();
-            seg(&mut axes, Point::new(0.0, -558.0), Point::new(0.0, 558.0));
-            seg(&mut axes, Point::new(-558.0, 0.0), Point::new(558.0, 0.0));
             Construction {
                 solid: Affine::translate(a.to_vec2() * k) * circle(geo.solid * k),
                 dashed: Affine::translate(a.to_vec2() * k) * circle(geo.dashed * k),
                 lines: scaled(&lines),
-                axes: scaled(&axes),
             }
+        });
+        let axes = parts.axes.then(|| {
+            let mut axes = BezPath::new();
+            seg(&mut axes, Point::new(0.0, -558.0), Point::new(0.0, 558.0));
+            seg(&mut axes, Point::new(-558.0, 0.0), Point::new(558.0, 0.0));
+            scaled(&axes)
         });
         let mut caption = parts.caption.then(|| Caption {
             name: cx.styled(
@@ -480,11 +675,12 @@ impl SignArt {
         Self {
             key: (big, screen.0, screen.1),
             k,
-            sign: scaled(&geo.sign),
+            sign: parts.sign.then(|| scaled(&geo.sign)),
             circles,
             elements: elements_path(k),
             motto: parts.motto.then(|| motto_path(cx, k)),
             construction,
+            axes,
             grain: parts.grain.then(|| Arc::new(grain_tile(c.text))),
             caption,
             note,
@@ -493,6 +689,20 @@ impl SignArt {
 
     /// Нарисовать: `center` — середина круга, `t` — секунды от начала.
     pub fn paint(&self, painter: &mut Painter, c: &Colors, rect: Rect, center: Point, t: f64) {
+        self.paint_turned(painter, c, rect, center, Turn::at(t), 1.0);
+    }
+
+    /// Нарисовать со шкалами, повёрнутыми на `turn`; знак в середине — с
+    /// непрозрачностью `sign` (0 — не виден: появление блокировки).
+    pub fn paint_turned(
+        &self,
+        painter: &mut Painter,
+        c: &Colors,
+        rect: Rect,
+        center: Point,
+        turn: Turn,
+        sign: f64,
+    ) {
         let k = self.k;
         let sc = (rect.width().min(rect.height()) / 1440.0).clamp(0.5, 2.0);
         if let Some(tile) = &self.grain {
@@ -511,15 +721,14 @@ impl SignArt {
         }
         painter.shifted(center.x, center.y, |p| {
             p.stroke_path(&self.circles, Stroke::new(1.0), c.line);
-            // Шкалы: вращаются только они.
-            let rpm = TAU / 60.0;
+            // Шкалы: поворачиваются только они.
             p.stroke_path(
-                &ticks(SCALE * k, 12.0 * k, 72, t * SMALL_SPEED * rpm),
+                &ticks(SCALE * k, 12.0 * k, 72, turn.small),
                 Stroke::new(2.0),
                 c.line,
             );
             p.stroke_path(
-                &ticks(SCALE * k, 26.0 * k, 12, t * LARGE_SPEED * rpm),
+                &ticks(SCALE * k, 26.0 * k, 12, turn.large),
                 Stroke::new(2.5),
                 c.line_strong,
             );
@@ -531,19 +740,17 @@ impl SignArt {
                     Stroke::new(1.0).with_dashes(0.0, [3.0, 5.0]),
                     c.line,
                 );
-                p.stroke_path(
-                    &cn.axes,
-                    Stroke::new(1.0).with_dashes(0.0, [2.0, 6.0]),
-                    c.line,
-                );
             }
-            p.stroke_path(
-                &self.sign,
-                Stroke::new(16.0 * k)
-                    .with_join(Join::Miter)
-                    .with_caps(Cap::Butt),
-                c.text_strong,
-            );
+            if let Some(axes) = &self.axes {
+                p.stroke_path(axes, Stroke::new(1.0).with_dashes(0.0, [2.0, 6.0]), c.line);
+            }
+            if let Some(path) = &self.sign
+                && sign > 0.0
+            {
+                p.faded(sign.min(1.0), |p| {
+                    p.stroke_path(path, sign_stroke(k), c.text_strong);
+                });
+            }
             p.stroke_path(&self.elements, Stroke::new(1.5), c.text_faint);
             if let Some(motto) = &self.motto {
                 p.fill_path(motto, c.text_faint);
@@ -590,7 +797,7 @@ mod tests {
 
     #[test]
     fn sign_is_centered_on_the_circle() {
-        for kind in [SignKind::Sulfur, SignKind::Mercury, SignKind::Salt] {
+        for kind in SignKind::ALL {
             let b = geometry(kind).sign.bounding_box();
             assert!(b.center().to_vec2().hypot() < 0.5, "{kind:?}: {b:?}");
             // Знак внутри внутреннего круга.
@@ -605,10 +812,41 @@ mod tests {
     }
 
     #[test]
+    fn planets_fill_the_middle_alike() {
+        // Планеты — примерно одного роста: ни одна не теряется в круге и не
+        // залезает на шкалы.
+        for kind in [
+            SignKind::Moon,
+            SignKind::Mars,
+            SignKind::Mercury,
+            SignKind::Jupiter,
+            SignKind::Venus,
+            SignKind::Saturn,
+            SignKind::Sun,
+        ] {
+            let b = geometry(kind).sign.bounding_box();
+            let side = b.width().max(b.height());
+            assert!((360.0..=600.0).contains(&side), "{kind:?}: {b:?}");
+            // Со штрихом — внутри внутреннего круга.
+            let reach = (b.width().hypot(b.height()) / 2.0) + 8.0;
+            assert!(reach < SCALE, "{kind:?}: {reach}");
+        }
+        // Марс — как в макете: около 400 × 400, круг слева внизу.
+        let geo = geometry(SignKind::Mars);
+        let b = geo.sign.bounding_box();
+        assert!((b.width() - 393.0).abs() < 2.0 && (b.height() - 396.0).abs() < 2.0);
+        assert!(geo.anchor.x < 0.0 && geo.anchor.y > 0.0);
+        let path = sign_path(SignKind::Mars, 0.25);
+        assert!((path.bounding_box().width() - b.width() / 4.0).abs() < 0.5);
+    }
+
+    #[test]
     fn construction_ends_on_the_inner_circle() {
-        for l in geometry(SignKind::Sulfur).lines {
-            for p in l {
-                assert!((p.to_vec2().hypot() - INNER).abs() < 1e-6);
+        for kind in SignKind::ALL {
+            for l in geometry(kind).lines {
+                for p in l {
+                    assert!((p.to_vec2().hypot() - INNER).abs() < 1e-6, "{kind:?}");
+                }
             }
         }
         let [a, b] = chord(100.0);

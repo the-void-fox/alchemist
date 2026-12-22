@@ -63,8 +63,9 @@ in
       sal.locks options.custom.alchemist.settings
     );
 
-    # Оболочка сеанса: панель, лаунчер (Mod+D), обои, уведомления и указатель
-    # громкости Mercurius.
+    # Оболочка сеанса: панель, лаунчер (Mod+D), обои, уведомления, указатель
+    # громкости и экран блокировки Mercurius (плагин idle: lock-command,
+    # Mod+Escape).
     # Выключить — custom.mercurius.bar.enable = false и т. п.
     custom.mercurius = {
       enable = lib.mkDefault true;
@@ -73,12 +74,13 @@ in
       wallpaper.enable = lib.mkDefault true;
       notify.enable = lib.mkDefault true;
       osd.enable = lib.mkDefault true;
+      lock.enable = lib.mkDefault true;
     };
 
     environment.systemPackages = [
       pkgs.alchemist
-      # Блокировщик по умолчанию (плагин idle: lock-command, Mod+Escape), пока нет
-      # своего.
+      # Запасной блокировщик: свой — mercurius lock; swaylock — если свой
+      # выключен или нужен с другой консоли.
       pkgs.swaylock
     ];
     services.displayManager.sessionPackages = [ session ];

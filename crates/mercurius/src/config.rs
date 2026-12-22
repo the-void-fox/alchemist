@@ -26,7 +26,7 @@ use crate::config_error::{Problem, report};
 /// Роли оболочки: у каждой свой раздел в файле Соли, а остальные ключи там —
 /// тема. Раздел зовётся как файл настроек роли: `bar.toml` — `bar`. Этот же
 /// список — в модуле Nix (`modules/desktop/components/mercurius.nix`).
-pub const ROLES: [&str; 5] = ["bar", "launcher", "wallpaper", "notify", "osd"];
+pub const ROLES: [&str; 6] = ["bar", "launcher", "wallpaper", "notify", "osd", "lock"];
 
 pub struct Layers {
     builtin: &'static str,

@@ -7,7 +7,6 @@
 //! просто цвет бумаги темы. Любой монитор можно настроить отдельно.
 
 mod art;
-mod sign;
 
 use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
@@ -25,8 +24,7 @@ use tracing::{info, warn};
 use vello_cpu::Pixmap;
 
 use self::art::{Art, Fit, Kind, SignParts, Style};
-use self::sign::SignChoice;
-use crate::clock;
+use crate::{clock, sign::SignChoice};
 
 const BUILTIN: &str = include_str!("../../wallpaper.toml");
 

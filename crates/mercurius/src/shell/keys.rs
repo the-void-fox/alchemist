@@ -1,4 +1,7 @@
-//! Клавиши Wayland — в `widget::Key`: имя, текст, модификаторы.
+//! Клавиши Wayland — в `widget::Key`: имя, текст, модификаторы. И
+//! раскладки: их имена из описания клавиатуры (keymap) и короткие «EN».
+
+use std::collections::HashMap;
 
 use smithay_client_toolkit::seat::keyboard::{KeyEvent, Keysym, Modifiers};
 
@@ -76,9 +79,97 @@ fn name(sym: Keysym, code: u32) -> KeyName {
     }
 }
 
+/// Имена раскладок из описания клавиатуры, по порядку групп: строки
+/// `name[Group1]="English (US)";` раздела `xkb_symbols`. Чего нет —
+/// пустая строка на её месте.
+pub fn group_names(keymap: &str) -> Vec<String> {
+    let symbols = keymap
+        .find("xkb_symbols")
+        .map_or(keymap, |at| &keymap[at..]);
+    let mut names: Vec<String> = Vec::new();
+    let mut rest = symbols;
+    while let Some(at) = rest.find("name[") {
+        rest = &rest[at + 5..];
+        let Some(close) = rest.find(']') else { break };
+        let group = rest[..close].trim().to_ascii_lowercase();
+        rest = &rest[close..];
+        let Some(n) = (group.strip_prefix("group"))
+            .and_then(|n| n.parse::<usize>().ok())
+            .filter(|n| (1..=8).contains(n))
+        else {
+            continue;
+        };
+        let (Some(open), Some(line_end)) = (rest.find('"'), rest.find(';')) else {
+            break;
+        };
+        if open > line_end {
+            continue;
+        }
+        let after = &rest[open + 1..];
+        let Some(end) = after.find('"') else { break };
+        if names.len() < n {
+            names.resize(n, String::new());
+        }
+        names[n - 1] = after[..end].to_string();
+        rest = &after[end..];
+    }
+    names
+}
+
+/// Короткое имя раскладки: «English (US)» → «EN». Свои имена — в `names`
+/// (полное → короткое); незнакомая — первые две буквы.
+pub fn short_layout(name: &str, names: &HashMap<String, String>) -> String {
+    if let Some(short) = names.get(name) {
+        return short.clone();
+    }
+    let known = [
+        ("English", "EN"),
+        ("Russian", "RU"),
+        ("Ukrainian", "UA"),
+        ("Belarusian", "BY"),
+        ("Kazakh", "KZ"),
+        ("German", "DE"),
+        ("French", "FR"),
+        ("Spanish", "ES"),
+        ("Italian", "IT"),
+        ("Polish", "PL"),
+        ("Czech", "CZ"),
+        ("Japanese", "JA"),
+        ("Georgian", "KA"),
+        ("Armenian", "HY"),
+    ];
+    if let Some((_, short)) = known.iter().find(|(full, _)| name.starts_with(full)) {
+        return (*short).into();
+    }
+    name.chars()
+        .filter(|c| c.is_alphabetic())
+        .take(2)
+        .flat_map(char::to_uppercase)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn group_names_from_keymap() {
+        let keymap = r#"xkb_keymap {
+xkb_keycodes "evdev+aliases(qwerty)" { minimum = 8; };
+xkb_symbols "pc+us+ru:2+inet(evdev)" {
+    name[Group1]="English (US)";
+    name[group2]="Russian";
+    key <AE01> { [ 1, exclam ] };
+};
+};"#;
+        assert_eq!(group_names(keymap), ["English (US)", "Russian"]);
+        assert!(group_names("xkb_keymap {}").is_empty());
+        // Пропущенная группа — пустое имя на её месте.
+        assert_eq!(
+            group_names("xkb_symbols { name[Group2]=\"Russian\"; };"),
+            ["", "Russian"]
+        );
+    }
 
     #[test]
     fn letters_are_latin_in_any_layout() {

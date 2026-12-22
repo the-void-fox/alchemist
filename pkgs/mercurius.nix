@@ -4,6 +4,7 @@
   pkg-config,
   fontconfig,
   libxkbcommon,
+  pam,
 }:
 
 rustPlatform.buildRustPackage {
@@ -49,11 +50,13 @@ rustPlatform.buildRustPackage {
   '';
 
   nativeBuildInputs = [ pkg-config ];
-  # fontconfig — найти шрифты системы, libxkbcommon — раскладки клавиатуры.
+  # fontconfig — найти шрифты системы, libxkbcommon — раскладки клавиатуры,
+  # pam — пароль экрана блокировки (mercurius lock; своя обвязка libpam).
   # Wayland — на чистом Rust, без libwayland.
   buildInputs = [
     fontconfig
     libxkbcommon
+    pam
   ];
 
   meta = {

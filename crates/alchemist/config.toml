@@ -433,11 +433,13 @@ height = 270
 # [idle]
 # lock = 0                       # запустить lock-command
 # screen-off = 600               # погасить мониторы; любой ввод зажжёт
-# Блокировщик с ext-session-lock: swaylock, hyprlock, gtklock. Пока сеанс
-# заблокирован, сочетания не работают (кроме Ctrl+Alt+F1…F12). Блокировщик
-# упал — экраны остаются чёрными: запусти его снова, хоть с другой консоли:
-# WAYLAND_DISPLAY=wayland-1 swaylock
-# lock-command = "swaylock -f"
+# Блокировщик с ext-session-lock: mercurius lock (свой, нужна служба PAM
+# mercurius-lock — custom.mercurius.lock.enable), swaylock, hyprlock,
+# gtklock. Пока сеанс заблокирован, сочетания не работают (кроме
+# Ctrl+Alt+F1…F12). Блокировщик упал — экраны остаются чёрными, сеанс
+# заперт: запусти его снова, хоть с другой консоли:
+# WAYLAND_DISPLAY=wayland-1 mercurius lock
+# lock-command = "mercurius lock"
 #
 # Память окон.
 # [memory]

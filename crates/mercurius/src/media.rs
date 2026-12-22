@@ -1,15 +1,17 @@
 //! Плеер: что играет в программах с MPRIS (`org.mpris.MediaPlayer2.*`) —
-//! Firefox, mpv, Spotify, Lollypop и прочие.
+//! Firefox, mpv, Spotify, Lollypop и прочие. Общий у панели и экрана
+//! блокировки.
 //!
 //! Вся работа с шиной — в своём потоке и без опроса: список плееров берётся
 //! один раз при старте, дальше — сигналы `NameOwnerChanged` (плеер пришёл,
-//! ушёл) и `PropertiesChanged` (песня, пауза). Панели поток присылает
-//! готовое [`Playing`] (что показать и из каких плееров выбрать), от панели
-//! получает просьбы [`Ask`].
+//! ушёл), `PropertiesChanged` (песня, пауза) и `Seeked` (перемотали).
+//! Программе поток присылает готовое [`Playing`] (что показать и из каких
+//! плееров выбрать), от неё получает просьбы [`Ask`].
 
 use std::{
     collections::HashMap,
     sync::mpsc::{Receiver, Sender as StdSender, channel},
+    time::{Duration, Instant},
 };
 
 use mercurius::shell::Sender;
@@ -55,6 +57,13 @@ pub struct Now {
     pub title: String,
     pub artist: String,
     pub playing: bool,
+    /// Длина песни (`mpris:length`), если плеер её знает.
+    #[cfg_attr(not(feature = "lock-media"), allow(dead_code))]
+    pub length: Option<Duration>,
+    /// Где была песня и когда это спросили: дальше, пока играет, время
+    /// идёт само — плееры не сообщают о каждой секунде.
+    #[cfg_attr(not(feature = "lock-media"), allow(dead_code))]
+    pub position: Option<(Duration, Instant)>,
 }
 
 /// От панели.
@@ -64,6 +73,7 @@ pub enum Ask {
     Next,
     Previous,
     /// Показывать этот плеер (имя на шине), пока другой не начнёт играть.
+    #[cfg_attr(not(feature = "bar-media"), allow(dead_code))]
     Pick(String),
 }
 
@@ -114,6 +124,17 @@ fn short_name(bus: &str) -> String {
     rest.split('.').next().unwrap_or(rest).to_string()
 }
 
+/// Микросекунды MPRIS (`mpris:length`, `Position`) — во время. Плееры шлют
+/// их то `x`, то `t`; отрицательное — не знает.
+fn micros(value: &OwnedValue) -> Option<Duration> {
+    let us = i64::try_from(value.try_clone().ok()?).ok().or_else(|| {
+        u64::try_from(value.try_clone().ok()?)
+            .ok()
+            .and_then(|v| i64::try_from(v).ok())
+    })?;
+    u64::try_from(us).ok().map(Duration::from_micros)
+}
+
 /// Название и исполнитель из свойства `Metadata`.
 fn parse_metadata(meta: &HashMap<String, OwnedValue>) -> (String, String) {
     let title = meta
@@ -132,17 +153,6 @@ fn parse_metadata(meta: &HashMap<String, OwnedValue>) -> (String, String) {
         })
         .unwrap_or_default();
     (title, artist)
-}
-
-/// Текст на панели: «исполнитель — название», длиннее `max` символов —
-/// с «…» (0 — не обрезать).
-pub fn text(now: &Now, max: usize) -> String {
-    let full = match (now.artist.trim(), now.title.trim()) {
-        ("", title) => title.to_string(),
-        (artist, "") => artist.to_string(),
-        (artist, title) => format!("{artist} — {title}"),
-    };
-    super::shorten(&full, max)
 }
 
 /// Запустить поток плееров.
@@ -222,7 +232,14 @@ fn listen(conn: &Connection, events: StdSender<Event>) -> zbus::Result<()> {
         .member("PropertiesChanged")?
         .path(PATH)?
         .build();
-    for rule in [owner_rule, props_rule] {
+    // Перемотали: место в песне — новое.
+    let seek_rule = MatchRule::builder()
+        .msg_type(Type::Signal)
+        .interface(PLAYER)?
+        .member("Seeked")?
+        .path(PATH)?
+        .build();
+    for rule in [owner_rule, props_rule, seek_rule] {
         let iter = MessageIterator::for_match_rule(rule, conn, Some(256))?;
         let events = events.clone();
         std::thread::Builder::new()
@@ -317,10 +334,14 @@ impl Media {
             .and_then(|v| HashMap::<String, OwnedValue>::try_from(v.try_clone().ok()?).ok())
             .unwrap_or_default();
         let (title, artist) = parse_metadata(&meta);
+        let length = meta.get("mpris:length").and_then(micros);
+        let position = (props.get("Position").and_then(micros)).map(|p| (p, Instant::now()));
         Some(Now {
             title,
             artist,
             playing,
+            length,
+            position,
         })
     }
 
@@ -428,14 +449,6 @@ mod tests {
     use super::*;
     use zbus::zvariant::Value;
 
-    fn now(title: &str, artist: &str) -> Now {
-        Now {
-            title: title.into(),
-            artist: artist.into(),
-            playing: true,
-        }
-    }
-
     fn player(name: &str, playing: bool, stamp: u64) -> Player {
         Player {
             name: name.into(),
@@ -450,16 +463,18 @@ mod tests {
     }
 
     #[test]
-    fn text_joins_and_cuts() {
-        assert_eq!(text(&now("Песня", "Группа"), 0), "Группа — Песня");
-        assert_eq!(text(&now("Песня", ""), 0), "Песня");
-        assert_eq!(text(&now("", "Группа"), 0), "Группа");
-        assert_eq!(text(&now("", ""), 10), "");
-        // Влезает ровно — не режем.
-        assert_eq!(text(&now("abcdefghij", ""), 10), "abcdefghij");
-        assert_eq!(text(&now("abcdefghijk", ""), 10), "abcdefghi…");
-        // Считаем символы, а не байты; пробел перед «…» не оставляем.
-        assert_eq!(text(&now("Привет мир большой", ""), 8), "Привет…");
+    fn micros_from_either_type() {
+        let owned = |v: Value| OwnedValue::try_from(v).unwrap();
+        assert_eq!(
+            micros(&owned(Value::from(2_500_000i64))),
+            Some(Duration::from_millis(2500))
+        );
+        assert_eq!(
+            micros(&owned(Value::from(1_000_000u64))),
+            Some(Duration::from_secs(1))
+        );
+        assert_eq!(micros(&owned(Value::from(-1i64))), None);
+        assert_eq!(micros(&owned(Value::from("1"))), None);
     }
 
     #[test]

@@ -21,7 +21,7 @@ use mercurius::{
 use parley::Layout;
 use serde::Deserialize;
 
-use super::sign::{self, Parts, SignArt, SignChoice, SignKind};
+use crate::sign::{self, Parts, SignArt, SignChoice, SignKind};
 use vello_cpu::{
     Pixmap,
     kurbo::{Affine, BezPath, Circle, Point, Rect, Shape, Stroke},
@@ -692,8 +692,10 @@ impl Art {
         let key = (big, rect.width(), rect.height());
         if self.sign.as_ref().map(SignArt::key) != Some(key) {
             let parts = Parts {
+                sign: true,
                 motto: parts.motto,
                 construction: parts.construction,
+                axes: parts.construction,
                 grain: parts.grain,
                 margin_note: parts.margin_note,
                 caption: *caption,
