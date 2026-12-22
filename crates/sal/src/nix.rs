@@ -609,6 +609,24 @@ fn number_text(n: &Number) -> Result<String, String> {
     Ok(text)
 }
 
+/// Сдвиг текста вправо: `spaces` пробелов перед каждой непустой строкой.
+/// Пустые строки остаются пустыми, без хвостовых пробелов. Строка Nix
+/// печатается в кавычках с `\n` внутри, так что перевод строки внутри
+/// значения сдвиг не трогает: меняется только отступ.
+pub(crate) fn indent(text: &str, spaces: usize) -> String {
+    let pad = " ".repeat(spaces);
+    (text.split('\n'))
+        .map(|line| {
+            if line.is_empty() {
+                String::new()
+            } else {
+                format!("{pad}{line}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Строки для конфига: каждое значение — `путь = значение;`. С `option` —
 /// внутри `option = { … };`.
 pub(crate) fn freeze(value: &Value, option: Option<&str>) -> Result<String, String> {
@@ -917,5 +935,28 @@ mod tests {
                 ("e".to_string(), json!({}))
             ]
         );
+    }
+
+    #[test]
+    fn indents_lines_and_keeps_values() {
+        let value = json!({
+            "s": "первая\nвторая",
+            "l": [1, 2],
+            "big": { "x": "y".repeat(40), "z": "w".repeat(40) },
+            "e": {}
+        });
+        let text = format!("{}\n", freeze(&value, None).unwrap());
+        let shifted = indent(&text, 4);
+        assert!(
+            shifted
+                .lines()
+                .all(|l| l.is_empty() || l.starts_with("    "))
+        );
+        assert!(!shifted.lines().any(|l| l.ends_with(' ')));
+        assert!(shifted.ends_with(";\n\n"));
+        assert_eq!(indent(&text, 0), text);
+        assert_eq!(indent("a\n\nb", 2), "  a\n\n  b");
+        let back = parse_value(&format!("{{\n{shifted}}}")).unwrap();
+        assert_eq!(back, value);
     }
 }

@@ -35,6 +35,7 @@ sal set mercurius wallpaper.art.style orrery   # раздел части про�
 sal get mercurius                # весь файл; --json — для jq
 sal forget mercurius colors      # снова как в конфиге
 sal freeze mercurius             # строки для configuration.nix
+sal freeze mercurius --indent 4  # то же, со сдвигом на 4 пробела (до 80)
 sal --state get alchemist        # память программы
 sal watch mercurius              # строка на каждое изменение
 ```

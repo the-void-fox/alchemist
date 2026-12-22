@@ -10,13 +10,14 @@ sal — значения из интерфейса и память програ�
   sal get <программа> [ключ]             значение или весь файл
   sal set <программа> <ключ> <значение>  записать
   sal forget <программа> [ключ]          убрать значение; без ключа — все
-  sal freeze <программа>                 строки для configuration.nix
+  sal freeze <программа> [--indent N]    строки для configuration.nix
   sal path <программа>                   где лежит файл
   sal watch <программа>                  писать строку, когда файл меняют
 
   --state       память программы, а не значения из интерфейса
   -s, --string  значение — строка как есть
   --json        get печатает JSON, а не Nix
+  --indent N    freeze сдвигает строки на N пробелов (0–80)
 
 Значение — данные Nix: 13, 0.5, true, [ 1 2 ], { a = 1; }, \"текст\".
 Что не разбирается как данные и не начинается со скобки или кавычки,
@@ -99,8 +100,10 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
     let mut state = false;
     let mut string = false;
     let mut json = false;
+    let mut indent = None;
     let mut words = Vec::new();
-    for arg in args {
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
         match arg.as_str() {
             "--state" => state = true,
             "-s" | "--string" => string = true,
@@ -108,6 +111,13 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
             "-h" | "--help" => {
                 print!("{USAGE}");
                 return Ok(ExitCode::SUCCESS);
+            }
+            "--indent" => {
+                let value = args.next().ok_or("--indent нужно число пробелов")?;
+                indent = Some(parse_indent(&value)?);
+            }
+            _ if arg.starts_with("--indent=") => {
+                indent = Some(parse_indent(&arg["--indent=".len()..])?);
             }
             _ => words.push(arg),
         }
@@ -117,6 +127,9 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
         [command, program, ref rest @ ..] => (command, program, rest),
         _ => return Err(format!("нужны команда и программа\n\n{USAGE}")),
     };
+    if indent.is_some() && command != "freeze" {
+        return Err(format!("--indent только для freeze\n\n{USAGE}"));
+    }
     let target = if state {
         Target::State(State::open(program).map_err(|e| e.to_string())?)
     } else {
@@ -159,7 +172,10 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
         ("forget", [key]) => {
             target.forget(Some(key)).map_err(fail)?;
         }
-        ("freeze", []) => print!("{}", target.freeze().map_err(fail)?),
+        ("freeze", []) => {
+            let text = target.freeze().map_err(fail)?;
+            print!("{}", sal::indent(&text, indent.unwrap_or(0)));
+        }
         ("path", []) => println!("{}", target.path().display()),
         ("watch", []) => {
             let watch = target.watch().map_err(fail)?;
@@ -171,4 +187,30 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
         _ => return Err(format!("не понял: {}\n\n{USAGE}", words.join(" "))),
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Число пробелов для `--indent`: от 0 до 80.
+fn parse_indent(text: &str) -> Result<usize, String> {
+    let spaces: usize = text
+        .parse()
+        .map_err(|_| format!("--indent: нужно число пробелов, а не «{text}»"))?;
+    if spaces > 80 {
+        return Err(format!("--indent: не больше 80 пробелов, дано {spaces}"));
+    }
+    Ok(spaces)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_indent() {
+        assert_eq!(parse_indent("0"), Ok(0));
+        assert_eq!(parse_indent("80"), Ok(80));
+        assert!(parse_indent("81").unwrap_err().contains("80"));
+        assert!(parse_indent("-1").unwrap_err().contains("«-1»"));
+        assert!(parse_indent("два").unwrap_err().contains("«два»"));
+        assert!(parse_indent("").is_err());
+    }
 }
