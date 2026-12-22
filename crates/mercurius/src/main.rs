@@ -4,7 +4,7 @@
 //! `settings` (настройки),
 //! `demo` и `gallery`.
 
-#[cfg(any(feature = "bar", feature = "launcher"))]
+#[cfg(any(feature = "bar", feature = "launcher", feature = "settings"))]
 mod alchemist;
 #[cfg(any(feature = "bar", feature = "osd"))]
 mod audio;
