@@ -1,6 +1,7 @@
 //! `mercurius` — программы на Mercurius в одном бинаре, как busybox: одна
 //! копия кода на диске и в памяти. Роли: `bar` (панель), `launcher`,
 //! `wallpaper` (обои), `notify` (уведомления), `osd` (громкость и яркость),
+//! `settings` (настройки),
 //! `demo` и `gallery`.
 
 #[cfg(any(feature = "bar", feature = "launcher"))]
@@ -17,6 +18,8 @@ mod launcher;
 mod notify;
 #[cfg(feature = "osd")]
 mod osd;
+#[cfg(feature = "settings")]
+mod settings;
 #[cfg(feature = "wallpaper")]
 mod wallpaper;
 
@@ -50,6 +53,9 @@ mercurius — виджеты для Wayland
   mercurius notify dismiss                  закрыть все
   mercurius notify dnd [on|off|toggle]      не беспокоить
   mercurius notify center [open|close|toggle]  центр уведомлений
+  mercurius settings                        приложение настроек: выбор
+                                            пишется в Соль, применяется
+                                            сразу
   mercurius osd                             указатель громкости и яркости
   mercurius osd volume up|down|mute         громкость (с картинкой, если
   mercurius osd brightness up|down          служба osd запущена) и яркость
@@ -106,6 +112,8 @@ fn main() -> Result<()> {
         Some("notify") => return notify::main(&rest, theme),
         #[cfg(feature = "osd")]
         Some("osd") => return osd::main(&rest, theme),
+        #[cfg(feature = "settings")]
+        Some("settings") => return settings::main(&rest, theme),
         _ => {}
     }
     if let Some(other) = rest.first() {

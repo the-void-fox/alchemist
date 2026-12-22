@@ -181,6 +181,12 @@ impl Fonts {
 }
 
 impl Fonts {
+    /// Есть ли в системе семейство с таким именем (одно, не список как в
+    /// CSS).
+    pub fn has_family(&mut self, name: &str) -> bool {
+        self.font_cx.collection.family_id(name).is_some()
+    }
+
     /// Для поля ввода: оно верстает себя само (parley::PlainEditor).
     pub(crate) fn contexts(&mut self) -> (&mut FontContext, &mut LayoutContext<Rgba>) {
         (&mut self.font_cx, &mut self.layout_cx)

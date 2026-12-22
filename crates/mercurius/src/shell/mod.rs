@@ -1981,7 +1981,11 @@ impl SeatHandler for Shell {
         if capability == Capability::Keyboard
             && let Some(keyboard) = self.keyboard.take()
         {
-            keyboard.release();
+            // Отпустить — после разбора событий: sctk при этом снимает
+            // таймер повтора клавиш, а calloop посреди разбора событий
+            // Wayland снимать источники не даёт (паника RefCell). Так
+            // бывает, когда уходит виртуальная клавиатура (wtype).
+            self.loop_handle.insert_idle(move |_| keyboard.release());
             let now = self.now();
             if let Some(id) = self.keyboard_on.take()
                 && let Some(view) = self.view_mut(id)

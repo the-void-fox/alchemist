@@ -10,6 +10,7 @@ use vello_cpu::kurbo::Rect;
 
 use crate::{
     paint::Painter,
+    text::TextStyle,
     theme::Rgba,
     widget::{Cx, Input, Key, KeyName, Mods, Response, Widget, bounds},
     widgets::icon::Source,
@@ -22,6 +23,9 @@ pub struct Button {
     icon: Option<Source>,
     /// Текст на кнопке; без него он — подпись для диктора.
     show_text: bool,
+    /// Свой стиль текста (метка: моно, прописные) и рамка вместо подложки.
+    style: Option<TextStyle>,
+    outlined: bool,
     hover: Tween,
     press: Tween,
 }
@@ -34,6 +38,8 @@ impl Button {
             layout: None,
             icon: None,
             show_text: true,
+            style: None,
+            outlined: false,
             hover: Tween::new(0.0),
             press: Tween::new(0.0),
         }
@@ -49,6 +55,14 @@ impl Button {
     /// Значок из темы слева от текста.
     pub fn icon(mut self, name: &str) -> Self {
         self.icon = Some(Source::Named(name.into()));
+        self
+    }
+
+    /// Подпись-метка: моноширинная, прописными, вразрядку, а вместо
+    /// подложки — рамка `line`.
+    pub fn label_style(mut self) -> Self {
+        self.style = Some(TextStyle::LABEL);
+        self.outlined = true;
         self
     }
 
@@ -79,8 +93,11 @@ impl Button {
 
     fn ensure(&mut self, cx: &mut Cx) -> &Layout<Rgba> {
         let color = cx.theme.colors.text;
-        self.layout
-            .get_or_insert_with(|| cx.text(&self.text, color))
+        let style = self.style;
+        self.layout.get_or_insert_with(|| match style {
+            Some(style) => cx.styled(&self.text, style, color),
+            None => cx.text(&self.text, color),
+        })
     }
 }
 
@@ -113,7 +130,12 @@ impl Widget for Button {
             .mix(c.surface_hover, self.hover.value(cx.now))
             .mix(c.surface_pressed, self.press.value(cx.now));
         let radius = cx.theme.shape.radius;
-        painter.fill(rect, radius, fill);
+        if self.outlined {
+            painter.fill(rect, radius, c.surface_hover.fade(self.hover.value(cx.now)));
+            painter.stroke(rect.inset(-0.5), radius, 1.0, c.line);
+        } else {
+            painter.fill(rect, radius, fill);
+        }
         let (icon, gap, text) = self.content(cx);
         let mut x = rect.x0 + (rect.width() - icon - gap - text) / 2.0;
         if let Some(svg) = self.icon.as_ref().and_then(|s| s.resolve(cx)) {

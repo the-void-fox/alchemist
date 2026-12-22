@@ -10,7 +10,7 @@ use crate::{
     paint::Painter,
     text::TextStyle,
     theme::Rgba,
-    widget::{Cx, Input, Response, Widget, bounds},
+    widget::{Cx, Grow, Input, Response, Widget, bounds},
 };
 
 /// Насколько заметна надпись.
@@ -34,6 +34,8 @@ pub struct Label {
     /// текст меняется («5%» → «100%»).
     reserve: Option<String>,
     layout: Option<Layout<Rgba>>,
+    /// Сжимается, когда тесно: текст обрезается по краю.
+    shrink: bool,
 }
 
 impl Label {
@@ -46,12 +48,20 @@ impl Label {
             style: TextStyle::BODY,
             reserve: None,
             layout: None,
+            shrink: false,
         }
     }
 
     /// Держать место под самый длинный текст, что здесь будет.
     pub fn reserve(mut self, widest: &str) -> Self {
         self.reserve = Some(widest.into());
+        self
+    }
+
+    /// Сжимается вместе с рядом или колонкой, если места мало: лишнее
+    /// обрезается.
+    pub fn shrink(mut self) -> Self {
+        self.shrink = true;
         self
     }
 
@@ -88,6 +98,16 @@ impl Label {
         let text = text.into();
         if text != self.text {
             self.text = text;
+            self.layout = None;
+        }
+    }
+
+    /// Ярче обычного (`text-strong`) или обычная.
+    pub fn set_strong(&mut self, strong: bool) {
+        let ink = if strong { Ink::Strong } else { Ink::Full };
+        if ink != self.ink {
+            self.ink = ink;
+            self.base = ink;
             self.layout = None;
         }
     }
@@ -134,10 +154,21 @@ impl Widget for Label {
         let width = layout.width().max(reserved);
         (f64::from(width.ceil()), f64::from(layout.height().ceil()))
     }
+    fn grow(&self) -> Grow {
+        Grow {
+            shrink: self.shrink,
+            ..Grow::NONE
+        }
+    }
     fn paint(&mut self, cx: &mut Cx, painter: &mut Painter, rect: Rect) {
+        let shrink = self.shrink;
         let layout = self.ensure(cx);
         let y = rect.y0 + (rect.height() - f64::from(layout.height())) / 2.0;
-        painter.text(layout, rect.x0, y);
+        if shrink && f64::from(layout.width()) > rect.width() {
+            painter.clipped(rect, |p| p.text(layout, rect.x0, y));
+        } else {
+            painter.text(layout, rect.x0, y);
+        }
     }
     fn tracks_motion(&self) -> bool {
         false

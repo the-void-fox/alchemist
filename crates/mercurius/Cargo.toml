@@ -63,6 +63,7 @@ default = [
     "notify",
     "notify-center",
     "osd",
+    "settings",
     "config-notify",
 ]
 # Лаунчер (mercurius launcher) и его источники.
@@ -111,6 +112,8 @@ notify = ["dep:zbus"]
 notify-center = ["notify"]
 # Указатель громкости и яркости (mercurius osd); яркость — через logind.
 osd = ["dep:zbus"]
+# Приложение настроек (mercurius settings): выбор из интерфейса — в Соль.
+settings = []
 # Уведомление об ошибке в файле настроек (иначе — только журнал).
 config-notify = ["dep:zbus"]
 
