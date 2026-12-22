@@ -15,7 +15,15 @@ use alchemist_api::{
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use tracing::{debug, info, warn};
 
-use crate::{binds::Action, state::Alchemist, workspace::Workspace};
+use anyhow::Result;
+
+use crate::{
+    binds::Action,
+    config::Config,
+    plugins::{self, Registry},
+    state::Alchemist,
+    workspace::Workspace,
+};
 
 impl Alchemist {
     /// Позвать дополнения по очереди, пока какое-нибудь не ответит `Some`.
@@ -24,34 +32,54 @@ impl Alchemist {
         mut f: impl FnMut(&mut dyn Extension, &mut Alchemist) -> Option<R>,
     ) -> Option<R> {
         let mut list = std::mem::take(&mut self.extensions);
-        let previous = self.calling;
+        let previous = (self.calling, self.calling_generation);
         let mut answer = None;
         for loaded in &mut list {
             self.calling = Some(loaded.plugin);
+            self.calling_generation = loaded.generation;
             answer = f(loaded.extension.as_mut(), self);
             if answer.is_some() {
                 break;
             }
         }
-        self.calling = previous;
+        (self.calling, self.calling_generation) = previous;
         // Пока дополнения работали, новых не появилось: список — на место.
         self.extensions = list;
         answer
     }
 
     /// Позвать дополнение плагина `plugin`. `false` — такого нет.
-    fn one(&mut self, plugin: &str, f: impl FnOnce(&mut dyn Extension, &mut Alchemist)) -> bool {
+    pub(crate) fn one(
+        &mut self,
+        plugin: &str,
+        f: impl FnOnce(&mut dyn Extension, &mut Alchemist),
+    ) -> bool {
+        self.one_of(plugin, None, f)
+    }
+
+    /// Как `one`, но только дополнению этого создания (`generation`), если
+    /// оно задано: таймер выключенного плагина не попадёт в новое.
+    fn one_of(
+        &mut self,
+        plugin: &str,
+        generation: Option<u64>,
+        f: impl FnOnce(&mut dyn Extension, &mut Alchemist),
+    ) -> bool {
         let mut list = std::mem::take(&mut self.extensions);
-        let previous = self.calling;
-        let found = match list.iter_mut().find(|l| l.plugin == plugin) {
+        let previous = (self.calling, self.calling_generation);
+        let found = list
+            .iter_mut()
+            .find(|l| l.plugin == plugin && generation.is_none_or(|g| g == l.generation));
+        let found = match found {
             Some(loaded) => {
                 self.calling = Some(loaded.plugin);
+                self.calling_generation = loaded.generation;
                 f(loaded.extension.as_mut(), self);
                 true
             }
             None => false,
         };
-        self.calling = previous;
+        (self.calling, self.calling_generation) = previous;
         self.extensions = list;
         found
     }
@@ -195,6 +223,99 @@ impl Alchemist {
         })
     }
 
+    // ── Плагины на ходу ─────────────────────────────────────────────────
+
+    /// `plugins` в конфиге или Соли поменялся: выключить ушедшие, включить
+    /// новые, не перезапуская композитор. Ошибка в новом списке (плагин не
+    /// собран, плохая таблица настроек, ни одного макета) — не меняется
+    /// ничего.
+    pub fn apply_plugins(&mut self, config: &Config) -> Result<()> {
+        let registry = Registry::load(config)?;
+        let layouts = registry.resolve(&config.layout)?;
+        let names = |r: &Registry| r.plugins().iter().map(|p| p.name()).collect::<Vec<_>>();
+        let (old, new) = (names(&self.registry), names(&registry));
+        let (removed, added) = plugins::diff(&old, &new);
+        if removed.is_empty() && added.is_empty() {
+            return Ok(());
+        }
+        let gone_layouts: Vec<&str> = self
+            .registry
+            .layouts()
+            .into_iter()
+            .filter(|l| !registry.layouts().contains(l))
+            .collect();
+        for &plugin in &removed {
+            self.stop_plugin(plugin);
+        }
+        self.registry = registry;
+        self.default_layout = layouts.default;
+        self.cycle = layouts.cycle;
+        self.workspace_layouts = layouts.workspaces;
+        // Столы в макетах выключенных плагинов — в макет по умолчанию.
+        let fallback = self.default_layout.clone();
+        for ws in 0..self.workspaces.len() {
+            if gone_layouts.contains(&self.workspaces[ws].layout.as_str()) {
+                self.set_layout_on(ws, &fallback);
+            }
+            for name in &gone_layouts {
+                self.workspaces[ws].forget_layout(name);
+            }
+        }
+        for &plugin in &added {
+            if let Some(loaded) = self.registry.new_extension(plugin)? {
+                self.extensions.push(loaded);
+                self.one(plugin, |e, core| e.started(core));
+            }
+        }
+        let list = |names: &[&str]| {
+            if names.is_empty() {
+                "—".to_string()
+            } else {
+                names.join(", ")
+            }
+        };
+        info!(
+            "плагины: выключены {}, включены {}",
+            list(&removed),
+            list(&added)
+        );
+        self.relayout();
+        self.queue_redraw();
+        Ok(())
+    }
+
+    /// Выключить дополнение `plugin`: оно убирает своё, ядро снимает его
+    /// захват ввода и столы поверх, окна с его столов — на стол в фокусе.
+    fn stop_plugin(&mut self, plugin: &'static str) {
+        self.one(plugin, |e, core| e.stopping(core));
+        if self.grab == Some(plugin) {
+            self.end_grab();
+        }
+        let owned: Vec<usize> = (0..self.workspaces.len())
+            .filter(|&ws| self.workspaces[ws].owner == Some(plugin))
+            .collect();
+        for &ws in &owned {
+            let shown: Vec<usize> = (self.monitors.iter().enumerate())
+                .filter(|(_, m)| m.over() == Some(ws))
+                .map(|(i, _)| i)
+                .collect();
+            for index in shown {
+                self.hide_overlay_at(index);
+            }
+        }
+        // Стол в фокусе после того, как столы дополнения убраны с экрана.
+        let target = self.active;
+        for &ws in &owned {
+            let windows = self.workspaces[ws].windows.clone();
+            for id in windows {
+                Core::move_window(self, id, WorkspaceId(target));
+            }
+            self.workspaces[ws].owner = None;
+        }
+        self.extensions.retain(|l| l.plugin != plugin);
+        debug!("плагин {plugin} выключен");
+    }
+
     // ── Стол поверх стола ───────────────────────────────────────────────
 
     /// Показать стол поверх открытого на мониторе `index`. Прежний стол
@@ -313,6 +434,18 @@ impl Core for Alchemist {
     }
 
     fn new_workspace(&mut self, name: &str, layout: Option<&str>) -> WorkspaceId {
+        // Стол с таким именем остался от этого же дополнения, выключенного
+        // и включённого снова, — он и есть.
+        let orphan = self.workspaces.iter().position(|w| {
+            w.owner.is_none() && w.name.as_deref() == Some(name) && w.windows.is_empty()
+        });
+        if let Some(index) = orphan {
+            self.workspaces[index].owner = self.calling;
+            if let Some(layout) = layout.filter(|l| *l != self.workspaces[index].layout) {
+                self.set_layout_on(index, layout);
+            }
+            return WorkspaceId(index);
+        }
         let made = layout.and_then(|layout| match self.registry.new_layout(layout) {
             Ok(made) => Some((layout.to_owned(), made)),
             Err(e) => {
@@ -334,6 +467,7 @@ impl Core for Alchemist {
         };
         let mut workspace = Workspace::new(&layout, made);
         workspace.name = Some(name.to_owned());
+        workspace.owner = self.calling;
         self.workspaces.push(workspace);
         debug!("стол «{name}», макет {layout}");
         WorkspaceId(self.workspaces.len() - 1)
@@ -405,10 +539,11 @@ impl Core for Alchemist {
         let Some(plugin) = self.calling else {
             return;
         };
+        let generation = self.calling_generation;
         let added =
             self.loop_handle
                 .insert_source(Timer::from_duration(after), move |_, _, state| {
-                    state.one(plugin, |e, core| e.timer(token, core));
+                    state.one_of(plugin, Some(generation), |e, core| e.timer(token, core));
                     TimeoutAction::Drop
                 });
         if let Err(e) = added {

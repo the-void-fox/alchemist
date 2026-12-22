@@ -1,6 +1,9 @@
 //! Плагины: какие собраны, какие включены в конфиге, их настройки.
 
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use alchemist_api::{Extension, Layout, Plugin, Settings};
 use anyhow::{Context, Result, anyhow, bail};
@@ -95,6 +98,16 @@ pub fn rule_keys() -> Vec<&'static str> {
 pub struct Loaded {
     pub plugin: &'static str,
     pub extension: Box<dyn Extension>,
+    /// Номер создания: таймер выключенного и снова включённого плагина не
+    /// попадёт в новое дополнение.
+    pub generation: u64,
+}
+
+/// Какие плагины выключили и какие включили, в порядке списков.
+pub fn diff<'a>(old: &[&'a str], new: &[&'a str]) -> (Vec<&'a str>, Vec<&'a str>) {
+    let removed = old.iter().filter(|p| !new.contains(p)).copied().collect();
+    let added = new.iter().filter(|p| !old.contains(p)).copied().collect();
+    (removed, added)
 }
 
 /// Таблицы ядра в конфиге: плагину так называться нельзя.
@@ -227,19 +240,32 @@ impl Registry {
 
     /// Дополнения включённых плагинов, по одному на сеанс.
     pub fn new_extensions(&self) -> Result<Vec<Loaded>> {
-        self.plugins
-            .iter()
-            .filter_map(|p| Some((p, p.extension()?)))
-            .map(|(p, factory)| {
-                let extension = factory(&self.settings[p.name()])
-                    .map_err(|e| anyhow!(e))
-                    .with_context(|| format!("настройки [{}]", p.name()))?;
-                Ok(Loaded {
-                    plugin: p.name(),
-                    extension,
-                })
-            })
-            .collect()
+        let names: Vec<&'static str> = self.plugins.iter().map(|p| p.name()).collect();
+        let mut loaded = Vec::new();
+        for name in names {
+            loaded.extend(self.new_extension(name)?);
+        }
+        Ok(loaded)
+    }
+
+    /// Дополнение включённого плагина `name`; `None` — плагин без
+    /// дополнения (только макет) или не включён.
+    pub fn new_extension(&self, name: &str) -> Result<Option<Loaded>> {
+        static GENERATION: AtomicU64 = AtomicU64::new(0);
+        let Some(p) = self.plugins.iter().find(|p| p.name() == name) else {
+            return Ok(None);
+        };
+        let Some(factory) = p.extension() else {
+            return Ok(None);
+        };
+        let extension = factory(&self.settings[p.name()])
+            .map_err(|e| anyhow!(e))
+            .with_context(|| format!("настройки [{}]", p.name()))?;
+        Ok(Some(Loaded {
+            plugin: p.name(),
+            extension,
+            generation: GENERATION.fetch_add(1, Ordering::Relaxed),
+        }))
     }
 
     /// Плагин, чьё дополнение выполняет действие `name`.
@@ -322,7 +348,18 @@ impl Registry {
 
 #[cfg(test)]
 mod tests {
-    use super::{built, missing};
+    use super::{built, diff, missing};
+
+    #[test]
+    fn diff_tells_removed_and_added() {
+        let (removed, added) = diff(
+            &["scrolling", "special", "pin"],
+            &["pin", "tiling", "scrolling"],
+        );
+        assert_eq!(removed, ["special"]);
+        assert_eq!(added, ["tiling"]);
+        assert_eq!(diff(&["a"], &["a"]), (vec![], vec![]));
+    }
 
     /// Каждый плагин из `plugins/` — либо в сборке, либо в списке
     /// несобранных: раздел «Плагины» в настройках показывает все.

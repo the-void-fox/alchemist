@@ -86,6 +86,10 @@ const NUDGE: i32 = 20;
 pub struct Workspace {
     /// Имя стола, если его завело дополнение (спецстол «music»).
     pub name: Option<String>,
+    /// Дополнение, что завело стол. Выключат плагин — окна со стола уйдут
+    /// на стол в фокусе, а сам стол останется пустым: включат снова — стол
+    /// с тем же именем достанется ему же.
+    pub owner: Option<&'static str>,
     /// Имя текущего макета.
     pub layout: String,
     /// Макеты, в которых стол уже побывал: вернёшься в макет — окна в нём
@@ -108,6 +112,7 @@ impl Workspace {
     pub fn new(name: &str, layout: Box<dyn Layout>) -> Self {
         Self {
             name: None,
+            owner: None,
             layout: name.to_string(),
             layouts: HashMap::from([(name.to_string(), layout)]),
             windows: Vec::new(),
@@ -128,6 +133,14 @@ impl Workspace {
 
     pub fn has_layout(&self, name: &str) -> bool {
         self.layouts.contains_key(name)
+    }
+
+    /// Забыть, как окна стояли в макете `name`: его плагин выключили.
+    /// Текущий макет не забывается.
+    pub fn forget_layout(&mut self, name: &str) {
+        if self.layout != name {
+            self.layouts.remove(name);
+        }
     }
 
     /// Окно вынуто из макета и едет за мышью.

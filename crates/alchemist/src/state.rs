@@ -249,7 +249,7 @@ pub struct Alchemist {
     /// Столы всех мониторов. У монитора свои девять (см. `monitors`).
     pub workspaces: Vec<Workspace>,
     /// Макет нового стола по его номеру.
-    workspace_layouts: Vec<String>,
+    pub(crate) workspace_layouts: Vec<String>,
     /// Чьи столы: имя монитора → его столы. Вернувшийся монитор получает свои.
     homes: HashMap<String, Vec<usize>>,
     /// Отключённые мониторы, чьи окна ещё ждут их на своих столах, и номер
@@ -265,6 +265,8 @@ pub struct Alchemist {
     pub extensions: Vec<plugins::Loaded>,
     /// Чьё дополнение сейчас работает: его таймеры — ему.
     pub calling: Option<&'static str>,
+    /// Номер создания того дополнения (`Loaded::generation`).
+    pub calling_generation: u64,
     /// Метки окон от дополнений, для `alchemist msg`.
     pub marks: HashMap<WindowId, BTreeSet<String>>,
     /// Пока сменяется стол: окна, которые перенесли дополнения.
@@ -414,6 +416,7 @@ impl Alchemist {
             workspace_config: setup.workspaces,
             extensions: setup.extensions,
             calling: None,
+            calling_generation: 0,
             marks: HashMap::new(),
             still: None,
             dims: HashMap::new(),
@@ -823,6 +826,7 @@ impl Alchemist {
         let old = std::mem::replace(&mut self.config_table, table);
         let new = &self.config_table;
         let changed = |key: &str| old.get(key) != new.get(key);
+        let plugins_changed = changed("plugins");
         let input =
             |table: &toml::Table, key: &str| table.get("input").and_then(|i| i.get(key)).cloned();
         let input_changed = |key: &str| input(&old, key) != input(new, key);
@@ -849,6 +853,13 @@ impl Alchemist {
         .into_iter()
         .any(input_changed);
 
+        // Плагины — прежде сочетаний: сочетания сверяются с новым списком.
+        if plugins_changed {
+            match self.apply_plugins(&config) {
+                Ok(()) => later.retain(|key| key != "plugins"),
+                Err(e) => warn!("плагины не применены: {e:#}"),
+            }
+        }
         self.animator.config = config.animations;
         Rules::check_keys(&config.rules, &plugins::rule_keys());
         match Rules::compile(&config.rules) {
@@ -2123,6 +2134,16 @@ impl Alchemist {
 
     fn set_layout(&mut self, name: &str) {
         let active = self.active;
+        if self.set_layout_on(active, name)
+            && let Some(m) = self.monitors.focused()
+        {
+            let number = m.number_of(active).map_or(0, |n| n + 1);
+            info!("{}:{number}: макет {name}", m.name);
+        }
+    }
+
+    /// Макет стола `active` — `name`. `false` — макета не сделать.
+    pub(crate) fn set_layout_on(&mut self, active: usize, name: &str) -> bool {
         let fresh = if self.workspaces[active].has_layout(name) {
             None
         } else {
@@ -2130,7 +2151,7 @@ impl Alchemist {
                 Ok(layout) => Some(layout),
                 Err(e) => {
                     warn!("макет «{name}»: {e:#}");
-                    return;
+                    return false;
                 }
             }
         };
@@ -2146,11 +2167,8 @@ impl Alchemist {
                 .unwrap_or_else(|| WindowInfo::new(id))
         };
         self.with_workspace(active, |ws, env| ws.switch(name, fresh, &info, env));
-        if let Some(m) = self.monitors.focused() {
-            let number = m.number_of(active).map_or(0, |n| n + 1);
-            info!("{}:{number}: макет {name}", m.name);
-        }
         self.relayout();
+        true
     }
 }
 
