@@ -145,6 +145,11 @@ duration = 90
 [motion."cell.text"]
 duration = 130
 
+# Линия панели: как быстро волна поднимается за звуком и стихает.
+[motion."bar.wave"]
+duration = 600
+curve = "linear"
+
 # Лаунчер: появляется сдвигом, прячется быстрее.
 [motion."launcher.close"]
 duration = 90
