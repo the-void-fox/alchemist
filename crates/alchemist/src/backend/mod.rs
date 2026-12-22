@@ -14,6 +14,7 @@ pub mod winit;
 use std::time::Duration;
 
 use alchemist_api::WindowId;
+use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::{
     backend::{
         allocator::{Fourcc, dmabuf::Dmabuf},
@@ -56,6 +57,29 @@ use crate::{
     handlers::session_lock::Lock,
     state::Alchemist,
 };
+
+/// Кого не видно и кому кадры даёт таймер, а не монитор.
+#[derive(Debug, PartialEq, Eq)]
+struct HiddenScope {
+    /// Все окна, а не только со скрытых столов.
+    all_windows: bool,
+    /// Панели и обои.
+    layers: bool,
+    /// Сам блокировщик.
+    lock: bool,
+}
+
+impl HiddenScope {
+    fn new(locked: bool, dark: bool) -> Self {
+        Self {
+            // Под блокировкой монитор показывает только блокировщик.
+            all_windows: locked || dark,
+            layers: locked || dark,
+            // Погашенный монитор не даёт кадров никому.
+            lock: dark,
+        }
+    }
+}
 
 /// Фон там, где нет окон.
 pub const BACKGROUND: [f32; 4] = [0.06, 0.06, 0.07, 1.0];
@@ -546,6 +570,65 @@ impl Alchemist {
         }
     }
 
+    /// Скоро кадр тем, кого не видно: таймер на `[render] hidden-frames`, если
+    /// он ещё не стоит. Зовётся на каждом коммите; когда никто ничего не
+    /// коммитит, таймера нет вовсе и композитор не просыпается.
+    pub fn hidden_frames_soon(&mut self) {
+        let every = self.render.hidden_frames;
+        if every == 0 || self.hidden_frames_armed {
+            return;
+        }
+        let timer = Timer::from_duration(Duration::from_millis(every));
+        let added = self.loop_handle.insert_source(timer, |_, _, state| {
+            state.hidden_frames_armed = false;
+            state.send_hidden_frames();
+            TimeoutAction::Drop
+        });
+        self.hidden_frames_armed = added.is_ok();
+    }
+
+    /// Кадр тем, кого сейчас не показывает ни один монитор, — как у niri:
+    /// иначе программа на скрытом столе замирает и не отвечает. Кадр
+    /// получает только тот, кто его ждёт, и не чаще `hidden-frames`;
+    /// показанным кадры даёт сам монитор.
+    fn send_hidden_frames(&self) {
+        let every = Duration::from_millis(self.render.hidden_frames);
+        let Some(output) = self.space.outputs().next() else {
+            return;
+        };
+        if every.is_zero() {
+            return;
+        }
+        let scope = HiddenScope::new(self.is_locked(), self.monitors_off());
+        // Таймер срабатывает не раньше срока: запас — на неточность часов.
+        let throttle = Some(every.saturating_sub(every / 100));
+        let time = self.start_time.elapsed();
+        // Ни для кого монитор не главный: кадр идёт по сроку.
+        let nobody = |_: &_, _: &_| None;
+        let shown: Vec<&Window> = if scope.all_windows {
+            Vec::new()
+        } else {
+            (self.space.outputs())
+                .flat_map(|output| self.windows_on(output))
+                .collect()
+        };
+        for window in self.windows.values().filter(|w| !shown.contains(w)) {
+            window.send_frame(output, time, throttle, nobody);
+        }
+        if scope.layers {
+            for output in self.space.outputs() {
+                for layer in layer_map_for_output(output).layers() {
+                    layer.send_frame(output, time, throttle, nobody);
+                }
+            }
+        }
+        if scope.lock {
+            for surface in self.lock_surfaces.values() {
+                send_frames_surface_tree(surface.wl_surface(), output, time, throttle, nobody);
+            }
+        }
+    }
+
     /// Кадр ушёл на монитор: собрать с видного на нём просьбы сказать, когда
     /// кадр окажется на экране (wp_presentation). Ответ — по VBlank, а
     /// вложенно — сразу. По ним игры и видео ровняют свои кадры.
@@ -775,3 +858,21 @@ impl DmabufHandler for Alchemist {
 }
 
 delegate_dmabuf!(Alchemist);
+
+#[cfg(test)]
+mod tests {
+    use super::HiddenScope;
+
+    #[test]
+    fn hidden_frames_reach_whoever_the_monitor_does_not_show() {
+        // Обычно — только окна скрытых столов: панели и блокировщик на виду.
+        let usual = HiddenScope::new(false, false);
+        assert!(!usual.all_windows && !usual.layers && !usual.lock);
+        // Под блокировкой монитор рисует только блокировщик.
+        let locked = HiddenScope::new(true, false);
+        assert!(locked.all_windows && locked.layers && !locked.lock);
+        // Погашенные мониторы не дают кадров никому.
+        let dark = HiddenScope::new(true, true);
+        assert!(dark.all_windows && dark.layers && dark.lock);
+    }
+}

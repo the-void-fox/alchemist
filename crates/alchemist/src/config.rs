@@ -106,6 +106,10 @@ pub struct RenderConfig {
     /// Полноэкранное окно идёт на монитор как есть, без копирования в кадр
     /// композитора. Применяется на ходу.
     pub direct_scanout: bool,
+    /// Окнам, которых не видно (скрытый стол, блокировка, погашенные
+    /// мониторы), — кадр раз в столько миллисекунд, пока они его ждут: иначе
+    /// программа замирает и не отвечает. 0 — не слать. Применяется на ходу.
+    pub hidden_frames: u64,
 }
 
 impl Default for RenderConfig {
@@ -113,6 +117,7 @@ impl Default for RenderConfig {
         Self {
             explicit_sync: true,
             direct_scanout: true,
+            hidden_frames: 1000,
         }
     }
 }
