@@ -40,11 +40,12 @@ const ELEMENTS: f64 = 465.0;
 const MOTTO_R: f64 = 554.0;
 const MOTTO_START: f64 = 0.6215 * TAU;
 const MOTTO: &str = "VISITA · INTERIORA · TERRAE · RECTIFICANDO · INVENIES · OCCULTUM · LAPIDEM";
-/// Зерно: сторона плитки, доля закрашенных точек, цвет чернил и слой.
+/// Зерно: сторона плитки, доля закрашенных точек и сколько в точке
+/// чернил. Как в макете: каждая пятая точка листа светлее на 4 уровня из
+/// 255, в среднем лист не светлеет заметно.
 const GRAIN_TILE: u16 = 256;
-const GRAIN_DENSITY: f64 = 0.5;
-const GRAIN_INK: f64 = 0.04;
-const GRAIN_LAYER: f64 = 0.5;
+const GRAIN_DENSITY: f64 = 0.2;
+const GRAIN_INK: f64 = 0.019;
 /// Скорости шкал, обороты в минуту (мелкая и крупная — в разные стороны).
 pub const SMALL_SPEED: f64 = 0.03;
 pub const LARGE_SPEED: f64 = -0.02;
@@ -408,14 +409,30 @@ pub fn grain_tile(ink: Rgba) -> Pixmap {
         if u >= GRAIN_DENSITY {
             continue;
         }
-        // Сила точки — от половины до полной; цвет с запасом на слой.
-        let a = (f64::from(ink.0[3]) / 255.0) * GRAIN_INK * GRAIN_LAYER * 2.0 * (0.5 + 0.5 * v);
+        // Сила точки чуть разная: от 0,9 до полной.
+        let a = (f64::from(ink.0[3]) / 255.0) * GRAIN_INK * (0.9 + 0.1 * v);
         for (i, c) in ink.0[..3].iter().enumerate() {
             px[i] = (f64::from(*c) * a).round() as u8;
         }
         px[3] = (a * 255.0).round() as u8;
     }
     tile
+}
+
+/// Зерно бумаги плитками [`grain_tile`] по `rect` — только там, где
+/// сейчас рисуют (кадр обоев перерисовывает лишь круг).
+pub fn paint_grain(painter: &mut Painter, tile: &Arc<Pixmap>, rect: Rect) {
+    let side = f64::from(GRAIN_TILE);
+    let area = painter.visible().intersect(rect);
+    let mut y = rect.y0 + ((area.y0 - rect.y0) / side).floor().max(0.0) * side;
+    while y < area.y1 {
+        let mut x = rect.x0 + ((area.x0 - rect.x0) / side).floor().max(0.0) * side;
+        while x < area.x1 {
+            painter.image_sharp(tile, Rect::new(x, y, x + side, y + side), 1.0);
+            x += side;
+        }
+        y += side;
+    }
 }
 
 /// Метка стадии: латинское имя, «номер / всего · название».
@@ -706,18 +723,7 @@ impl SignArt {
         let k = self.k;
         let sc = (rect.width().min(rect.height()) / 1440.0).clamp(0.5, 2.0);
         if let Some(tile) = &self.grain {
-            // Только плитки, что попадают в рисуемый кусок.
-            let side = f64::from(GRAIN_TILE);
-            let area = painter.visible().intersect(rect);
-            let mut y = rect.y0 + ((area.y0 - rect.y0) / side).floor().max(0.0) * side;
-            while y < area.y1 {
-                let mut x = rect.x0 + ((area.x0 - rect.x0) / side).floor().max(0.0) * side;
-                while x < area.x1 {
-                    painter.image_sharp(tile, Rect::new(x, y, x + side, y + side), 1.0);
-                    x += side;
-                }
-                y += side;
-            }
+            paint_grain(painter, tile, rect);
         }
         painter.shifted(center.x, center.y, |p| {
             p.stroke_path(&self.circles, Stroke::new(1.0), c.line);
@@ -860,9 +866,17 @@ mod tests {
         assert_eq!(a.data_as_u8_slice(), b.data_as_u8_slice());
         let lit = a.data_as_u8_slice().chunks(4).filter(|p| p[3] > 0).count();
         let all = usize::from(GRAIN_TILE).pow(2);
-        assert!(lit > all / 5 && lit < all * 4 / 5, "{lit} из {all}");
-        // Слабое: не больше 4 % чернил.
-        assert!(a.data_as_u8_slice().chunks(4).all(|p| p[3] <= 11));
+        // Каждая пятая точка, как в макете.
+        assert!(lit > all * 3 / 20 && lit < all / 4, "{lit} из {all}");
+        // На листе nigredo точка светлее на 3–4 уровня, не больше.
+        let paper = [0x1e_u8, 0x20, 0x20];
+        for p in a.data_as_u8_slice().chunks(4).filter(|p| p[3] > 0) {
+            for (i, bg) in paper.iter().enumerate() {
+                let out = f64::from(p[i]) + f64::from(*bg) * (1.0 - f64::from(p[3]) / 255.0);
+                let lift = out.round() - f64::from(*bg);
+                assert!((0.0..=4.0).contains(&lift), "точка светлее на {lift}");
+            }
+        }
     }
 
     #[test]

@@ -434,7 +434,8 @@ pub enum Kind {
     },
 }
 
-/// Какие части рисунка `sign` включены (ключи `[art]`).
+/// Какие части рисунка включены (ключи `[art]`): зерно — у всех видов,
+/// остальное — у `sign`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SignParts {
     pub motto: bool,
@@ -508,6 +509,8 @@ pub struct Art {
     marks: Marks,
     /// Вид `sign`: неподвижное, свёрстанное один раз на размер.
     sign: Option<SignArt>,
+    /// Плитка зерна бумаги для прочих видов и чьими чернилами она.
+    grain: Option<(Rgba, Arc<Pixmap>)>,
     /// Время, от которого считать повороты (анимация выключена — стоит).
     pub clock: Option<Duration>,
     /// Последний нарисованный круг и скорость его самой быстрой точки.
@@ -534,6 +537,7 @@ impl Art {
             drawing: None,
             marks: Marks::default(),
             sign: None,
+            grain: None,
             clock: None,
             motion: None,
         }
@@ -646,6 +650,18 @@ impl Art {
         self.ensure(cx, big);
         if matches!(self.drawing.as_ref().map(|d| &d.plan), Some(Plan::Sign(_))) {
             return self.paint_sign(cx, painter, rect, center, big);
+        }
+        // Зерно бумаги — под рисунком любого вида, как у `sign`.
+        if let Kind::Art { parts, .. } = &self.kind
+            && parts.grain
+        {
+            let ink = cx.theme.colors.text;
+            if self.grain.as_ref().is_none_or(|(had, _)| *had != ink) {
+                self.grain = Some((ink, Arc::new(sign::grain_tile(ink))));
+            }
+            if let Some((_, tile)) = &self.grain {
+                sign::paint_grain(painter, tile, rect);
+            }
         }
         let Some(drawing) = &self.drawing else { return };
         // Секунды для поворотов: без анимации — ноль.
