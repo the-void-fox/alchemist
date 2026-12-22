@@ -30,6 +30,9 @@ impl WlrLayerShellHandler for Alchemist {
     }
 
     /// Новая панель или лаунчер. Монитор не назван — тот, что в фокусе.
+    /// Назван, но его уже нет (отключили, пока программа о том не
+    /// узнала), — слой закрывается: на чужом мониторе он вышел бы лишним,
+    /// вторая панель или обои под обоями.
     fn new_layer_surface(
         &mut self,
         surface: WlrLayerSurface,
@@ -37,11 +40,14 @@ impl WlrLayerShellHandler for Alchemist {
         _layer: Layer,
         namespace: String,
     ) {
-        let output = output
-            .as_ref()
-            .and_then(Output::from_resource)
-            .or_else(|| self.focused_output());
+        let output = match &output {
+            Some(named) => {
+                Output::from_resource(named).filter(|o| self.space.outputs().any(|live| live == o))
+            }
+            None => self.focused_output(),
+        };
         let Some(output) = output else {
+            debug!("слой «{namespace}»: монитора нет — закрыт");
             surface.send_close();
             return;
         };
