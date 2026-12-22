@@ -13,7 +13,7 @@ use mercurius::{
     paint::Painter,
     text::{TextStyle, ink_bounds},
     theme::Rgba,
-    widget::{Cx, Grow, Input, Response, Widget},
+    widget::{Cx, Grow, Input, Response, Scroll, Wheel, Widget},
 };
 use parley::Layout;
 use transmutatio::Tween;
@@ -471,7 +471,7 @@ impl Widget for Results {
                     .filter(|&i| Some(i) == self.at(rect, p))?;
                 return Some(Response::Activated(i));
             }
-            Input::Scroll(steps) => {
+            Input::Scroll(Scroll { steps, .. }) => {
                 let max = (self.items.len() as f64 * ROW - rect.height()).max(0.0);
                 let to = (self.scroll.target() + steps * ROW * 2.0).clamp(0.0, max);
                 let motion = cx.motion("results", "scroll", &self.id);
@@ -530,6 +530,9 @@ impl Widget for Results {
     ) -> Option<Response> {
         (request.action == Action::Click && child < self.items.len())
             .then_some(Response::Activated(child))
+    }
+    fn wheel(&self) -> Wheel {
+        Wheel::Own
     }
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self

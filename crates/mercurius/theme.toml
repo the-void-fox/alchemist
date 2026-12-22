@@ -92,6 +92,11 @@ size = 16.0
 #   choice.hover, choice.move           выбор (подсветка переезжает)
 #   progress.move                       полоса
 #   list.scroll                         прокрутка списка
+#   scroll.move                         прокрутка группы (окна настроек)
+#                                       колесом, PageUp/PageDown/Home/End и
+#                                       к виджету, до которого дошёл фокус
+#   scroll.bar                          полоса прокрутки проявляется и, когда
+#                                       крутить перестали, тает
 #   input.hover, input.focus            поле ввода (граница)
 #   launcher.open, launcher.close       лаунчер появляется и прячется
 #   notification.open, notification.close   уведомление появляется и уходит
@@ -149,6 +154,14 @@ duration = 90
 duration = 90
 
 [motion."slider.move"]
+duration = 210
+
+# Прокрутка группы: колесо и клавиши доводят страницу сдвигом, тачпад
+# ведёт её сразу, без анимации. Полоса проявляется и тает перестановкой.
+[motion."scroll.move"]
+duration = 170
+
+[motion."scroll.bar"]
 duration = 210
 
 # Экран блокировки: появляется спокойно, ромбы — щелчком, капля бежит

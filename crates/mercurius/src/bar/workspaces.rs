@@ -10,7 +10,7 @@ use mercurius::{
     paint::Painter,
     text::TextStyle,
     theme::Rgba,
-    widget::{Cx, Grow, Input, Response, Widget, bounds},
+    widget::{Cx, Grow, Input, Response, Scroll, Wheel, Widget, bounds},
 };
 use parley::Layout;
 use serde::Deserialize;
@@ -307,7 +307,7 @@ impl Widget for Workspaces {
                     .filter(|&i| Some(i) == self.at(rect, p))?;
                 return Some(Response::Selected(self.desks[i].number));
             }
-            Input::Scroll(steps) => return Some(Response::Changed(steps)),
+            Input::Scroll(Scroll { steps, .. }) => return Some(Response::Changed(steps)),
         }
         None
     }
@@ -340,6 +340,9 @@ impl Widget for Workspaces {
     ) -> Option<Response> {
         let d = self.desks.get(child)?;
         (request.action == Action::Click).then_some(Response::Selected(d.number))
+    }
+    fn wheel(&self) -> Wheel {
+        Wheel::Value
     }
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self

@@ -8,29 +8,50 @@
 //! Клавиатура: Tab и Shift+Tab ведут фокус по виджетам, которые его берут
 //! (`Widget::focusable`); рамка фокуса видна, пока работают с клавиатуры, и
 //! появляется анимацией `вид.focus`.
+//!
+//! Прокрутка: группа с [`Group::scroll`] показывает окно в своё
+//! содержимое. Колесо и тачпад над ней, PageUp/PageDown/Home/End и фокус,
+//! ушедший за край, крутят её; виджет, уехавший за край, мышь не ловит.
 
 use std::time::Duration;
 
-use accesskit::{Action, ActionRequest, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
+use accesskit::{
+    Action, ActionData, ActionRequest, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate,
+};
 use transmutatio::{Motion, Tween};
 use vello_cpu::kurbo::{Point, Rect};
 
 use crate::{
     dnd::Drag,
     icons::Icons,
-    layout::{self, Group, Item},
+    layout::{self, Group, Item, Placed},
     paint::Painter,
+    scroll::Scroller,
     text::Fonts,
     theme::{Theme, ThemeSource},
-    widget::{Clipboard, Cx, DropTarget, Input, Key, KeyName, PasteTarget, Response, Widget},
+    widget::{
+        Clipboard, Cx, DropTarget, Input, Key, KeyName, PasteTarget, Response, Scroll, Wheel,
+        Widget,
+    },
 };
+
+/// Колесо: за щелчок — столько кеглей текста темы (при 14 — 56 точек, как
+/// в центре уведомлений).
+const WHEEL_LINES: f64 = 4.0;
+/// PageUp и PageDown: на окно без стольких кеглей — чтобы не терять, где
+/// читал.
+const PAGE_KEEP_LINES: f64 = 3.0;
 
 pub struct Ui {
     pub theme: Theme,
     fonts: Fonts,
     icons: Icons,
     widgets: Vec<Box<dyn Widget>>,
+    /// Где виджеты сейчас на экране: с учётом прокрутки.
     rects: Vec<Rect>,
+    /// В каком окне прокрутки виджет виден (вне его — обрезан); `None` —
+    /// не в прокручиваемой группе.
+    clips: Vec<Option<Rect>>,
     /// Ширина виджетов, которые меняют её плавно ([`Widget::smooth_size`]):
     /// едет к той, что они просят. `None` — ещё не мерили.
     widths: Vec<Option<Tween>>,
@@ -38,12 +59,39 @@ pub struct Ui {
     /// каждый кадр.
     resizing: Vec<bool>,
     sizing: bool,
-    /// Ширины доехали: у соседей новые места — дереву диктора тоже.
+    /// Ширины доехали или прокрутка встала: у виджетов новые места —
+    /// дереву диктора тоже.
     moved: bool,
     /// Группы: `groups[0]` — корень, размером с окно.
     groups: Vec<Group>,
     group_rects: Vec<Rect>,
+    group_clips: Vec<Option<Rect>>,
     separators: Vec<Rect>,
+    separator_clips: Vec<Option<Rect>>,
+    /// Где что разложено, пока ничего не прокручено.
+    laid: Placed,
+    /// Прокручиваемые группы ([`Group::scroll`]) по именам: смещение
+    /// переживает пересборку. Не удаляются — пропавшая группа просто не
+    /// `alive`.
+    scrolls: Vec<Scroller>,
+    /// В какой прокрутке (ближайшей) лежит виджет, группа (не считая её
+    /// самой) и разделитель: номер в `scrolls`.
+    widget_scroll: Vec<Option<usize>>,
+    group_scroll: Vec<Option<usize>>,
+    separator_scroll: Vec<Option<usize>>,
+    /// Окно каждой прокрутки, как оно видно сейчас (с обрезкой внешними),
+    /// и на сколько поднято её содержимое вместе с внешними.
+    scroll_views: Vec<(Rect, f64)>,
+    /// Где курсор: колесо крутит группу под ним.
+    pointer_at: Option<Point>,
+    /// Тянут полосу прокрутки `scrolls[i]`, взявшись на стольких точках
+    /// от верха бегунка.
+    bar_drag: Option<(usize, f64)>,
+    /// После раскладки — прокрутить к виджету с этим именем.
+    scroll_to: Option<String>,
+    /// Масштаб монитора с последнего кадра: смещение — целыми пикселями,
+    /// чтобы текст не расплывался.
+    scale: f64,
     /// Куда идут новые виджеты: группы, которые сейчас строятся.
     open: Vec<usize>,
     size: (f64, f64),
@@ -135,13 +183,26 @@ impl Ui {
             icons,
             widgets: Vec::new(),
             rects: Vec::new(),
+            clips: Vec::new(),
             widths: Vec::new(),
             resizing: Vec::new(),
             sizing: false,
             moved: false,
             groups: vec![Group::row()],
             group_rects: Vec::new(),
+            group_clips: Vec::new(),
             separators: Vec::new(),
+            separator_clips: Vec::new(),
+            laid: Placed::default(),
+            scrolls: Vec::new(),
+            widget_scroll: Vec::new(),
+            group_scroll: Vec::new(),
+            separator_scroll: Vec::new(),
+            scroll_views: Vec::new(),
+            pointer_at: None,
+            bar_drag: None,
+            scroll_to: None,
+            scale: 1.0,
             open: vec![0],
             size: (0.0, 0.0),
             hover: None,
@@ -345,6 +406,7 @@ impl Ui {
         drop(dropped);
         self.kept = kept;
         self.rects.clear();
+        self.clips.clear();
         self.widths.clear();
         self.resizing.clear();
         self.rings.clear();
@@ -352,7 +414,10 @@ impl Ui {
         self.groups.truncate(1);
         self.groups[0].items.clear();
         self.group_rects.clear();
+        self.group_clips.clear();
         self.separators.clear();
+        self.separator_clips.clear();
+        // Смещения прокруток остаются: они по именам групп.
         self.open = vec![0];
         self.hover = None;
         self.pressed = None;
@@ -510,11 +575,27 @@ impl Ui {
     }
 
     /// Разложить по группам (см. `layout`), если что-то поменялось или
-    /// чья-то ширина ещё едет.
+    /// чья-то ширина ещё едет, и сдвинуть то, что в прокручиваемых
+    /// группах, на их смещение к `now`.
     fn layout(&mut self, now: Duration) {
-        if !self.stale && !self.sizing {
-            return;
+        let relaid = self.stale || self.sizing;
+        if relaid {
+            self.relayout(now);
+            self.link_scrolls(now);
         }
+        // Без прокручиваемых групп места меняет только раскладка.
+        if relaid || self.scrolls.iter().any(|s| s.alive) {
+            self.place_scrolled(now);
+        }
+        if let Some(id) = self.scroll_to.take()
+            && let Some(i) = self.widgets.iter().position(|w| w.id() == id)
+        {
+            self.scroll_into(i, now);
+            self.place_scrolled(now);
+        }
+    }
+
+    fn relayout(&mut self, now: Duration) {
         self.stale = false;
         let shape = self.theme.shape.clone();
         let size = self.size;
@@ -543,13 +624,111 @@ impl Ui {
             *w = tween.value(now);
         }
         self.moved |= was && !self.sizing;
-        let placed = layout::compute(&self.groups, &sizes, &grows, &shape, size);
-        self.rects = placed.widgets;
-        self.group_rects = placed.groups;
-        self.separators = placed.separators;
+        self.laid = layout::compute(&self.groups, &sizes, &grows, &shape, size);
+    }
+
+    /// После раскладки: кто в какой прокрутке, окна и высоты содержимого.
+    fn link_scrolls(&mut self, now: Duration) {
+        let n = self.groups.len();
+        let mut parent = vec![None; n];
+        let mut widget_group = vec![0; self.widgets.len()];
+        for (g, group) in self.groups.iter().enumerate() {
+            for item in &group.items {
+                match *item {
+                    Item::Widget(i) => widget_group[i] = g,
+                    Item::Group(c) => parent[c] = Some(g),
+                    _ => {}
+                }
+            }
+        }
+        for scroll in &mut self.scrolls {
+            scroll.alive = false;
+        }
+        // Своя прокрутка группы, если она прокручивается.
+        let mut own = vec![None; n];
+        for (g, group) in self.groups.iter().enumerate() {
+            let Some(id) = &group.scroll else { continue };
+            let s = match self.scrolls.iter().position(|s| &s.id == id) {
+                Some(s) => s,
+                None => {
+                    self.scrolls.push(Scroller::new(id));
+                    self.scrolls.len() - 1
+                }
+            };
+            let scroll = &mut self.scrolls[s];
+            scroll.alive = true;
+            scroll.group = g;
+            scroll.view = self.laid.groups.get(g).copied().unwrap_or_default();
+            scroll.content = self.laid.content.get(g).copied().unwrap_or_default();
+            scroll.clamp(now);
+            own[g] = Some(s);
+        }
+        // Ближайшая прокрутка над группой `g`, считая её саму.
+        let inner = |mut g: Option<usize>| {
+            while let Some(at) = g {
+                if own[at].is_some() {
+                    return own[at];
+                }
+                g = parent[at];
+            }
+            None
+        };
+        self.widget_scroll = widget_group.iter().map(|&g| inner(Some(g))).collect();
+        self.group_scroll = (0..n).map(|g| inner(parent[g])).collect();
+        self.separator_scroll = (self.laid.separator_groups.iter())
+            .map(|&g| inner(Some(g)))
+            .collect();
+        for scroll in self.scrolls.iter_mut().filter(|s| s.alive) {
+            scroll.parent = inner(parent[scroll.group]);
+        }
+    }
+
+    /// Смещение к `now` — целыми пикселями монитора.
+    fn snap(&self, offset: f64) -> f64 {
+        (offset * self.scale).round() / self.scale
+    }
+
+    /// Где всё видно сейчас: разложенное, поднятое на смещения прокруток,
+    /// и в каком окне оно обрезано.
+    fn place_scrolled(&mut self, now: Duration) {
+        let n = self.scrolls.len();
+        self.scroll_views.clear();
+        self.scroll_views.resize(n, (Rect::ZERO, 0.0));
+        // Снаружи внутрь: группы нумеруются в порядке постройки, внешняя —
+        // раньше вложенной.
+        let mut order: Vec<usize> = (0..n).filter(|&s| self.scrolls[s].alive).collect();
+        order.sort_by_key(|&s| self.scrolls[s].group);
+        for s in order {
+            let scroll = &self.scrolls[s];
+            let (outer, base) = match scroll.parent {
+                Some(p) => (Some(self.scroll_views[p].0), self.scroll_views[p].1),
+                None => (None, 0.0),
+            };
+            let view = up(scroll.view, base);
+            let view = outer.map_or(view, |o| o.intersect(view));
+            let dy = base + self.snap(scroll.at(now));
+            self.scroll_views[s] = (view, dy);
+        }
+        let views = &self.scroll_views;
+        let shown = |r: Rect, s: Option<usize>| match s {
+            Some(s) => (up(r, views[s].1), Some(views[s].0)),
+            None => (r, None),
+        };
+        let at = |list: &[Option<usize>], i: usize| list.get(i).copied().flatten();
+        (self.rects, self.clips) = (self.laid.widgets.iter().enumerate())
+            .map(|(i, r)| shown(*r, at(&self.widget_scroll, i)))
+            .unzip();
+        (self.group_rects, self.group_clips) = (self.laid.groups.iter().enumerate())
+            .map(|(g, r)| shown(*r, at(&self.group_scroll, g)))
+            .unzip();
+        (self.separators, self.separator_clips) = (self.laid.separators.iter().enumerate())
+            .map(|(i, r)| shown(*r, at(&self.separator_scroll, i)))
+            .unzip();
     }
 
     pub fn paint(&mut self, painter: &mut Painter, now: Duration) {
+        self.scale = painter.scale().max(0.01);
+        self.tick_scrolls(now);
         self.layout(now);
         let shown = self.reveal.value(now).clamp(0.0, 1.0);
         let rise = (1.0 - shown) * self.rise;
@@ -576,48 +755,63 @@ impl Ui {
         }
         let c = &self.theme.colors;
         let radius = self.theme.shape.radius;
-        for (group, rect) in self.groups.iter().zip(&self.group_rects) {
-            if group.card {
-                painter.fill(*rect, radius, c.card);
-                if group.outline {
-                    // Рамка — внутри плашки, точно по пикселям.
-                    let edge = rect.inset(-0.5);
-                    painter.stroke(edge, (radius - 0.5).max(0.0), 1.0, c.line_strong);
+        let groups = self
+            .groups
+            .iter()
+            .zip(&self.group_rects)
+            .zip(&self.group_clips);
+        for ((group, rect), clip) in groups {
+            within(painter, *clip, *rect, |painter| {
+                if group.card {
+                    painter.fill(*rect, radius, c.card);
+                    if group.outline {
+                        // Рамка — внутри плашки, точно по пикселям.
+                        let edge = rect.inset(-0.5);
+                        painter.stroke(edge, (radius - 0.5).max(0.0), 1.0, c.line_strong);
+                    }
                 }
-            }
-            let shown = group.plate_shown(*rect);
-            if shown > 0.0 {
-                painter.fill(*rect, radius, c.card.fade(shown));
-                let edge = rect.inset(-0.5);
-                painter.stroke(edge, (radius - 0.5).max(0.0), 1.0, c.line.fade(shown));
-            }
+                let shown = group.plate_shown(*rect);
+                if shown > 0.0 {
+                    painter.fill(*rect, radius, c.card.fade(shown));
+                    let edge = rect.inset(-0.5);
+                    painter.stroke(edge, (radius - 0.5).max(0.0), 1.0, c.line.fade(shown));
+                }
+            });
         }
-        for line in &self.separators {
-            painter.fill(*line, 0.0, c.separator);
+        for (line, clip) in self.separators.iter().zip(&self.separator_clips) {
+            within(painter, *clip, *line, |p| p.fill(*line, 0.0, c.separator));
         }
         let rects = self.rects.clone();
+        let clips = self.clips.clone();
         // Чья ширина едет — рисуется только в своей ячейке (по высоте — во
         // всю поверхность): к соседям не залезет. И сам знает, что едет.
         let resizing = self.resizing.clone();
         let (mut cx, widgets) = self.cx(now);
-        for ((widget, rect), clip) in widgets.iter_mut().zip(&rects).zip(resizing) {
-            cx.resizing = clip;
-            if clip {
+        let all = widgets.iter_mut().zip(&rects).zip(&clips).zip(resizing);
+        for (((widget, rect), clip), sizing) in all {
+            cx.resizing = sizing;
+            if sizing {
                 let cell = Rect::new(rect.x0, 0.0, rect.x1, h);
+                let cell = clip.map_or(cell, |c| c.intersect(cell));
                 painter.clipped(cell, |p| widget.paint(&mut cx, p, *rect));
             } else {
-                widget.paint(&mut cx, painter, *rect);
+                within(painter, *clip, *rect, |p| widget.paint(&mut cx, p, *rect));
             }
         }
         let focus = self.theme.colors.focus;
-        for ((ring, rect), widget) in self.rings.iter().zip(&rects).zip(&self.widgets) {
+        let rings = self.rings.iter().zip(&rects).zip(&clips).zip(&self.widgets);
+        for (((ring, rect), clip), widget) in rings {
             let shown = ring.value(now);
             if shown > 0.0 && widget.focus_ring() {
                 let mut color = focus;
                 color.0[3] = (f64::from(color.0[3]) * shown).round() as u8;
-                painter.stroke(rect.inflate(2.5, 2.5), radius + 2.5, 2.0, color);
+                let edge = rect.inflate(2.5, 2.5);
+                within(painter, *clip, edge, |p| {
+                    p.stroke(edge, radius + 2.5, 2.0, color);
+                });
             }
         }
+        self.paint_bars(painter, now);
         let soft = self.theme.colors.separator;
         match self.frame {
             Frame::None => {}
@@ -630,15 +824,64 @@ impl Ui {
         }
     }
 
-    /// Анимация ширины кончилась с прошлого вопроса: виджеты стоят на
-    /// новых местах — дерево диктора пора обновить. Спрашивает `shell`
-    /// после кадра.
+    /// Полосы прокрутки: тонкая черта `line` у правого края группы, пока
+    /// крутят; под мышью — `line-strong`.
+    fn paint_bars(&self, painter: &mut Painter, now: Duration) {
+        let c = &self.theme.colors;
+        for (s, scroll) in self.scrolls.iter().enumerate() {
+            let shown = scroll.bar.value(now).clamp(0.0, 1.0);
+            if !scroll.alive || shown <= 0.0 {
+                continue;
+            }
+            let (view, _) = self.scroll_views[s];
+            let Some(thumb) = scroll.thumb(view, now) else {
+                continue;
+            };
+            let color = if scroll.hover { c.line_strong } else { c.line };
+            painter.clipped(view, |p| {
+                p.fill(thumb, Scroller::bar_radius(), color.fade(shown));
+            });
+        }
+    }
+
+    /// Анимация ширины кончилась или прокрутка встала с прошлого вопроса:
+    /// виджеты стоят на новых местах — дерево диктора пора обновить.
+    /// Спрашивает `shell` после кадра.
     pub(crate) fn take_moved(&mut self) -> bool {
         std::mem::take(&mut self.moved)
     }
 
+    /// Полосы прокрутки, что отстояли своё, начинают таять.
+    fn tick_scrolls(&mut self, now: Duration) {
+        for scroll in &mut self.scrolls {
+            if scroll.hold.is_some() {
+                let motion = self.theme.motion("scroll", "bar", &scroll.id);
+                scroll.tick(&motion, now);
+            }
+        }
+    }
+
+    /// Когда поверхности понадобится кадр, хотя сейчас ничего не движется:
+    /// полоса прокрутки отстояла и начинает таять. `shell` заводит на это
+    /// мгновение таймер — до него кадров нет.
+    pub(crate) fn wake_at(&self) -> Option<Duration> {
+        (self.scrolls.iter())
+            .filter(|s| s.alive)
+            .filter_map(|s| s.hold)
+            .min()
+    }
+
     pub fn animating(&mut self, now: Duration) -> bool {
+        self.tick_scrolls(now);
         let mut any = false;
+        for scroll in &mut self.scrolls {
+            let moving = scroll.moving(now);
+            if !moving && !scroll.settled {
+                scroll.settled = true;
+                self.moved = true;
+            }
+            any |= moving | scroll.bar.moving(now);
+        }
         for widget in &mut self.widgets {
             any |= widget.animating(now);
         }
@@ -656,8 +899,189 @@ impl Ui {
         (self.groups.iter().zip(&self.group_rects)).any(|(g, r)| g.card && r.contains(pos))
     }
 
+    /// Виджет под точкой: только его видимая часть — уехавший за край
+    /// прокрутки мышь не ловит.
     fn at(&self, pos: Point) -> Option<usize> {
-        self.rects.iter().position(|r| r.contains(pos))
+        (self.rects.iter().zip(&self.clips))
+            .position(|(r, clip)| r.contains(pos) && clip.is_none_or(|c| c.contains(pos)))
+    }
+
+    /// Самая вложенная прокручиваемая группа, окно которой под точкой.
+    fn scroll_under(&self, pos: Point) -> Option<usize> {
+        (0..self.scrolls.len())
+            .filter(|&s| self.scrolls[s].alive && self.scroll_views[s].0.contains(pos))
+            .max_by_key(|&s| self.scrolls[s].group)
+    }
+
+    /// От прокрутки `s` наружу — первая, которой есть куда крутить.
+    fn scrollable(&self, mut s: Option<usize>) -> Option<usize> {
+        while let Some(at) = s {
+            if self.scrolls[at].max() > 0.0 {
+                return Some(at);
+            }
+            s = self.scrolls[at].parent;
+        }
+        None
+    }
+
+    /// Виджет `i` лежит в прокрутке `s` (или во вложенной в неё).
+    fn inside(&self, i: usize, s: usize) -> bool {
+        let mut at = self.widget_scroll.get(i).copied().flatten();
+        while let Some(x) = at {
+            if x == s {
+                return true;
+            }
+            at = self.scrolls[x].parent;
+        }
+        false
+    }
+
+    /// Полоса прокрутки под точкой — за неё берётся мышь.
+    fn grip_at(&self, pos: Point) -> Option<usize> {
+        (0..self.scrolls.len())
+            .filter(|&s| self.scrolls[s].alive)
+            .filter(|&s| {
+                let (view, _) = self.scroll_views[s];
+                (self.scrolls[s].grip(view)).is_some_and(|g| g.contains(pos))
+            })
+            .max_by_key(|&s| self.scrolls[s].group)
+    }
+
+    /// Прокрутить `s` к `to`: колесом и клавишами — анимацией
+    /// `scroll.move`, тачпадом и полосой — сразу. Полоса показывается.
+    fn scroll_go(&mut self, s: usize, to: f64, smooth: bool, now: Duration) -> bool {
+        let id = &self.scrolls[s].id;
+        let motion = self.theme.motion("scroll", "move", id);
+        let bar = self.theme.motion("scroll", "bar", id);
+        let scroll = &mut self.scrolls[s];
+        let moved = scroll.go(to, smooth.then_some(&motion), now);
+        let until = if smooth && moved {
+            now + motion.length()
+        } else {
+            now
+        };
+        if scroll.max() > 0.0 {
+            scroll.poke(until, &bar, now);
+        }
+        self.place_scrolled(now);
+        moved
+    }
+
+    /// Колесо или тачпад над прокручиваемой группой: крутят её, если
+    /// виджет под курсором не берёт колесо себе ([`Widget::wheel`]).
+    /// `true` — колесо ушло группе.
+    fn wheel(&mut self, scroll: Scroll, now: Duration, out: &mut Vec<(String, Response)>) -> bool {
+        let Some(p) = self.pointer_at else {
+            return false;
+        };
+        let Some(under) = self.scroll_under(p) else {
+            return false;
+        };
+        if let Some(i) = self.pressed.or_else(|| self.at(p))
+            && self.inside(i, under)
+        {
+            let takes = match self.widgets[i].wheel() {
+                Wheel::Pass => false,
+                Wheel::Value => self.focused == Some(i),
+                Wheel::Own => true,
+            };
+            if takes {
+                return false;
+            }
+        }
+        let Some(s) = self.scrollable(Some(under)) else {
+            // Крутить нечего, а ползунку без фокуса колесо не отдаём:
+            // поведение не зависит от того, влезло ли содержимое.
+            self.pointer_changed = false;
+            return true;
+        };
+        let step = f64::from(self.theme.font.size) * WHEEL_LINES;
+        let (to, smooth) = match scroll.pixels {
+            Some(px) => (self.scrolls[s].target() + px, false),
+            None => (self.scrolls[s].target() + scroll.steps * step, true),
+        };
+        let moved = self.scroll_go(s, to, smooth, now);
+        // Содержимое уехало из-под курсора: подсветку — тому, кто под ним
+        // теперь. Пока страница едет колесом, подсветки нет, до движения
+        // мыши.
+        if moved && self.pressed.is_none() {
+            let now_under = if smooth { None } else { self.at(p) };
+            if self.hover != now_under {
+                if let Some(old) = self.hover.take() {
+                    self.send(old, Input::Leave, now, out);
+                }
+                if let Some(new) = now_under {
+                    self.hover = Some(new);
+                    self.send(new, Input::Enter(p), now, out);
+                }
+            }
+        }
+        true
+    }
+
+    /// Мышь у полосы прокрутки: подсветить её, тянуть. `true` — событие
+    /// досталось полосе, виджетам его не слать.
+    fn bar_pointer(&mut self, input: Input, now: Duration) -> bool {
+        if let Some((s, grab)) = self.bar_drag {
+            let motion = self.theme.motion("scroll", "bar", &self.scrolls[s].id);
+            match input {
+                Input::Enter(p) | Input::Move(p) => {
+                    let (view, _) = self.scroll_views[s];
+                    if self.scrolls[s].drag_to(view, p.y - grab, now) {
+                        self.place_scrolled(now);
+                    }
+                    self.pointer_changed = true;
+                    return true;
+                }
+                Input::Release(p) => {
+                    self.bar_drag = None;
+                    let over = self.grip_at(p) == Some(s);
+                    self.scrolls[s].set_hover(over, &motion, now);
+                    self.pointer_changed = true;
+                    return true;
+                }
+                Input::Leave => {
+                    self.bar_drag = None;
+                    self.scrolls[s].set_hover(false, &motion, now);
+                    self.pointer_changed = true;
+                    return false;
+                }
+                Input::Press(_) => return true,
+                Input::Scroll(_) => return false,
+            }
+        }
+        let over = match input {
+            Input::Enter(p) | Input::Move(p) | Input::Press(p) => self.grip_at(p),
+            Input::Leave => None,
+            Input::Release(_) | Input::Scroll(_) => return false,
+        };
+        for s in 0..self.scrolls.len() {
+            let hover = over == Some(s);
+            if self.scrolls[s].hover != hover {
+                let motion = self.theme.motion("scroll", "bar", &self.scrolls[s].id);
+                self.scrolls[s].set_hover(hover, &motion, now);
+                self.pointer_changed = true;
+            }
+        }
+        if let (Input::Press(p), Some(s)) = (input, over) {
+            let (view, _) = self.scroll_views[s];
+            let Some(thumb) = self.scrolls[s].thumb(view, now) else {
+                return false;
+            };
+            // Щелчок мимо бегунка — бегунок серединой под курсор.
+            let grab = if (thumb.y0..thumb.y1).contains(&p.y) {
+                p.y - thumb.y0
+            } else {
+                thumb.height() / 2.0
+            };
+            if self.scrolls[s].drag_to(view, p.y - grab, now) {
+                self.place_scrolled(now);
+            }
+            self.bar_drag = Some((s, grab));
+            self.pointer_changed = true;
+            return true;
+        }
+        false
     }
 
     /// Мышь: кому что досталось. Нажатый виджет получает движение и отпускание,
@@ -671,6 +1095,21 @@ impl Ui {
             input,
             Input::Press(_) | Input::Release(_) | Input::Scroll(_)
         );
+        match input {
+            Input::Enter(p) | Input::Move(p) | Input::Press(p) | Input::Release(p) => {
+                self.pointer_at = Some(p);
+            }
+            Input::Leave => self.pointer_at = None,
+            Input::Scroll(_) => {}
+        }
+        if self.bar_pointer(input, now) {
+            return out;
+        }
+        if let Input::Scroll(scroll) = input
+            && self.wheel(scroll, now, &mut out)
+        {
+            return out;
+        }
         // Курсор ушёл с окна. Пока кнопка нажата, так бывает, только если
         // мышь забрал композитор (началось перетаскивание): нажатие кончилось.
         if input == Input::Leave {
@@ -691,7 +1130,7 @@ impl Ui {
                 self.pressed.or_else(|| self.at(p))
             }
             Input::Leave => None,
-            Input::Scroll(_) => self.hover,
+            Input::Scroll(_) => (self.hover).or_else(|| self.pointer_at.and_then(|p| self.at(p))),
         };
         // Сменился виджет под курсором: старому — Leave, новому — Enter.
         if !matches!(input, Input::Scroll(_)) && self.pressed.is_none() && target != self.hover {
@@ -764,12 +1203,36 @@ impl Ui {
         root.set_label(self.title.clone());
         let mut nodes = Vec::with_capacity(self.widgets.len() + 1);
         let mut children = Vec::with_capacity(self.widgets.len());
+        // Виджеты прокручиваемой группы — дети её узла, а он — там, где
+        // её первый виджет.
+        let mut scroll_children = vec![Vec::new(); self.scrolls.len()];
+        let mut listed = vec![false; self.scrolls.len()];
         for (i, (widget, rect)) in self.widgets.iter().zip(&self.rects).enumerate() {
             let id = widget_node(i);
-            children.push(id);
+            let scroll = self.widget_scroll.get(i).copied().flatten();
+            match scroll {
+                None => children.push(id),
+                Some(s) => {
+                    scroll_children[s].push(id);
+                    let mut at = s;
+                    while !listed[at] {
+                        listed[at] = true;
+                        match self.scrolls[at].parent {
+                            Some(p) => {
+                                scroll_children[p].push(scroll_node(at));
+                                at = p;
+                            }
+                            None => children.push(scroll_node(at)),
+                        }
+                    }
+                }
+            }
             let mut node = widget.access(*rect);
             if widget.focusable() {
                 node.add_action(Action::Focus);
+            }
+            if scroll.is_some() {
+                node.add_action(Action::ScrollIntoView);
             }
             let parts = widget.access_children(*rect);
             if !parts.is_empty() {
@@ -790,6 +1253,25 @@ impl Ui {
                     .map(|(j, n)| (part_node(i, j), n)),
             );
         }
+        for (s, kids) in scroll_children.into_iter().enumerate() {
+            if !listed[s] {
+                continue;
+            }
+            let scroll = &self.scrolls[s];
+            let mut node = Node::new(Role::ScrollView);
+            node.set_bounds(crate::widget::bounds(self.scroll_views[s].0));
+            node.set_clips_children();
+            node.set_scroll_y(scroll.at(now));
+            node.set_scroll_y_min(0.0);
+            node.set_scroll_y_max(scroll.max());
+            if scroll.max() > 0.0 {
+                node.add_action(Action::ScrollUp);
+                node.add_action(Action::ScrollDown);
+                node.add_action(Action::SetScrollOffset);
+            }
+            node.set_children(kids);
+            nodes.push((scroll_node(s), node));
+        }
         root.set_children(children);
         nodes.push((NodeId(0), root));
         let mut tree = TreeInfo::new(NodeId(0));
@@ -809,7 +1291,16 @@ impl Ui {
         request: &ActionRequest,
         now: Duration,
     ) -> Option<(String, Response)> {
+        if let Some(s) = scroll_target(request.target_node) {
+            self.scroll_action(s, request, now);
+            return None;
+        }
         let (i, part) = node_target(request.target_node)?;
+        if request.action == Action::ScrollIntoView && part.is_none() {
+            self.layout(now);
+            self.scroll_into(i, now);
+            return None;
+        }
         if let Some(j) = part {
             let (mut cx, widgets) = self.cx(now);
             let widget = widgets.get_mut(i)?;
@@ -821,6 +1312,8 @@ impl Ui {
             if self.widgets.get(i)?.focusable() {
                 self.focus_visible = true;
                 self.set_focus(Some(i), now);
+                self.layout(now);
+                self.scroll_into(i, now);
             }
             return None;
         }
@@ -830,6 +1323,22 @@ impl Ui {
         Some((widget.id().to_owned(), response))
     }
 
+    /// Просьба диктора к прокручиваемой группе: на страницу, на место.
+    fn scroll_action(&mut self, s: usize, request: &ActionRequest, now: Duration) {
+        self.layout(now);
+        let Some(scroll) = self.scrolls.get(s).filter(|s| s.alive) else {
+            return;
+        };
+        let page = scroll.view.height() * 0.9;
+        let to = match (request.action, &request.data) {
+            (Action::ScrollDown, _) => scroll.target() + page,
+            (Action::ScrollUp, _) => scroll.target() - page,
+            (Action::SetScrollOffset, Some(ActionData::SetScrollOffset(p))) => p.y,
+            _ => return,
+        };
+        self.scroll_go(s, to, true, now);
+    }
+
     /// Фокус клавиатуры — виджету с именем `id`, когда у поверхности будет
     /// клавиатура (поле поиска лаунчера). Рамки фокуса не видно, пока не
     /// нажмут Tab.
@@ -837,7 +1346,106 @@ impl Ui {
         let found = self.widgets.iter().position(|w| w.id() == id);
         if found.is_some() {
             self.set_focus(found, now);
+            self.scroll_to = Some(id.into());
         }
+    }
+
+    /// Прокрутить так, чтобы виджет `id` был виден (после ближайшей
+    /// раскладки: его может ещё не быть — окно пересобирается).
+    pub fn scroll_into_view(&mut self, id: &str) {
+        self.scroll_to = Some(id.into());
+    }
+
+    /// Прокручиваемую группу `group` — сразу в начало: сменилась страница.
+    pub fn scroll_reset(&mut self, group: &str) {
+        if let Some(scroll) = self.scrolls.iter_mut().find(|s| s.id == group) {
+            scroll.reset();
+        }
+    }
+
+    /// На сколько точек прокручена группа `group` (куда едет, если ещё
+    /// едет).
+    pub fn scrolled(&self, group: &str) -> f64 {
+        (self.scrolls.iter())
+            .find(|s| s.id == group)
+            .map_or(0.0, Scroller::target)
+    }
+
+    /// Прокрутить так, чтобы виджет `i` был виден с запасом; во вложенных
+    /// прокрутках — каждую, изнутри наружу.
+    fn scroll_into(&mut self, i: usize, now: Duration) {
+        let (Some(mut s), Some(&rect)) = (
+            self.widget_scroll.get(i).copied().flatten(),
+            self.laid.widgets.get(i),
+        ) else {
+            return;
+        };
+        let margin = self.theme.shape.padding * 2.0;
+        let mut want = rect;
+        loop {
+            let scroll = &self.scrolls[s];
+            let (view, at) = (scroll.view, scroll.target());
+            let mut to = at;
+            if want.y1 + margin > view.y1 + at {
+                to = want.y1 + margin - view.y1;
+            }
+            // Выше окна — верх главнее низа.
+            if want.y0 - margin < view.y0 + to {
+                to = want.y0 - margin - view.y0;
+            }
+            if to.clamp(0.0, scroll.max()) != at {
+                self.scroll_go(s, to, true, now);
+            }
+            let scroll = &self.scrolls[s];
+            want = up(want, scroll.target()).intersect(view);
+            match scroll.parent {
+                Some(p) => s = p,
+                None => break,
+            }
+        }
+    }
+
+    /// PageUp, PageDown, Home и End листают прокручиваемую группу, если
+    /// виджет в фокусе не берёт их себе ([`Widget::takes_key`]). Какую:
+    /// где фокус, иначе под курсором, иначе первую, которой есть куда.
+    fn page_key(&mut self, key: &Key, now: Duration) -> bool {
+        if key.mods.ctrl || key.mods.alt || key.mods.logo {
+            return false;
+        }
+        if !matches!(
+            key.name,
+            KeyName::PageUp | KeyName::PageDown | KeyName::Home | KeyName::End
+        ) {
+            return false;
+        }
+        if self.focused.is_some_and(|i| self.widgets[i].takes_key(key)) {
+            return false;
+        }
+        let by_focus = self
+            .focused
+            .and_then(|i| self.widget_scroll.get(i).copied().flatten());
+        let by_pointer = self.pointer_at.and_then(|p| self.scroll_under(p));
+        let first = (0..self.scrolls.len())
+            .filter(|&s| self.scrolls[s].alive && self.scrolls[s].max() > 0.0)
+            .min_by_key(|&s| self.scrolls[s].group);
+        let Some(s) = (self.scrollable(by_focus))
+            .or_else(|| self.scrollable(by_pointer))
+            .or(first)
+        else {
+            return false;
+        };
+        let scroll = &self.scrolls[s];
+        let height = scroll.view.height();
+        let keep = f64::from(self.theme.font.size) * PAGE_KEEP_LINES;
+        let page = (height - keep).max(height / 2.0);
+        let to = match key.name {
+            KeyName::PageDown => scroll.target() + page,
+            KeyName::PageUp => scroll.target() - page,
+            KeyName::Home => 0.0,
+            _ => scroll.max(),
+        };
+        self.scroll_go(s, to, true, now);
+        true
     }
 
     /// Фокус клавиатуры — виджету `focus` (или никому).
@@ -894,6 +1502,7 @@ impl Ui {
             (Some(at), true) => (at + order.len() - 1) % order.len(),
         };
         self.set_focus(Some(order[next]), now);
+        self.scroll_into(order[next], now);
     }
 
     /// Клавиша: Tab и Shift+Tab ведут фокус, остальное — виджету в фокусе.
@@ -905,6 +1514,9 @@ impl Ui {
             return Vec::new();
         }
         self.refocus(now);
+        if self.page_key(key, now) {
+            return Vec::new();
+        }
         let Some(i) = self.focused else {
             return Vec::new();
         };
@@ -1015,10 +1627,57 @@ impl Ui {
     }
 }
 
+/// `rect`, поднятый на `dy` точек.
+fn up(rect: Rect, dy: f64) -> Rect {
+    Rect::new(rect.x0, rect.y0 - dy, rect.x1, rect.y1 - dy)
+}
+
+/// Нарисовать `draw` с обрезкой по `clip`: не видно вовсе — не рисовать,
+/// видно целиком — без обрезки (она недёшева). `bounds` — где рисует
+/// `draw`; чуть за ним — тень и рамка фокуса.
+fn within(
+    painter: &mut Painter,
+    clip: Option<Rect>,
+    bounds: Rect,
+    draw: impl FnOnce(&mut Painter),
+) {
+    let Some(clip) = clip else {
+        return draw(painter);
+    };
+    let reach = bounds.inflate(4.0, 4.0);
+    let apart =
+        reach.x1 <= clip.x0 || reach.x0 >= clip.x1 || reach.y1 <= clip.y0 || reach.y0 >= clip.y1;
+    let inside =
+        reach.x0 >= clip.x0 && reach.x1 <= clip.x1 && reach.y0 >= clip.y0 && reach.y1 <= clip.y1;
+    if apart {
+        return;
+    }
+    if inside {
+        draw(painter);
+    } else {
+        painter.clipped(clip, draw);
+    }
+}
+
 /// Узлы диктора: 0 — окно, виджет `i` — `i + 1`, часть `j` виджета `i` —
-/// `(i + 1) << 32 | (j + 1)`.
+/// `(i + 1) << 32 | (j + 1)`, прокручиваемая группа `s` — [`SCROLL_NODE`]
+/// и `s + 1`.
 fn widget_node(i: usize) -> NodeId {
     NodeId(i as u64 + 1)
+}
+
+/// Старший бит — узел прокручиваемой группы.
+const SCROLL_NODE: u64 = 1 << 63;
+
+fn scroll_node(s: usize) -> NodeId {
+    NodeId(SCROLL_NODE | (s as u64 + 1))
+}
+
+fn scroll_target(node: NodeId) -> Option<usize> {
+    if node.0 & SCROLL_NODE == 0 {
+        return None;
+    }
+    usize::try_from((node.0 & !SCROLL_NODE).checked_sub(1)?).ok()
 }
 
 fn part_node(i: usize, j: usize) -> NodeId {
@@ -1027,6 +1686,9 @@ fn part_node(i: usize, j: usize) -> NodeId {
 
 /// Чей узел: виджет и, если это его часть, её номер.
 fn node_target(node: NodeId) -> Option<(usize, Option<usize>)> {
+    if scroll_target(node).is_some() {
+        return None;
+    }
     let high = node.0 >> 32;
     let low = node.0 & 0xffff_ffff;
     if high == 0 {
@@ -1040,6 +1702,7 @@ fn node_target(node: NodeId) -> Option<(usize, Option<usize>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scroll::BAR_HOLD;
     use crate::widget::Mods;
     use crate::widgets::{Button, Label, Slider};
     use accesskit::{Action, ActionRequest, NodeId, Role, TreeId};
@@ -1213,7 +1876,7 @@ mod tests {
         // Колесо вниз — тише.
         let p = center(&mut ui, 1);
         ui.pointer(Input::Enter(p), 4 * MS);
-        let out = ui.pointer(Input::Scroll(2.0), 5 * MS);
+        let out = ui.pointer(Input::Scroll(Scroll::wheel(2.0)), 5 * MS);
         let Some((_, Response::Changed(v))) = out.first() else {
             panic!("колесо ничего не поменяло: {out:?}");
         };
@@ -1446,5 +2109,311 @@ mod tests {
             0,
             "первый кадр — целиком"
         );
+    }
+
+    /// Кнопки `b0`…`b19` и ползунок `s` после `b10` — в прокручиваемой
+    /// колонке под заголовком.
+    fn fill_page(ui: &mut Ui) {
+        ui.push(Label::new("head", "Заголовок"));
+        ui.group(Group::column().grow().scroll("page"), |ui| {
+            for i in 0..20 {
+                ui.push(Button::new(&format!("b{i}"), "Кнопка"));
+                if i == 10 {
+                    ui.push(Slider::new("s", "Громкость", 0.5));
+                }
+            }
+        });
+    }
+
+    /// Окно 300×200 с [`fill_page`].
+    fn page() -> Ui {
+        let mut ui = Ui::new(Theme::default(), "test").root(Group::column());
+        fill_page(&mut ui);
+        ui.resize(300.0, 200.0);
+        ui.layout(Duration::ZERO);
+        ui
+    }
+
+    fn index(ui: &Ui, id: &str) -> usize {
+        ui.widgets.iter().position(|w| w.id() == id).unwrap()
+    }
+
+    /// Окно прокручиваемой группы на экране.
+    fn view(ui: &Ui) -> Rect {
+        ui.scroll_views[0].0
+    }
+
+    fn wheel(steps: f64) -> Input {
+        Input::Scroll(Scroll::wheel(steps))
+    }
+
+    fn inside(outer: Rect, inner: Rect) -> bool {
+        inner.x0 >= outer.x0 && inner.x1 <= outer.x1 && inner.y0 >= outer.y0 && inner.y1 <= outer.y1
+    }
+
+    #[test]
+    fn scroll_group_clips_and_the_wheel_stops_at_the_edge() {
+        let mut ui = page();
+        let view = view(&ui);
+        let max = ui.scrolls[0].max();
+        assert!(max > 100.0, "содержимое выше окна: {max}");
+        // Нижние кнопки — за краем окна и обрезаны им; заголовок не крутится.
+        let last = index(&ui, "b19");
+        assert!(ui.rects[last].y0 > view.y1, "{:?}", ui.rects[last]);
+        assert_eq!(ui.clips[last], Some(view));
+        assert_eq!(ui.clips[index(&ui, "head")], None);
+        let first = ui.rects[index(&ui, "b0")];
+
+        let p = view.center();
+        ui.pointer(Input::Enter(p), Duration::ZERO);
+        let out = ui.pointer(wheel(1.0), MS);
+        assert!(out.iter().all(|(id, _)| id != "s"), "{out:?}");
+        let step = f64::from(ui.theme.font.size) * WHEEL_LINES;
+        assert_eq!(ui.scrolled("page"), step);
+        // Едет плавно и доезжает ровно.
+        let length = ui.theme.motion("scroll", "move", "page").length();
+        assert!(ui.animating(MS + length / 2));
+        ui.layout(MS + length / 2);
+        let mid = first.y0 - ui.rects[index(&ui, "b0")].y0;
+        assert!(mid > 0.0 && mid < step, "на середине — {mid}");
+        let t = MS + length;
+        ui.layout(t);
+        assert_eq!(ui.rects[index(&ui, "b0")].y0, first.y0 - step);
+        assert_eq!(ui.rects[index(&ui, "head")].y0, ui.laid.widgets[0].y0);
+
+        // Крутим дальше края — до края и ни точкой дальше.
+        for i in 0..100 {
+            ui.pointer(wheel(3.0), t + i * MS);
+        }
+        assert_eq!(ui.scrolled("page"), max);
+        let end = t + Duration::from_secs(1);
+        ui.layout(end);
+        assert_eq!(ui.rects[last].y1, view.y1, "последняя — у нижнего края");
+        ui.pointer(wheel(-1000.0), end);
+        assert_eq!(ui.scrolled("page"), 0.0);
+    }
+
+    #[test]
+    fn touchpad_scrolls_at_once() {
+        let mut ui = page();
+        ui.pointer(Input::Enter(view(&ui).center()), Duration::ZERO);
+        let first = ui.rects[index(&ui, "b0")];
+        ui.pointer(Input::Scroll(Scroll::touch(30.0)), MS);
+        assert_eq!(ui.scrolled("page"), 30.0);
+        assert!(!ui.scrolls[0].moving(MS), "без анимации");
+        assert_eq!(ui.rects[index(&ui, "b0")].y0, first.y0 - 30.0);
+    }
+
+    #[test]
+    fn scrolled_away_widget_does_not_take_the_mouse() {
+        let mut ui = page();
+        let view = view(&ui);
+        let b0 = index(&ui, "b0");
+        ui.pointer(Input::Enter(view.center()), Duration::ZERO);
+        let lift = ui.rects[b0].height() + 10.0;
+        ui.pointer(Input::Scroll(Scroll::touch(lift)), Duration::ZERO);
+        // Кнопка уехала за верхний край: там её не нажать.
+        let gone = ui.rects[b0].center();
+        assert!(gone.y < view.y0);
+        ui.pointer(Input::Move(gone), MS);
+        ui.pointer(Input::Press(gone), MS);
+        let out = ui.pointer(Input::Release(gone), 2 * MS);
+        assert!(out.iter().all(|(id, _)| id != "b0"), "{out:?}");
+        // А видимая нажимается там, где её видно сейчас.
+        let b3 = index(&ui, "b3");
+        let p = ui.rects[b3].center();
+        assert!(view.contains(p));
+        ui.pointer(Input::Move(p), 3 * MS);
+        ui.pointer(Input::Press(p), 3 * MS);
+        let out = ui.pointer(Input::Release(p), 4 * MS);
+        assert_eq!(out, vec![("b3".to_string(), Response::Clicked)]);
+    }
+
+    #[test]
+    fn tab_scrolls_to_the_hidden_widget() {
+        let mut ui = page();
+        ui.keyboard_focus(true, Duration::ZERO);
+        // Shift+Tab с самого начала — на последнюю кнопку, она за краем.
+        ui.key(&Key::new(KeyName::Tab).with(Mods::SHIFT), MS);
+        assert_eq!(ui.focused_id(), Some("b19"));
+        assert_eq!(ui.scrolled("page"), ui.scrolls[0].max());
+        let later = Duration::from_secs(1);
+        ui.layout(later);
+        assert!(inside(view(&ui), ui.rects[index(&ui, "b19")]));
+        // Дальше по кругу — на первую: обратно наверх.
+        ui.key(&key(KeyName::Tab), later);
+        assert_eq!(ui.focused_id(), Some("b0"));
+        assert_eq!(ui.scrolled("page"), 0.0);
+        // Видимая и так — прокрутка стоит.
+        ui.key(&key(KeyName::Tab), later);
+        assert_eq!(ui.focused_id(), Some("b1"));
+        assert_eq!(ui.scrolled("page"), 0.0);
+    }
+
+    #[test]
+    fn slider_without_focus_lets_the_page_scroll() {
+        let mut ui = page();
+        let s = index(&ui, "s");
+        ui.scroll_into_view("s");
+        ui.layout(Duration::ZERO);
+        let t = Duration::from_secs(1);
+        ui.layout(t);
+        let p = ui.rects[s].center();
+        assert!(view(&ui).contains(p), "ползунок в виду");
+        ui.pointer(Input::Enter(p), t);
+        let before = ui.scrolled("page");
+        let out = ui.pointer(wheel(1.0), t);
+        assert!(out.iter().all(|(id, _)| id != "s"), "{out:?}");
+        assert_ne!(ui.scrolled("page"), before, "страница поехала");
+        assert_eq!(ui.get_mut::<Slider>("s").unwrap().value(), 0.5);
+
+        // В фокусе — колесо ему, страница стоит.
+        ui.keyboard_focus(true, t);
+        ui.focus_widget("s", t);
+        let t = t + Duration::from_secs(1);
+        ui.layout(t);
+        let p = ui.rects[s].center();
+        ui.pointer(Input::Move(p), t);
+        let before = ui.scrolled("page");
+        let out = ui.pointer(wheel(1.0), t);
+        assert_eq!(out, vec![("s".to_string(), Response::Changed(0.45))]);
+        assert_eq!(ui.scrolled("page"), before);
+    }
+
+    #[test]
+    fn page_keys_scroll_unless_the_focused_one_takes_them() {
+        let mut ui = page();
+        ui.keyboard_focus(true, Duration::ZERO);
+        let (height, max) = (ui.scrolls[0].view.height(), ui.scrolls[0].max());
+        ui.key(&key(KeyName::PageDown), Duration::ZERO);
+        let page = ui.scrolled("page");
+        assert!(page >= height / 2.0 && page < height, "{page} при {height}");
+        ui.key(&key(KeyName::End), MS);
+        assert_eq!(ui.scrolled("page"), max);
+        ui.key(&key(KeyName::PageUp), MS);
+        assert_eq!(ui.scrolled("page"), max - page);
+        ui.key(&key(KeyName::Home), MS);
+        assert_eq!(ui.scrolled("page"), 0.0);
+
+        // Ползунок в фокусе: End — ему.
+        ui.focus_widget("s", MS);
+        let t = Duration::from_secs(1);
+        ui.layout(t);
+        let before = ui.scrolled("page");
+        let out = ui.key(&key(KeyName::End), t);
+        assert_eq!(out, vec![("s".to_string(), Response::Changed(1.0))]);
+        assert_eq!(ui.scrolled("page"), before);
+        // А кнопка их не берёт.
+        ui.focus_widget("b12", t);
+        ui.layout(t);
+        ui.key(&key(KeyName::Home), t);
+        assert_eq!(ui.scrolled("page"), 0.0);
+    }
+
+    #[test]
+    fn rebuild_keeps_the_offset_and_reset_drops_it() {
+        let mut ui = page();
+        ui.pointer(Input::Enter(view(&ui).center()), Duration::ZERO);
+        ui.pointer(Input::Scroll(Scroll::touch(50.0)), Duration::ZERO);
+        let b5 = ui.rects[index(&ui, "b5")];
+        ui.rebuild(&[], MS, fill_page);
+        ui.layout(MS);
+        assert_eq!(ui.scrolled("page"), 50.0);
+        assert_eq!(ui.rects[index(&ui, "b5")], b5);
+        ui.scroll_reset("page");
+        ui.layout(MS);
+        assert_eq!(ui.scrolled("page"), 0.0);
+        assert_eq!(ui.rects[index(&ui, "b5")].y0, b5.y0 + 50.0);
+    }
+
+    /// Цвет пикселя `at` в кадре `now`.
+    fn pixel(ui: &mut Ui, at: Point, now: Duration) -> [u8; 4] {
+        let mut painter = Painter::new();
+        painter.begin(300, 200, 1.0);
+        ui.paint(&mut painter, now);
+        let mut buffer = vec![0; 300 * 200 * 4];
+        painter.finish(&mut buffer);
+        let i = (at.y as usize * 300 + at.x as usize) * 4;
+        buffer[i..i + 4].try_into().unwrap()
+    }
+
+    #[test]
+    fn bar_shows_while_scrolling_then_fades_without_idle_frames() {
+        let mut ui = page();
+        let bg = pixel(&mut ui, Point::new(289.0, 100.0), Duration::ZERO);
+        ui.pointer(Input::Enter(view(&ui).center()), Duration::ZERO);
+        ui.pointer(wheel(1.0), Duration::ZERO);
+        let length = ui.theme.motion("scroll", "move", "page").length();
+        let fade = ui.theme.motion("scroll", "bar", "page").length();
+        let shown = length.max(fade);
+        let thumb = ui.scrolls[0].thumb(view(&ui), shown).unwrap();
+        assert_ne!(pixel(&mut ui, thumb.center(), shown), bg, "полоса видна");
+        // Доехала — полоса стоит, кадров нет; таять её разбудит таймер.
+        let hold = shown + BAR_HOLD / 2;
+        assert!(!ui.animating(hold));
+        let wake = length + BAR_HOLD;
+        assert_eq!(ui.wake_at(), Some(wake));
+        assert!(ui.animating(wake + MS), "тает");
+        let gone = wake + fade;
+        assert!(!ui.animating(gone));
+        assert_eq!(ui.wake_at(), None);
+        assert_eq!(pixel(&mut ui, thumb.center(), gone), bg, "полосы нет");
+    }
+
+    #[test]
+    fn bar_follows_the_mouse() {
+        let mut ui = page();
+        let view = view(&ui);
+        let grip = ui.scrolls[0].grip(view).unwrap();
+        // Мышь у края: полоса проявилась и ярче, но не тает, пока мышь там.
+        let p = Point::new(grip.x1 - 2.0, view.y1 - 2.0);
+        ui.pointer(Input::Enter(p), Duration::ZERO);
+        assert!(ui.scrolls[0].hover);
+        assert_eq!(ui.wake_at(), None);
+        // Щелчок внизу дорожки — бегунок туда, страница — в конец.
+        let out = ui.pointer(Input::Press(p), MS);
+        assert!(out.is_empty());
+        assert_eq!(ui.scrolled("page"), ui.scrolls[0].max());
+        // Тянем вверх за край — в начало; отпустили — кнопкам ничего.
+        ui.pointer(Input::Move(Point::new(p.x, -100.0)), 2 * MS);
+        assert_eq!(ui.scrolled("page"), 0.0);
+        let out = ui.pointer(Input::Release(Point::new(10.0, view.center().y)), 3 * MS);
+        assert!(out.is_empty(), "{out:?}");
+        assert!(!ui.scrolls[0].hover);
+        assert_eq!(ui.wake_at(), Some(3 * MS + BAR_HOLD), "ушла — полоса тает");
+    }
+
+    #[test]
+    fn access_tree_has_the_scroll_view() {
+        let mut ui = page();
+        ui.pointer(Input::Enter(view(&ui).center()), Duration::ZERO);
+        ui.pointer(Input::Scroll(Scroll::touch(30.0)), Duration::ZERO);
+        let tree = ui.access_tree(Duration::ZERO);
+        let (id, node) = (tree.nodes.iter())
+            .find(|(_, n)| n.role() == Role::ScrollView)
+            .unwrap();
+        assert_eq!(node.scroll_y(), Some(30.0));
+        assert_eq!(node.scroll_y_max(), Some(ui.scrolls[0].max()));
+        assert_eq!(node.children().len(), 21);
+        let root = &tree.nodes.iter().find(|(n, _)| *n == NodeId(0)).unwrap().1;
+        assert_eq!(root.children(), &[NodeId(1), *id]);
+        let request = ActionRequest {
+            action: Action::SetScrollOffset,
+            target_tree: TreeId::ROOT,
+            target_node: *id,
+            data: Some(ActionData::SetScrollOffset(accesskit::Point::new(
+                0.0, 90.0,
+            ))),
+        };
+        assert_eq!(ui.access_action(&request, Duration::ZERO), None);
+        assert_eq!(ui.scrolled("page"), 90.0);
+        let request = ActionRequest {
+            action: Action::ScrollIntoView,
+            target_tree: TreeId::ROOT,
+            target_node: widget_node(index(&ui, "b0")),
+            data: None,
+        };
+        ui.access_action(&request, Duration::ZERO);
+        assert_eq!(ui.scrolled("page"), 0.0);
     }
 }

@@ -11,7 +11,7 @@ use mercurius::{
     text::TextStyle,
     theme::Rgba,
     ui::Ui,
-    widget::{Cx, Input, Key, KeyName, Response, Widget, bounds},
+    widget::{Cx, Input, Key, KeyName, Response, Scroll, Wheel, Widget, bounds},
 };
 use parley::Layout;
 use transmutatio::Tween;
@@ -447,7 +447,7 @@ impl Widget for Calendar {
                     self.act(spot);
                 }
             }
-            Input::Scroll(steps) => {
+            Input::Scroll(Scroll { steps, .. }) => {
                 self.wheel += steps;
                 let whole = self.wheel.trunc();
                 self.wheel -= whole;
@@ -515,6 +515,15 @@ impl Widget for Calendar {
             self.act(spot);
         }
         None
+    }
+    fn wheel(&self) -> Wheel {
+        Wheel::Value
+    }
+    fn takes_key(&self, key: &Key) -> bool {
+        matches!(
+            key.name,
+            KeyName::PageUp | KeyName::PageDown | KeyName::Home
+        )
     }
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
@@ -662,7 +671,7 @@ mod tests {
         };
         click(&mut ui, w - 5.0);
         assert_eq!(shown(&mut ui), month(2027, 1));
-        ui.pointer(Input::Scroll(2.0), now);
+        ui.pointer(Input::Scroll(Scroll::wheel(2.0)), now);
         assert_eq!(shown(&mut ui), month(2027, 3));
         ui.key(&Key::new(KeyName::Left), now);
         assert_eq!(shown(&mut ui), month(2027, 2));

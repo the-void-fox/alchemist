@@ -352,6 +352,9 @@ impl Widget for TextInput {
         self.driver(cx).insert_or_replace_selection(&line);
         self.edited(&before)
     }
+    fn takes_key(&self, key: &Key) -> bool {
+        matches!(key.name, KeyName::Home | KeyName::End)
+    }
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }

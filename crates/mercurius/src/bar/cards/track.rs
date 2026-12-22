@@ -12,7 +12,7 @@ use mercurius::{
     paint::Painter,
     text::TextStyle,
     theme::Rgba,
-    widget::{Cx, Grow, Input, Key, KeyName, Response, Widget, bounds},
+    widget::{Cx, Grow, Input, Key, KeyName, Response, Scroll, Wheel, Widget, bounds},
 };
 use parley::Layout;
 use transmutatio::Tween;
@@ -215,7 +215,7 @@ impl Widget for Track {
                     self.hover.go(0.0, &hover, cx.now);
                 }
             }
-            Input::Scroll(steps) => {
+            Input::Scroll(Scroll { steps, .. }) => {
                 self.wheel -= steps * f64::from(self.step);
                 let whole = self.wheel.trunc();
                 self.wheel -= whole;
@@ -287,6 +287,15 @@ impl Widget for Track {
             _ => None,
         }
     }
+    fn wheel(&self) -> Wheel {
+        Wheel::Value
+    }
+    fn takes_key(&self, key: &Key) -> bool {
+        matches!(
+            key.name,
+            KeyName::PageUp | KeyName::PageDown | KeyName::Home | KeyName::End
+        )
+    }
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
@@ -343,10 +352,19 @@ mod tests {
     fn wheel_and_keys_stay_within_the_limit() {
         let mut ui = ui(60);
         ui.pointer(Input::Enter(Point::new(5.0, 5.0)), NOW);
-        assert_eq!(changed(ui.pointer(Input::Scroll(-1.0), NOW)), Some(55.0));
+        assert_eq!(
+            changed(ui.pointer(Input::Scroll(Scroll::wheel(-1.0)), NOW)),
+            Some(55.0)
+        );
         // Доли шага тачпада копятся.
-        assert_eq!(changed(ui.pointer(Input::Scroll(0.1), NOW)), None);
-        assert_eq!(changed(ui.pointer(Input::Scroll(0.1), NOW)), Some(54.0));
+        assert_eq!(
+            changed(ui.pointer(Input::Scroll(Scroll::wheel(0.1)), NOW)),
+            None
+        );
+        assert_eq!(
+            changed(ui.pointer(Input::Scroll(Scroll::wheel(0.1)), NOW)),
+            Some(54.0)
+        );
         ui.key(&Key::new(KeyName::Tab), NOW);
         assert_eq!(changed(ui.key(&Key::new(KeyName::Right), NOW)), Some(59.0));
         assert_eq!(changed(ui.key(&Key::new(KeyName::Right), NOW)), Some(60.0));

@@ -6,7 +6,7 @@
 
 use taffy::{
     AlignItems, AvailableSpace, Dimension, FlexDirection, LengthPercentage, LengthPercentageAuto,
-    NodeId, Size, Style, TaffyTree, compute_leaf_layout,
+    NodeId, Overflow, Size, Style, TaffyTree, compute_leaf_layout,
 };
 use vello_cpu::kurbo::Rect;
 
@@ -48,6 +48,8 @@ pub struct Group {
     shrinkable: bool,
     plate: bool,
     pub(crate) outline: bool,
+    /// Прокручивается: имя, по которому `Ui` помнит смещение.
+    pub(crate) scroll: Option<String>,
     pub(crate) items: Vec<Item>,
 }
 
@@ -78,6 +80,7 @@ impl Group {
             shrinkable: false,
             plate: false,
             outline: false,
+            scroll: None,
             items: Vec::new(),
         }
     }
@@ -163,6 +166,21 @@ impl Group {
         self
     }
 
+    /// Прокручиваться по вертикали: содержимое раскладывается во всю свою
+    /// высоту, группа показывает окно в него, лишнее обрезано. Крутят её
+    /// колесо и тачпад над ней, PageUp/PageDown/Home/End и фокус
+    /// клавиатуры, ушедший за край; полоса у правого края видна, пока
+    /// крутят (анимации `scroll.move` и `scroll.bar`).
+    ///
+    /// Сама группа берёт столько места, сколько даст родитель (`grow`,
+    /// растяжение поперёк ряда), а не по содержимому. `id` — её имя: по
+    /// нему `Ui` помнит смещение между пересборками
+    /// ([`crate::ui::Ui::rebuild`]), у каждой группы — своё.
+    pub fn scroll(mut self, id: &str) -> Self {
+        self.scroll = Some(id.into());
+        self
+    }
+
     /// Свой размер, точек: у плашки посреди пустого окна (лаунчер).
     pub fn width(mut self, width: f64) -> Self {
         self.width = Some(width);
@@ -203,6 +221,10 @@ pub(crate) struct Placed {
     pub widgets: Vec<Rect>,
     pub groups: Vec<Rect>,
     pub separators: Vec<Rect>,
+    /// В какой группе каждый разделитель.
+    pub separator_groups: Vec<usize>,
+    /// Высота содержимого с отступами — у прокручиваемых групп.
+    pub content: Vec<f64>,
 }
 
 /// Разложить: `groups[0]` — корень размером с окно; `sizes` и `grows` —
@@ -233,6 +255,8 @@ pub(crate) fn compute(
         widgets: vec![Rect::ZERO; sizes.len()],
         groups: vec![Rect::ZERO; groups.len()],
         separators: Vec::new(),
+        separator_groups: Vec::new(),
+        content: vec![0.0; groups.len()],
     };
     let space = Size {
         width: AvailableSpace::Definite(size.0 as f32),
@@ -409,6 +433,26 @@ impl Build<'_> {
                 },
                 height: LengthPercentageAuto::auto(),
             },
+            // Прокручиваемая: своя высота — от родителя, содержимое
+            // выходит за неё (место под полосу не берёт — она поверх).
+            overflow: taffy::Point {
+                x: Overflow::Visible,
+                y: if group.scroll.is_some() {
+                    Overflow::Scroll
+                } else {
+                    Overflow::Visible
+                },
+            },
+            scrollbar_width: 0.0,
+            // И не выше родителя, даже где он не растягивает детей.
+            max_size: Size {
+                width: LengthPercentageAuto::auto(),
+                height: if group.scroll.is_some() {
+                    LengthPercentageAuto::percent(1.0)
+                } else {
+                    LengthPercentageAuto::auto()
+                },
+            },
             flex_grow: if group.grow || group.share { 1.0 } else { 0.0 },
             flex_basis: if group.share {
                 Dimension::length(0.0)
@@ -463,9 +507,20 @@ impl Build<'_> {
             match *item {
                 Item::Widget(i) => out.widgets[i] = self.rect(child, inner),
                 Item::Group(c) => self.place(c, inner, out),
-                Item::Separator => out.separators.push(self.rect(child, inner)),
+                Item::Separator => {
+                    out.separators.push(self.rect(child, inner));
+                    out.separator_groups.push(g);
+                }
                 Item::Spacer | Item::Share(_) => {}
             }
+        }
+        if self.groups[g].scroll.is_some() {
+            let own = self.tree.layout(node).expect("посчитано");
+            let bottom = (self.children[g].iter())
+                .filter_map(|&c| self.tree.layout(c).ok())
+                .map(|l| l.location.y + l.size.height)
+                .fold(own.padding.top, f32::max);
+            out.content[g] = f64::from(bottom + own.padding.bottom);
         }
     }
 }
@@ -718,6 +773,57 @@ mod tests {
         assert_eq!((card.y0, card.y1), (6.0 + 20.0 + 8.0, 194.0));
         let list = placed.widgets[1];
         assert_eq!(list, card.inset(-6.0));
+    }
+
+    #[test]
+    fn scroll_group_takes_the_parent_height_and_keeps_its_content() {
+        // Ряд-корень высотой 200: справа — прокручиваемая колонка из пяти
+        // виджетов по 60 и распорки в конце, она выше окна.
+        let mut root = Group::row().padding(0.0);
+        root.items = vec![Item::Group(1)];
+        let mut page = Group::column()
+            .grow()
+            .padding(10.0)
+            .gap(5.0)
+            .align(Align::Stretch)
+            .scroll("page");
+        page.items = (0..5).map(Item::Widget).collect();
+        page.items.push(Item::Spacer);
+        let sizes = [(50.0, 60.0); 5];
+        let placed = compute(
+            &[root, page],
+            &sizes,
+            &[Grow::NONE; 5],
+            &shape(),
+            (300.0, 200.0),
+        );
+        assert_eq!(placed.groups[1], Rect::new(0.0, 0.0, 300.0, 200.0));
+        // Виджеты не сжались: каждый своей высоты, один за другим.
+        for (i, w) in placed.widgets.iter().enumerate() {
+            assert_eq!(w.height(), 60.0, "{i}: {w:?}");
+            assert_eq!(w.y0, 10.0 + i as f64 * 65.0);
+        }
+        // Содержимое: отступы, пять по 60 и четыре промежутка.
+        assert_eq!(
+            placed.content[1],
+            10.0 + 5.0 * 60.0 + 4.0 * 5.0 + 5.0 + 10.0
+        );
+
+        // Колонка-корень: прокручиваемая с `grow` — до низа окна, не выше.
+        let mut root = Group::column().padding(0.0).gap(0.0);
+        root.items = vec![Item::Widget(0), Item::Group(1)];
+        let mut page = Group::column().grow().padding(0.0).scroll("page");
+        page.items = (1..6).map(Item::Widget).collect();
+        let sizes = [(50.0, 40.0); 6];
+        let placed = compute(
+            &[root, page],
+            &sizes,
+            &[Grow::NONE; 6],
+            &shape(),
+            (300.0, 200.0),
+        );
+        assert_eq!((placed.groups[1].y0, placed.groups[1].y1), (40.0, 200.0));
+        assert_eq!(placed.widgets[5].y1, 40.0 + 5.0 * 40.0 + 4.0 * 8.0);
     }
 
     #[test]

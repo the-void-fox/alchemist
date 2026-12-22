@@ -647,6 +647,14 @@ pub fn find(id: &str) -> Option<&'static Row> {
     all_rows().find(|row| row.id == id)
 }
 
+/// Виджет, по которому строку видно в окне: её имя, у стадии — пояснение.
+pub fn anchor(row: &Row) -> String {
+    match row.control {
+        Control::Stage => "stage:help".into(),
+        _ => format!("{}:name", row.id),
+    }
+}
+
 /// Число из темы по ключу Соли.
 pub fn theme_number(theme: &Theme, key: &str) -> Option<f64> {
     Some(match key {

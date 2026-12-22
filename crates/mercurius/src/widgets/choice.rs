@@ -277,6 +277,9 @@ impl Widget for Choice {
         };
         self.select(cx, to)
     }
+    fn takes_key(&self, key: &Key) -> bool {
+        matches!(key.name, KeyName::Home | KeyName::End)
+    }
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }

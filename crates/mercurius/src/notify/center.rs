@@ -12,7 +12,7 @@ use mercurius::{
     paint::Painter,
     text::TextStyle,
     theme::Rgba,
-    widget::{Cx, Grow, Input, Response, Widget, bounds},
+    widget::{Cx, Grow, Input, Response, Scroll, Wheel, Widget, bounds},
 };
 use parley::Layout;
 use transmutatio::{Motion, Tween};
@@ -555,7 +555,7 @@ impl Widget for Center {
                     Hit::Action(id, i) => click(self, Event::Action(id, i)),
                 };
             }
-            Input::Scroll(steps) => {
+            Input::Scroll(Scroll { steps, .. }) => {
                 let motion = cx.motion("center", "scroll", &self.id);
                 self.scroll_by(steps * WHEEL, &motion, cx.now);
             }
@@ -570,6 +570,9 @@ impl Widget for Center {
         node.set_label(format!("Уведомления: {}", self.total));
         node.set_bounds(bounds(rect));
         node
+    }
+    fn wheel(&self) -> Wheel {
+        Wheel::Own
     }
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
@@ -717,7 +720,7 @@ mod tests {
     fn wheel_scrolls_only_when_there_is_more() {
         let mut ui = shown();
         ui.pointer(Input::Move(Point::new(800.0, 300.0)), Duration::ZERO);
-        ui.pointer(Input::Scroll(3.0), Duration::from_millis(5));
+        ui.pointer(Input::Scroll(Scroll::wheel(3.0)), Duration::from_millis(5));
         // Три записи на 800 точек помещаются целиком: листать нечего.
         assert_eq!(ui.get_mut::<Center>("center").unwrap().scroll.target(), 0.0);
     }

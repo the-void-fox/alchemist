@@ -13,7 +13,7 @@ use mercurius::{
     paint::Painter,
     text::TextStyle,
     theme::Rgba,
-    widget::{Cx, Grow, Input, Response, Widget, bounds},
+    widget::{Cx, Grow, Input, Response, Scroll, Wheel, Widget, bounds},
 };
 use parley::Layout;
 use transmutatio::Tween;
@@ -342,7 +342,9 @@ impl Widget for TrayIcons {
                 return (TrayIcons::key(self, i) == Some(key.as_str()))
                     .then_some(Response::Selected(i));
             }
-            Input::Scroll(steps) => return self.hover.as_ref().map(|_| Response::Changed(steps)),
+            Input::Scroll(Scroll { steps, .. }) => {
+                return self.hover.as_ref().map(|_| Response::Changed(steps));
+            }
         }
         None
     }
@@ -363,6 +365,9 @@ impl Widget for TrayIcons {
         node.set_label(format!("Трей: {}", names.join(", ")));
         node.set_bounds(bounds(rect));
         node
+    }
+    fn wheel(&self) -> Wheel {
+        Wheel::Value
     }
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
