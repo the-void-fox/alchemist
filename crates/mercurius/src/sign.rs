@@ -453,9 +453,13 @@ fn roman(n: usize) -> &'static str {
     ["", "I", "II", "III", "IV", "V", "VI"][n.min(6)]
 }
 
-fn style(base: TextStyle, px: f64, spacing_px: f64, weight: f32) -> TextStyle {
+/// Стиль ровно в `px` точек при любом размере шрифта темы (`font_size`):
+/// надписи рисунка — часть картинки, они меряются кругом и экраном, а не
+/// «Размером текста» интерфейса. Иначе крупный шрифт удлинял девиз так,
+/// что он наезжал сам на себя, а строки подписи — друг на друга.
+fn style(font_size: f64, base: TextStyle, px: f64, spacing_px: f64, weight: f32) -> TextStyle {
     TextStyle {
-        scale: (px / 13.0) as f32,
+        scale: (px / font_size) as f32,
         spacing: (spacing_px / px) as f32,
         weight,
         ..base
@@ -464,7 +468,8 @@ fn style(base: TextStyle, px: f64, spacing_px: f64, weight: f32) -> TextStyle {
 
 /// Девиз дугой: контуры букв, каждая со своим поворотом.
 fn motto_path(cx: &mut Cx, k: f64) -> BezPath {
-    let st = style(TextStyle::TAG, 9.0 * k, 6.0 * k, 400.0);
+    let font_size = f64::from(cx.theme.font.size);
+    let st = style(font_size, TextStyle::TAG, 9.0 * k, 6.0 * k, 400.0);
     let probe = |cx: &mut Cx, s: &str| f64::from(cx.styled(s, st, Rgba([0; 4])).width());
     let step = probe(cx, "MM") - probe(cx, "M");
     let r = MOTTO_R * k;
@@ -616,6 +621,7 @@ impl SignArt {
         parts: Parts,
     ) -> Self {
         let k = big / BELT;
+        let font_size = f64::from(cx.theme.font.size);
         // Подписи считаются от размера экрана, а не круга.
         let sc = (screen.0.min(screen.1) / 1440.0).clamp(0.5, 2.0);
         let c: Colors = cx.theme.colors.clone();
@@ -650,22 +656,22 @@ impl SignArt {
         let mut caption = parts.caption.then(|| Caption {
             name: cx.styled(
                 kind.name(),
-                style(TextStyle::DISPLAY, 104.0 * sc, 0.0, 300.0),
+                style(font_size, TextStyle::DISPLAY, 104.0 * sc, 0.0, 300.0),
                 c.text_strong,
             ),
             meaning: cx.styled(
                 kind.meaning(),
-                style(TextStyle::TAG, 13.0 * sc, 4.0 * sc, 400.0),
+                style(font_size, TextStyle::TAG, 13.0 * sc, 4.0 * sc, 400.0),
                 c.text,
             ),
             glyph: cx.styled(
                 kind.glyph(),
-                style(TextStyle::SYMBOL, 10.0 * sc, 0.0, 400.0),
+                style(font_size, TextStyle::SYMBOL, 10.0 * sc, 0.0, 400.0),
                 c.text_faint,
             ),
             code: cx.styled(
                 &format!("{} · КРУГ № {} · ПРОЦЕДУРНЫЕ", kind.code(), number % 1000),
-                style(TextStyle::TAG, 10.0 * sc, 3.0 * sc, 400.0),
+                style(font_size, TextStyle::TAG, 10.0 * sc, 3.0 * sc, 400.0),
                 c.text_faint,
             ),
             glyph_dy: 0.0,
@@ -679,12 +685,12 @@ impl SignArt {
             Note {
                 stage: cx.styled(
                     &name,
-                    style(TextStyle::TAG, 9.0 * sc, 5.0 * sc, 400.0),
+                    style(font_size, TextStyle::TAG, 9.0 * sc, 5.0 * sc, 400.0),
                     c.text_muted,
                 ),
                 number: cx.styled(
                     &number,
-                    style(TextStyle::TAG, 9.0 * sc, 2.0 * sc, 400.0),
+                    style(font_size, TextStyle::TAG, 9.0 * sc, 2.0 * sc, 400.0),
                     c.text_faint,
                 ),
             }
@@ -857,6 +863,18 @@ mod tests {
         }
         let [a, b] = chord(100.0);
         assert!((a.to_vec2().hypot() - INNER).abs() < 1e-6 && a.x == -b.x);
+    }
+
+    #[test]
+    fn art_text_ignores_the_theme_font_size() {
+        // Девиз и подпись — часть рисунка: «Размер текста» 13 или 15 —
+        // те же точки, иначе девиз не помещается в свою дугу.
+        for font_size in [11.0_f64, 13.0, 15.0, 20.0] {
+            let st = style(font_size, TextStyle::TAG, 9.0, 6.0, 400.0);
+            let px = font_size * f64::from(st.scale);
+            assert!((px - 9.0).abs() < 1e-4, "при {font_size}: {px} точек");
+            assert!((f64::from(st.spacing) - 6.0 / 9.0).abs() < 1e-6);
+        }
     }
 
     #[test]
