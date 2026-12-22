@@ -34,16 +34,18 @@ use smithay::{
             protocol::{wl_shm, wl_surface::WlSurface},
         },
     },
-    utils::{Logical, Point as LogicalPoint, Rectangle, SERIAL_COUNTER},
+    utils::{ClockSource, Logical, Monotonic, Point as LogicalPoint, Rectangle, SERIAL_COUNTER},
     wayland::{
         compositor::{CompositorClientState, CompositorState, with_states},
         cursor_shape::CursorShapeManagerState,
         dmabuf::DmabufState,
+        drm_syncobj::DrmSyncobjState,
         idle_inhibit::IdleInhibitManagerState,
         idle_notify::IdleNotifierState,
         keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState,
         output::OutputManagerState,
         pointer_constraints::PointerConstraintsState,
+        presentation::PresentationState,
         relative_pointer::RelativePointerManagerState,
         selection::{
             data_device::DataDeviceState, ext_data_control,
@@ -68,7 +70,7 @@ use crate::{
     backend::Backend,
     binds,
     binds::{Action, Binds, Mods, Target},
-    config::{self, Decorations, InputConfig, PointerConfig, WorkspacesConfig},
+    config::{self, Decorations, InputConfig, PointerConfig, RenderConfig, WorkspacesConfig},
     handlers::{
         session_lock::{Lock, LockSurfaces},
         xdg_shell::PopupGrabState,
@@ -86,12 +88,13 @@ use crate::{
 
 /// Таблицы конфига, которые применяются на ходу (`[input]` — кроме мыши и
 /// тачпада).
-const LIVE: [&str; 7] = [
+const LIVE: [&str; 8] = [
     "animations",
     "binds",
     "input",
     "modes",
     "permissions",
+    "render",
     "rules",
     "workspaces",
 ];
@@ -120,6 +123,7 @@ pub struct Setup {
     pub rules: Rules,
     pub permissions: PermissionsConfig,
     pub workspaces: WorkspacesConfig,
+    pub render: RenderConfig,
     /// Дополнения включённых плагинов.
     pub extensions: Vec<plugins::Loaded>,
     /// Откуда конфиг и таблица, из которой он разобран.
@@ -150,6 +154,14 @@ pub struct Alchemist {
     pub data_device_state: DataDeviceState,
     pub seat: Seat<Self>,
     pub dmabuf_state: DmabufState,
+    /// Явная синхронизация: есть только на мониторах (udev) и если драйвер
+    /// её умеет.
+    pub syncobj_state: Option<DrmSyncobjState>,
+    /// Не читается, но держит живым глобал wp_presentation: программы
+    /// узнают, когда их кадр показан на самом деле.
+    pub _presentation_state: PresentationState,
+    /// Как кадры попадают на монитор, `[render]`.
+    pub render: RenderConfig,
     pub layer_shell_state: WlrLayerShellState,
     pub _xdg_decoration_state: XdgDecorationState,
     pub _cursor_shape_state: CursorShapeManagerState,
@@ -311,6 +323,8 @@ impl Alchemist {
         let pointer_constraints_state = PointerConstraintsState::new::<Self>(&dh);
         let relative_pointer_state = RelativePointerManagerState::new::<Self>(&dh);
         let screencopy = Screencopy::new::<Self>(&dh);
+        // Время показа кадров — по тем же часам, что у DRM.
+        let presentation_state = PresentationState::new::<Self>(&dh, Monotonic::ID as u32);
         let mut seat_state = SeatState::new();
 
         let mut seat: Seat<Self> = seat_state.new_wl_seat(&dh, "seat0");
@@ -354,6 +368,9 @@ impl Alchemist {
             data_device_state,
             seat,
             dmabuf_state: DmabufState::new(),
+            syncobj_state: None,
+            _presentation_state: presentation_state,
+            render: setup.render,
             layer_shell_state,
             _xdg_decoration_state: xdg_decoration_state,
             _cursor_shape_state: cursor_shape_state,
@@ -850,6 +867,11 @@ impl Alchemist {
         }
         self.focus_follows_mouse = config.input.focus_follows_mouse;
         self.workspace_config = config.workspaces;
+        // Глобал явной синхронизации создаётся при запуске.
+        if config.render.explicit_sync != self.render.explicit_sync {
+            later.push("render.explicit-sync".into());
+        }
+        self.render.direct_scanout = config.render.direct_scanout;
         // Таблицы дополнений — на ходу: их принимает само дополнение.
         let extended: Vec<&'static str> = self.extensions.iter().map(|l| l.plugin).collect();
         for plugin in extended {

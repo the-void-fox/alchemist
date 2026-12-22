@@ -141,7 +141,9 @@
   показываются прошлые кадры, картинка нестабильна. Подозрение на XWayland.
   Сначала отделить виновника: та же игра с `PROTON_ENABLE_WAYLAND=1
   %command%` (без XWayland), в `gamescope` и под другим композитором.
-  Что проверить в Alchemist: в коде нет ожидания готовности dmabuf перед
-  применением коммита (`DmabufBlocker` в Smithay, как в anvil и niri) и нет
-  `linux-drm-syncobj-v1`; когда буфер возвращается клиенту
-  (`wl_buffer.release`) при прямом выводе полноэкранного окна на экран.
+  В Alchemist сделано (ветка `alchemist/explicit-sync`): коммит ждёт
+  готовности dmabuf (`DmabufBlocker`, как в anvil и niri), явная
+  синхронизация `linux-drm-syncobj-v1` (satellite 0.8 её пробрасывает
+  Xwayland), presentation-time по VBlank. Для поиска виновника —
+  `[render] explicit-sync` и `direct-scanout`. Дальше, если не помогло:
+  tearing-control, `wp_fifo_v1` и `wp_commit_timing_v1` (есть в Smithay 0.7).

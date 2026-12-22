@@ -19,7 +19,7 @@ use smithay::{
             gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
         },
         drm::{
-            DrmDevice, DrmDeviceFd, DrmError, DrmEvent, DrmNode,
+            DrmDevice, DrmDeviceFd, DrmError, DrmEvent, DrmEventMetadata, DrmEventTime, DrmNode,
             compositor::{FrameError, FrameFlags, RenderFrameError},
             exporter::gbm::GbmFramebufferExporter,
             output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
@@ -41,6 +41,7 @@ use smithay::{
         session::{Event as SessionEvent, Session, libseat::LibSeatSession},
         udev::{UdevBackend, UdevEvent, primary_gpu},
     },
+    desktop::utils::OutputPresentationFeedback,
     input::pointer::{CursorIcon, CursorImageStatus, CursorImageSurfaceData},
     output::{Mode as WlMode, Output, PhysicalProperties, Scale as OutputScale},
     reexports::{
@@ -51,10 +52,16 @@ use smithay::{
         drm::control::{Mode as DrmMode, ModeTypeFlags, connector, crtc},
         input::{self, Libinput},
         rustix::fs::OFlags,
+        wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind as Presented,
         wayland_server::{backend::GlobalId, protocol::wl_buffer::WlBuffer},
     },
-    utils::{Buffer, DeviceFd, IsAlive, Point, Rectangle, Scale, Size},
-    wayland::{compositor::with_states, dmabuf::DmabufGlobal},
+    utils::{Buffer, Clock, DeviceFd, IsAlive, Monotonic, Point, Rectangle, Scale, Size},
+    wayland::{
+        compositor::with_states,
+        dmabuf::DmabufGlobal,
+        drm_syncobj::{DrmSyncobjState, supports_syncobj_eventfd},
+        presentation::Refresh,
+    },
 };
 use smithay_drm_extras::drm_scanner::{DrmScanEvent, DrmScanner};
 use tracing::{debug, info, warn};
@@ -79,6 +86,8 @@ const COLOR_FORMATS: [Fourcc; 4] = [
 
 type Allocator = GbmAllocator<DrmDeviceFd>;
 type Exporter = GbmFramebufferExporter<DrmDeviceFd>;
+/// Что едет с кадром до VBlank: кому сказать, что он показан.
+type Feedback = Option<OutputPresentationFeedback>;
 
 render_elements! {
     OutputElement<=GlesRenderer>;
@@ -91,7 +100,7 @@ render_elements! {
 pub struct Udev {
     session: LibSeatSession,
     libinput: Libinput,
-    manager: DrmOutputManager<Allocator, Exporter, (), DrmDeviceFd>,
+    manager: DrmOutputManager<Allocator, Exporter, Feedback, DrmDeviceFd>,
     scanner: DrmScanner,
     renderer: GlesRenderer,
     surfaces: HashMap<crtc::Handle, Surface>,
@@ -108,7 +117,7 @@ pub struct Udev {
 struct Surface {
     output: Output,
     global: GlobalId,
-    drm: DrmOutput<Allocator, Exporter, (), DrmDeviceFd>,
+    drm: DrmOutput<Allocator, Exporter, Feedback, DrmDeviceFd>,
     redraw: Redraw,
     /// Кадр вышел пустым, VBlank не будет, а окна ждут сигнала рисовать
     /// дальше: этот таймер подаёт его через время одного кадра.
@@ -231,6 +240,7 @@ pub fn init(
         .map_err(|e| anyhow!("{}: {e}", path.display()))?;
     let fd = DrmDeviceFd::new(DeviceFd::from(fd));
     let (drm, drm_events) = DrmDevice::new(fd.clone(), true).context("DRM")?;
+    let syncobj_fd = fd.clone();
     let gbm = GbmDevice::new(fd).context("GBM")?;
 
     // SAFETY: EGLDisplay создаётся только здесь, сторонний код дисплеи EGL
@@ -293,11 +303,22 @@ pub fn init(
         powered_off: false,
         _dmabuf_global: dmabuf_global,
     })));
+    if !state.render.explicit_sync {
+        info!("явная синхронизация выключена: [render] explicit-sync = false");
+    } else if supports_syncobj_eventfd(&syncobj_fd) {
+        state.syncobj_state = Some(DrmSyncobjState::new::<Alchemist>(
+            &state.display_handle,
+            syncobj_fd,
+        ));
+        info!("явная синхронизация (linux-drm-syncobj) включена");
+    } else {
+        info!("явной синхронизации нет: драйвер не умеет syncobj eventfd");
+    }
 
     let handle = event_loop.handle();
     handle
-        .insert_source(drm_events, |event, _, state| match event {
-            DrmEvent::VBlank(crtc) => state.vblank(crtc),
+        .insert_source(drm_events, |event, meta, state| match event {
+            DrmEvent::VBlank(crtc) => state.vblank(crtc, meta.take()),
             DrmEvent::Error(e) => warn!("DRM: {e}"),
         })
         .map_err(source)?;
@@ -714,12 +735,21 @@ impl Alchemist {
                 .map(OutputElement::from),
         );
 
+        // Без прямого вывода на отдельные плоскости монитора идёт только
+        // курсор.
+        let flags = if self.render.direct_scanout {
+            FrameFlags::DEFAULT
+        } else {
+            FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT
+        };
         let result = surface
             .drm
-            .render_frame(renderer, &elements, BACKGROUND, FrameFlags::DEFAULT)
-            .map(|frame| frame.is_empty);
+            .render_frame(renderer, &elements, BACKGROUND, flags)
+            .map(|frame| {
+                (!frame.is_empty).then(|| self.presentation_feedback(&output, &frame.states))
+            });
         let rendered = match result {
-            Ok(false) => match surface.drm.queue_frame(()) {
+            Ok(Some(feedback)) => match surface.drm.queue_frame(Some(feedback)) {
                 Ok(()) => {
                     surface.redraw = Redraw::Waiting { again: false };
                     Rendered::Shown
@@ -731,7 +761,7 @@ impl Alchemist {
                 }
             },
             // Ничего не изменилось.
-            Ok(true) => {
+            Ok(None) => {
                 surface.redraw = Redraw::Idle;
                 Rendered::Empty
             }
@@ -758,15 +788,17 @@ impl Alchemist {
         Some((output, rendered))
     }
 
-    fn vblank(&mut self, crtc: crtc::Handle) {
+    fn vblank(&mut self, crtc: crtc::Handle, meta: Option<DrmEventMetadata>) {
         let Some(Backend::Udev(udev)) = &mut self.backend else {
             return;
         };
         let Some(surface) = udev.surfaces.get_mut(&crtc) else {
             return;
         };
-        if let Err(e) = surface.drm.frame_submitted() {
-            warn!("{}: {e}", surface.output.name());
+        match surface.drm.frame_submitted() {
+            Ok(Some(Some(mut feedback))) => presented(&mut feedback, &surface.output, meta),
+            Ok(_) => {}
+            Err(e) => warn!("{}: {e}", surface.output.name()),
         }
         match surface.redraw {
             Redraw::Waiting { again: true } => {
@@ -863,7 +895,33 @@ fn frame_duration(output: &Output) -> Duration {
         .current_mode()
         .map_or(60_000, |mode| mode.refresh)
         .max(1_000);
-    Duration::from_micros(1_000_000_000 / refresh as u64)
+    Duration::from_nanos(1_000_000_000_000 / refresh as u64)
+}
+
+/// Кадр на экране: сказать программам, когда это случилось. Время и номер
+/// VBlank — от видеокарты; если она их не дала — время сейчас.
+fn presented(
+    feedback: &mut OutputPresentationFeedback,
+    output: &Output,
+    meta: Option<DrmEventMetadata>,
+) {
+    let refresh = Refresh::fixed(frame_duration(output));
+    let seq = meta.as_ref().map_or(0, |m| u64::from(m.sequence));
+    match meta.map(|m| m.time) {
+        Some(DrmEventTime::Monotonic(time)) if !time.is_zero() => feedback
+            .presented::<_, Monotonic>(
+                time,
+                refresh,
+                seq,
+                Presented::Vsync | Presented::HwClock | Presented::HwCompletion,
+            ),
+        _ => feedback.presented(
+            Clock::<Monotonic>::new().now(),
+            refresh,
+            seq,
+            Presented::Vsync,
+        ),
+    }
 }
 
 impl Alchemist {
@@ -965,7 +1023,7 @@ mod tests {
                 model: String::new(),
             },
         );
-        assert_eq!(frame_duration(&output), Duration::from_micros(16_666));
+        assert_eq!(frame_duration(&output), Duration::from_nanos(16_666_666));
         output.change_current_state(
             Some(WlMode {
                 size: (2560, 1440).into(),
@@ -975,6 +1033,6 @@ mod tests {
             None,
             None,
         );
-        assert_eq!(frame_duration(&output), Duration::from_micros(6_062));
+        assert_eq!(frame_duration(&output), Duration::from_nanos(6_062_222));
     }
 }

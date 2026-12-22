@@ -21,7 +21,7 @@ use smithay::{
         renderer::{
             Bind, Color32F, Frame, ImportDma, Offscreen, Renderer,
             element::{
-                AsRenderElements, Kind,
+                AsRenderElements, Kind, RenderElementStates,
                 solid::SolidColorRenderElement,
                 surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
                 texture::{TextureBuffer, TextureRenderElement},
@@ -32,7 +32,14 @@ use smithay::{
         },
     },
     delegate_dmabuf,
-    desktop::{Window, layer_map_for_output, utils::send_frames_surface_tree},
+    desktop::{
+        Window, layer_map_for_output,
+        utils::{
+            OutputPresentationFeedback, send_frames_surface_tree,
+            surface_presentation_feedback_flags_from_states,
+            take_presentation_feedback_surface_tree,
+        },
+    },
     input::pointer::CursorImageStatus,
     output::Output,
     render_elements,
@@ -487,9 +494,32 @@ impl Alchemist {
         }
     }
 
-    /// Кадр показан: окнам на этом мониторе пора рисовать следующий. Окна
-    /// вне экрана (другой стол, край ленты) кадров не получают и не
-    /// перерисовываются впустую.
+    /// Окна, видные на мониторе: им — сигнал рисовать дальше и отчёт о
+    /// показе. Окна вне экрана (другой стол, край ленты) кадров не получают
+    /// и не перерисовываются впустую.
+    fn windows_on(&self, output: &Output) -> Vec<&Window> {
+        let mut windows = Vec::new();
+        let (Some((ws, _)), Some(geometry)) = (
+            self.output_workspace(output),
+            self.space.output_geometry(output),
+        ) else {
+            return windows;
+        };
+        let special = self.monitors.by_name(&output.name()).and_then(|m| m.over());
+        let shown = self
+            .shown_windows(ws)
+            .chain(special.into_iter().flat_map(|s| self.shown_windows(s)));
+        windows.extend(shown.filter(|window| {
+            self.window_bbox(window)
+                .is_some_and(|g| g.overlaps(geometry))
+        }));
+        // Окна в виде дополнения (обзор) видны, даже со скрытых столов.
+        let views = self.view_windows(&output.name());
+        windows.extend(views.iter().filter_map(|id| self.windows.get(id)));
+        windows
+    }
+
+    /// Кадр показан: окнам на этом мониторе пора рисовать следующий.
     pub fn send_frames(&self, output: &Output) {
         let time = self.start_time.elapsed();
         let primary = |_: &_, _: &_| Some(output.clone());
@@ -502,29 +532,8 @@ impl Alchemist {
             }
             return;
         }
-        let (Some((ws, _)), Some(geometry)) = (
-            self.output_workspace(output),
-            self.space.output_geometry(output),
-        ) else {
-            return;
-        };
-        let special = self.monitors.by_name(&output.name()).and_then(|m| m.over());
-        let shown = self
-            .shown_windows(ws)
-            .chain(special.into_iter().flat_map(|s| self.shown_windows(s)));
-        for window in shown {
-            let visible = self
-                .window_bbox(window)
-                .is_some_and(|g| g.overlaps(geometry));
-            if visible {
-                window.send_frame(output, time, None, primary);
-            }
-        }
-        // Окна в виде дополнения (обзор) видны, даже со скрытых столов.
-        for id in self.view_windows(&output.name()) {
-            if let Some(window) = self.windows.get(&id) {
-                window.send_frame(output, time, None, primary);
-            }
+        for window in self.windows_on(output) {
+            window.send_frame(output, time, None, primary);
         }
         for layer in layer_map_for_output(output).layers() {
             layer.send_frame(output, time, None, primary);
@@ -535,6 +544,38 @@ impl Alchemist {
         if let Some(icon) = &self.dnd_icon {
             send_frames_surface_tree(&icon.surface, output, time, None, primary);
         }
+    }
+
+    /// Кадр ушёл на монитор: собрать с видного на нём просьбы сказать, когда
+    /// кадр окажется на экране (wp_presentation). Ответ — по VBlank, а
+    /// вложенно — сразу. По ним игры и видео ровняют свои кадры.
+    pub fn presentation_feedback(
+        &self,
+        output: &Output,
+        states: &RenderElementStates,
+    ) -> OutputPresentationFeedback {
+        let mut feedback = OutputPresentationFeedback::new(output);
+        let primary = |_: &_, _: &_| Some(output.clone());
+        let flags =
+            |surface: &_, _: &_| surface_presentation_feedback_flags_from_states(surface, states);
+        if self.is_locked() {
+            if let Some(surface) = self.lock_surface(&output.name()) {
+                take_presentation_feedback_surface_tree(
+                    surface.wl_surface(),
+                    &mut feedback,
+                    primary,
+                    flags,
+                );
+            }
+            return feedback;
+        }
+        for window in self.windows_on(output) {
+            window.take_presentation_feedback(&mut feedback, primary, flags);
+        }
+        for layer in layer_map_for_output(output).layers() {
+            layer.take_presentation_feedback(&mut feedback, primary, flags);
+        }
+        feedback
     }
 
     /// Значок перетаскивания у курсора, если курсор на этом мониторе.

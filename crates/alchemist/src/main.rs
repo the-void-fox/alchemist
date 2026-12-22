@@ -183,6 +183,7 @@ fn main() -> Result<()> {
         rules: rules::Rules::compile(&config.rules)?,
         permissions: config.permissions,
         workspaces: config.workspaces,
+        render: config.render,
         extensions,
         source,
         table,

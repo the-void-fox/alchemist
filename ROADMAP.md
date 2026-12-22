@@ -214,7 +214,8 @@
 | Методы ввода (text-input, input-method: fcitx5) | N H M | — |
 | Виртуальная клавиатура и мышь (wtype, KDE Connect) | N H | — |
 | Окна и столы для чужих панелей (foreign-toplevel, ext-workspace) | N H M | — |
-| presentation-time, fractional-scale, single-pixel-buffer, alpha-modifier, content-type, tearing-control | N H | — |
+| presentation-time, явная синхронизация (linux-drm-syncobj) | N H | ✓ |
+| fractional-scale, single-pixel-buffer, alpha-modifier, content-type, tearing-control, fifo, commit-timing | N H | — |
 | Диалоги порталов поверх своего окна (xdg-foreign, xdg-dialog) | N H | — |
 | Планшет (tablet-v2) | N H | — |
 

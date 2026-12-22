@@ -58,6 +58,8 @@ pub struct Config {
     pub permissions: PermissionsConfig,
     #[serde(default)]
     pub workspaces: WorkspacesConfig,
+    #[serde(default)]
+    pub render: RenderConfig,
     pub binds: crate::binds::Table,
     /// Режимы клавиш: в режиме вместо `[binds]` работают его сочетания.
     #[serde(default)]
@@ -90,6 +92,29 @@ pub struct WorkspacesConfig {
     /// Окно, перенесённое на другой стол, уводит за собой: стол
     /// открывается, фокус — окну.
     pub follow: bool,
+}
+
+/// Как кадры программ попадают на монитор. Оба ключа нужны, чтобы найти
+/// виновника, если картинка в игре дёргается: выключить по одному и
+/// сравнить.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct RenderConfig {
+    /// Явная синхронизация (linux-drm-syncobj-v1) для тех, кто её умеет:
+    /// Vulkan-игр и Xwayland. Применяется после перезапуска.
+    pub explicit_sync: bool,
+    /// Полноэкранное окно идёт на монитор как есть, без копирования в кадр
+    /// композитора. Применяется на ходу.
+    pub direct_scanout: bool,
+}
+
+impl Default for RenderConfig {
+    fn default() -> Self {
+        Self {
+            explicit_sync: true,
+            direct_scanout: true,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -440,6 +465,23 @@ mod tests {
         assert!(config.layout.workspaces.is_empty());
         assert!(config.binds.contains_key("Mod+Q"));
         assert!(config.plugin_settings.contains_key("scrolling"));
+    }
+
+    #[test]
+    fn render() {
+        let built_in = merge(None).unwrap().render;
+        assert_eq!(built_in, RenderConfig::default());
+        assert!(built_in.explicit_sync && built_in.direct_scanout);
+        // Без таблицы вовсе — то же, что встроенное.
+        let mut table: toml::Table = DEFAULT.parse().unwrap();
+        table.remove("render");
+        assert_eq!(parse(table).unwrap().render, RenderConfig::default());
+        // Свой [render] заменяет встроенный целиком: чего нет — по умолчанию.
+        let own = merge(Some("[render]\ndirect-scanout = false\n"))
+            .unwrap()
+            .render;
+        assert!(own.explicit_sync && !own.direct_scanout);
+        assert!(merge(Some("[render]\nvsync = false\n")).is_err());
     }
 
     #[test]
