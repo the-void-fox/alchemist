@@ -11,6 +11,7 @@
 //! и его можно проверить тестами без композитора.
 
 mod color;
+mod decor;
 mod extension;
 mod geometry;
 mod layout;
@@ -20,8 +21,9 @@ mod tween;
 mod view;
 
 pub use color::Color;
+pub use decor::{Decorated, Ornament, Picture};
 pub use extension::{Core, Extension, Key, Opened, Overlay, WorkspaceId};
-pub use geometry::{Direction, Edges, Point, Rect, Size};
+pub use geometry::{Direction, Edges, Insets, Point, Rect, Size};
 pub use layout::{
     Command, Ctx, Hint, Layout, Placement, Response, TabBar, WindowId, WindowInfo, neighbor,
 };

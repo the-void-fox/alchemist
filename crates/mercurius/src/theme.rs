@@ -257,6 +257,16 @@ impl ThemeSource {
         Theme::from_table(table)
     }
 
+    /// Файлы, от которых зависит тема, — чтобы следить за ними самому (в
+    /// Alchemist — через `Core::watch_file`). Готовая слежка — `watch`.
+    pub fn paths(&self) -> Vec<PathBuf> {
+        let system = PathBuf::from("/run/current-system");
+        (self.system.iter().chain(&self.user).cloned())
+            .chain(system.exists().then_some(system))
+            .chain(self.sal.as_ref().map(sal::Values::path))
+            .collect()
+    }
+
     /// За чем следить: файлы всех слоёв и, в NixOS, смена системы — после
     /// `rebuild switch` файл в /etc/xdg прежний, а за ним уже новый.
     pub fn watch(&self) -> Vec<sal::Watch> {

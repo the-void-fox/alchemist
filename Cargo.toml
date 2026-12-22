@@ -11,6 +11,7 @@ license = "GPL-3.0-or-later"
 [workspace.dependencies]
 alchemist-api = { path = "crates/alchemist-api" }
 alchemist-floating = { path = "plugins/floating" }
+alchemist-frames = { path = "plugins/frames" }
 alchemist-idle = { path = "plugins/idle" }
 alchemist-memory = { path = "plugins/memory" }
 alchemist-overview = { path = "plugins/overview" }
@@ -19,7 +20,7 @@ alchemist-pin = { path = "plugins/pin" }
 alchemist-scrolling = { path = "plugins/scrolling" }
 alchemist-special = { path = "plugins/special" }
 alchemist-tiling = { path = "plugins/tiling" }
-mercurius = { path = "crates/mercurius" }
+mercurius = { path = "crates/mercurius", default-features = false }
 sal = { path = "crates/sal" }
 transmutatio = { path = "crates/transmutatio" }
 serde = { version = "1.0.230", features = ["derive"] }

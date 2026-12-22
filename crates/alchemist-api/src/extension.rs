@@ -9,10 +9,11 @@
 //! Пока дополнение выполняет свою просьбу, ядро других дополнений о ней не
 //! извещает: о переносе окна через `Core::move_window` никто не узнает.
 
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
 use crate::{
-    Hint, Input, Modifiers, Place, Point, Rect, Settings, Size, TabBar, View, WindowId, WindowInfo,
+    Decorated, Hint, Input, Insets, Modifiers, Ornament, Place, Point, Rect, Settings, Size,
+    TabBar, View, WindowId, WindowInfo,
 };
 
 /// Стол ядра: обычный (у монитора их 1–9) или заведённый дополнением.
@@ -164,6 +165,9 @@ pub trait Core {
     /// макет ставит его туда — в колонку, вкладкой, между окнами, как
     /// Mod+мышью. Плавающее встаёт левым верхним углом в `corner`.
     fn drop_window(&mut self, _id: WindowId, _ws: WorkspaceId, _at: Point, _corner: Point) {}
+    /// Следить за файлом (его может ещё не быть, папка должна быть):
+    /// поменяется — `Extension::file_changed`.
+    fn watch_file(&mut self, _path: &Path) {}
     /// Вид поменялся: нарисовать кадр.
     fn redraw(&mut self) {}
 
@@ -279,6 +283,24 @@ pub trait Extension {
     fn view(&mut self, _monitor: &str, _core: &mut dyn Core) -> Option<View> {
         None
     }
+
+    /// Сколько места украшениям вокруг окна: макет отдаёт его вместе с окном,
+    /// а окно получает остальное. У плавающего украшения — снаружи. Ядро
+    /// спрашивает после запуска, `configure` и `file_changed`.
+    fn insets(&self) -> Insets {
+        Insets::default()
+    }
+
+    /// Украшения окна в этом кадре, снизу вверх, поверх самого окна. Ядро
+    /// спрашивает перед каждым кадром о каждом видном окне: тяжёлое (текст)
+    /// держите готовым. Окно во весь экран не украшают.
+    fn decorate(&mut self, _window: &Decorated) -> Vec<Ornament> {
+        Vec::new()
+    }
+
+    /// Поменялся файл из `Core::watch_file`. После этого ядро разложит окна
+    /// заново.
+    fn file_changed(&mut self, _core: &mut dyn Core) {}
 
     /// Ввод, взятый `Core::grab_input`.
     fn grabbed(&mut self, _input: &Input, _core: &mut dyn Core) {}

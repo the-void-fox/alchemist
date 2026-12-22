@@ -6,11 +6,11 @@
 //! дополнений другие не узнают, и ядро не позовёт дополнение изнутри него
 //! самого.
 
-use std::{collections::HashSet, time::Duration};
+use std::{collections::HashSet, path::Path, time::Duration};
 
 use alchemist_api::{
-    Core, Extension, Input, Key, Modifiers, Opened, Overlay, Point, Rect, Settings, Size, View,
-    WindowId, WindowInfo, WorkspaceId,
+    Core, Decorated, Extension, Input, Key, Modifiers, Opened, Ornament, Overlay, Point, Rect,
+    Settings, Size, View, WindowId, WindowInfo, WorkspaceId,
 };
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use tracing::{debug, info, warn};
@@ -119,6 +119,7 @@ impl Alchemist {
     /// Композитор готов: мониторы есть, цикл событий идёт.
     pub fn ext_started(&mut self) {
         self.tell(|e, core| e.started(core));
+        self.refresh_insets();
     }
 
     /// Человек что-то сделал. Дополнениям — не чаще раза в секунду.
@@ -216,11 +217,30 @@ impl Alchemist {
         let settings = Settings::new(table);
         // Ошибка — прежние настройки остаются, и перезапуск не поможет:
         // дополнение таблицу всё равно «приняло».
-        self.one(plugin, |e, _| {
+        let found = self.one(plugin, |e, _| {
             if let Err(e) = e.configure(&settings) {
                 warn!("[{plugin}] не применено: {e}");
             }
-        })
+        });
+        self.refresh_insets();
+        found
+    }
+
+    /// Украшения окна: от всех дополнений, снизу вверх.
+    pub fn ext_decorate(&mut self, window: &Decorated) -> Vec<Ornament> {
+        let mut out = Vec::new();
+        self.tell(|e, _| out.extend(e.decorate(window)));
+        out
+    }
+
+    /// Поменялся файл, за которым следит дополнение этого создания.
+    /// `false` — его уже нет.
+    pub fn ext_file_changed(&mut self, plugin: &str, generation: u64) -> bool {
+        let found = self.one_of(plugin, Some(generation), |e, core| e.file_changed(core));
+        if found {
+            self.refresh_insets();
+        }
+        found
     }
 
     // ── Плагины на ходу ─────────────────────────────────────────────────
@@ -279,7 +299,7 @@ impl Alchemist {
             list(&removed),
             list(&added)
         );
-        self.relayout();
+        self.refresh_insets();
         self.queue_redraw();
         Ok(())
     }
@@ -548,6 +568,12 @@ impl Core for Alchemist {
                 });
         if let Err(e) = added {
             warn!("таймер плагина {plugin}: {e}");
+        }
+    }
+
+    fn watch_file(&mut self, path: &Path) {
+        if let Some(plugin) = self.calling {
+            self.watch_for(plugin, self.calling_generation, path);
         }
     }
 

@@ -88,6 +88,7 @@ version = "0.1.0"
 dependencies = [
  "alchemist-api",
  "alchemist-floating",
+ "alchemist-frames",
  "alchemist-idle",
  "alchemist-memory",
  "alchemist-overview",
@@ -126,6 +127,16 @@ version = "0.1.0"
 dependencies = [
  "alchemist-api",
  "serde",
+]
+
+[[package]]
+name = "alchemist-frames"
+version = "0.1.0"
+dependencies = [
+ "alchemist-api",
+ "mercurius",
+ "serde",
+ "toml",
 ]
 
 [[package]]
