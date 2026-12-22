@@ -19,18 +19,18 @@
 
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Как идёт время анимации: имя или кубическая Безье `[x1, y1, x2, y2]`, как
 /// в CSS и Hyprland. y больше 1 — проскакивает цель и возвращается.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(untagged)]
 pub enum Curve {
     Named(Named),
     Bezier([f64; 4]),
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Named {
     Linear,
@@ -93,14 +93,18 @@ impl Curve {
 }
 
 /// Один слой настроек анимации, как в конфиге. Не заданное — от слоя выше.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct MotionConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
     /// Миллисекунды; 0 — без анимации.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub duration: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub curve: Option<Curve>,
     /// Во сколько раз замедлить: разглядеть и настроить.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub slowdown: Option<f64>,
 }
 
@@ -132,6 +136,18 @@ impl MotionConfig {
             return Err(format!("slowdown = {s}: нужно от 0.05 до 20"));
         }
         Ok(())
+    }
+}
+
+impl From<Motion> for MotionConfig {
+    /// Слой, где задано всё: отдать собранную анимацию другой программе.
+    fn from(motion: Motion) -> Self {
+        Self {
+            enabled: Some(motion.enabled),
+            duration: Some(motion.duration.as_millis() as u64),
+            curve: Some(motion.curve),
+            slowdown: Some(motion.slowdown),
+        }
     }
 }
 

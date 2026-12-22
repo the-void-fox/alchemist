@@ -11,7 +11,7 @@ use std::{
 };
 
 use alchemist_api::WindowId;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use smithay::{
     backend::renderer::{element::texture::TextureBuffer, gles::GlesTexture},
     desktop::Window,
@@ -28,6 +28,19 @@ pub const ZOOM_FROM: f64 = 0.86;
 pub const KINDS: [&str; 6] = ["move", "resize", "open", "close", "workspace", "overlay"];
 /// Что можно поменять одному окну в `[[rules]]`.
 pub const WINDOW_KINDS: [&str; 4] = ["move", "resize", "open", "close"];
+
+/// Что за анимация, одной строкой: для `alchemist msg animations`.
+pub fn about(kind: &str) -> &'static str {
+    match kind {
+        "move" => "окно едет на новое место",
+        "resize" => "окно меняет размер",
+        "open" => "окно появляется",
+        "close" => "окно закрывается",
+        "workspace" => "смена стола",
+        "overlay" => "стол поверх стола появляется и прячется",
+        _ => "общее для всех",
+    }
+}
 
 /// Слои по имени: `default` и виды.
 pub type Layers = BTreeMap<String, MotionConfig>;
@@ -77,7 +90,7 @@ pub fn check_layers(layers: &Layers, kinds: &[&str], what: &str) -> Result<(), S
 /// Что задано, пока конфиг молчит: своя длительность у каждого вида. В
 /// коде, а не во встроенном конфиге: своя таблица `[animations]` заменяет
 /// встроенную целиком, и длительности не должны пропасть.
-fn base(kind: &str) -> Motion {
+pub fn base(kind: &str) -> Motion {
     let ms = match kind {
         "move" | "resize" => 320,
         "open" => 280,
@@ -95,7 +108,7 @@ fn base(kind: &str) -> Motion {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Slide {
     Horizontal,

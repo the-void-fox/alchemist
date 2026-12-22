@@ -242,7 +242,7 @@ pub struct Alchemist {
     /// Стрелку размера у края окна поставили мы: курсор ушёл — вернуть.
     pub edge_hover: bool,
     /// Слои конфига; поменялся какой-то — применить на ходу.
-    config_source: config::Source,
+    pub config_source: config::Source,
     config_table: toml::Table,
     nested: bool,
     /// Окно попросило весь экран (или развернуться) раньше, чем появилось
