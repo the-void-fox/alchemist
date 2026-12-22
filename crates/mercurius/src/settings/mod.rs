@@ -6,8 +6,11 @@
 //! Раздел — список описаний строк ([`rows`]); чистая логика (что лежит в
 //! Соли, закреплено ли в Nix, поиск) — в [`model`].
 
+mod animations;
 mod lists;
 mod model;
+mod motion;
+mod motion_view;
 mod rows;
 mod widgets;
 
@@ -27,6 +30,7 @@ use serde_json::json;
 
 use lists::{Edit, Layout, PluginInfo, RULE, Side};
 use model::{LATER, Salt, Section, choices, family_value, filter, first_family, number, pinned};
+use motion::Owner;
 use rows::{
     BUILTIN, Control, FontKind, Reader, Roles, Row, config_note, decimal, find, option_of, snap,
     theme_family, theme_number,
@@ -102,6 +106,7 @@ struct Settings {
     /// Соль Alchemist: туда пишется `plugins`.
     alchemist: Option<sal::Values>,
     plugins: Plugins,
+    animations: animations::State,
     /// Что ползунок записал последним: чтобы не писать одно и то же.
     slid: HashMap<&'static str, f64>,
     theme_path: Option<PathBuf>,
@@ -128,6 +133,8 @@ struct Snapshot {
     config_roles: Roles,
     /// `plugins` из Соли Alchemist и где он закреплён в Nix.
     wish: Option<Vec<String>>,
+    /// Сколько анимаций выбрано в Соли Alchemist.
+    window_motions: usize,
     plugins_lock: Option<String>,
 }
 
@@ -182,6 +189,7 @@ impl Settings {
                 .inspect_err(|e| tracing::warn!("Соль Alchemist: {e}"))
                 .ok(),
             plugins: Plugins::Idle,
+            animations: animations::State::default(),
             slid: HashMap::new(),
             theme_path,
             section: Section::Look,
@@ -213,6 +221,7 @@ impl Settings {
             config: self.config_theme(),
             roles: load_roles(true),
             config_roles: load_roles(false),
+            window_motions: animations::count(animations::salt_of(alchemist).as_ref()),
             wish: alchemist.and_then(|v| v.get::<Vec<String>>("plugins").ok().flatten()),
             plugins_lock: alchemist.and_then(|v| v.locked("plugins").ok().flatten()),
         }
@@ -253,6 +262,7 @@ impl Settings {
                 ids.push(row.id);
             }
         }
+        ids.extend(animations::KEPT);
         ids
     }
 
@@ -323,11 +333,15 @@ impl Settings {
         ui.group(Group::column().gap(2.0), |ui| {
             for section in Section::ALL {
                 let selected = self.query.trim().is_empty() && section == self.section;
+                let mut count = snap.salt.count(section);
+                if section == Section::Animations {
+                    count += snap.window_motions;
+                }
                 ui.push(NavItem::new(
                     &format!("nav:{}", section.id()),
                     section.glyph(),
                     section.title(),
-                    snap.salt.count(section),
+                    count,
                     selected,
                     true,
                 ));
@@ -354,7 +368,10 @@ impl Settings {
         ui.push(
             Label::new(
                 "salt-count",
-                &format!("◆ {} в Соли", choices(snap.salt.total())),
+                &format!(
+                    "◆ {} в Соли",
+                    choices(snap.salt.total() + snap.window_motions)
+                ),
             )
             .style(TextStyle::LABEL),
         );
@@ -424,13 +441,11 @@ impl Settings {
             self.rows_view(ui, &found, snap, theme, fonts);
         } else {
             let rows = rows::rows(self.section);
-            if self.section == Section::Animations {
-                ui.push(Label::new("wip", "Раздел в работе").faint());
-            }
             let rows: Vec<&Row> = rows.iter().collect();
             self.rows_view(ui, &rows, snap, theme, fonts);
             match self.section {
                 Section::Bar => self.modules_view(ui, snap),
+                Section::Animations => self.animations_view(ui, snap),
                 Section::Plugins => self.plugins_view(ui, snap),
                 _ => {}
             }
@@ -1025,6 +1040,13 @@ impl Settings {
         for root in self.section.roots() {
             self.forget(&sal::key(&[root]));
         }
+        if self.section == Section::Animations {
+            let status = std::mem::take(&mut self.status);
+            self.forget_in(Owner::Alchemist, Owner::Alchemist.root());
+            if self.status.is_empty() {
+                self.status = status;
+            }
+        }
     }
 
     /// Ответ выбора в строке. `true` — окно надо перестроить сразу.
@@ -1212,6 +1234,9 @@ impl Program for Settings {
                     if section == Section::Plugins && matches!(self.plugins, Plugins::Idle) {
                         self.fetch_plugins(shell, None);
                     }
+                    if section == Section::Animations {
+                        self.fetch_animations(shell);
+                    }
                     self.freeze = None;
                     self.open_font = None;
                     self.status.clear();
@@ -1227,7 +1252,10 @@ impl Program for Settings {
                 }
                 true
             }
-            (id, response) => self.row_response(shell, surface, id, response),
+            (id, response) => match self.animations_response(shell, surface, id, &response) {
+                Some(rebuild) => rebuild,
+                None => self.row_response(shell, surface, id, response),
+            },
         };
         if rebuild {
             self.sync(shell);
@@ -1243,6 +1271,12 @@ impl Program for Settings {
             if let Some(ui) = shell.ui(surface) {
                 ui.focus_widget("search", now);
             }
+            return true;
+        }
+        if self.query.is_empty()
+            && self.freeze.is_none()
+            && self.animations_key(shell, surface, key, now)
+        {
             return true;
         }
         if key.name == KeyName::Escape && !self.query.is_empty() {
@@ -1261,13 +1295,21 @@ impl Program for Settings {
     }
 
     fn message(&mut self, shell: &mut Shell, message: Box<dyn std::any::Any + Send>) {
-        if let Ok(reply) = message.downcast::<PluginsReply>() {
-            self.plugins = match reply.0 {
-                Ok(list) => Plugins::Ready(list),
-                Err(why) => Plugins::Down(why),
-            };
-            self.sync(shell);
+        match message.downcast::<PluginsReply>() {
+            Ok(reply) => {
+                self.plugins = match reply.0 {
+                    Ok(list) => Plugins::Ready(list),
+                    Err(why) => Plugins::Down(why),
+                };
+            }
+            Err(message) => {
+                let Ok(reply) = message.downcast::<animations::Reply>() else {
+                    return;
+                };
+                self.animations_reply(reply.0);
+            }
         }
+        self.sync(shell);
     }
 
     fn closed(&mut self, shell: &mut Shell, _: SurfaceId) {

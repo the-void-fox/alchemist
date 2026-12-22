@@ -76,7 +76,7 @@ impl Section {
             Self::Look => "тема · theme.toml · для всех программ mercurius",
             Self::Wallpaper => "обои · wallpaper.toml",
             Self::Bar => "панель · bar.toml",
-            Self::Animations => "анимации · слои motion",
+            Self::Animations => "слои · общее → программа → часть · своё перекрывает общее",
             Self::Notify => "уведомления · notify.toml",
             Self::Launcher => "лаунчер · launcher.toml",
             Self::Plugins => "плагины Alchemist",

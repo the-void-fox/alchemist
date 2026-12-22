@@ -1,0 +1,795 @@
+//! Раздел «Анимации»: общий выключатель, дерево слоёв двух программ и
+//! выбранный слой — график, раскадровка, длительность, кривая.
+
+use std::time::Duration;
+
+use mercurius::{
+    layout::{Align, Group},
+    shell::{Shell, SurfaceId},
+    text::TextStyle,
+    ui::Ui,
+    widget::{Key, KeyName, Mods, Response},
+    widgets::{Button, Choice, Label, Slider, Toggle},
+};
+use serde_json::{Value, json};
+use transmutatio::MotionConfig;
+
+use super::{
+    Settings, Snapshot,
+    model::Section,
+    motion::{
+        self, CURVES, DEFAULT, Layer, MAX_MS, Owner, SLIDE, SLIDES, Stack, Windows, curve_button,
+        curve_name, key,
+    },
+    motion_view::{LayerRow, MotionView},
+    widgets::{CONTROL_W, GlyphButton, Locked},
+};
+
+/// Виджеты раздела, которые переживают пересборку: захват ползунка,
+/// движение подсветки, точка на графике.
+pub const KEPT: [&str; 7] = [VIEW, ALL, SLOW, ENABLED, DURATION, CURVE, DIRECTION];
+const VIEW: &str = "motion:view";
+const ALL: &str = "motion:all";
+const SLOW: &str = "motion:slowdown";
+const ENABLED: &str = "motion:enabled";
+const DURATION: &str = "motion:duration";
+const CURVE: &str = "motion:curve";
+const DIRECTION: &str = "motion:slide";
+/// Кнопка слоя: `layer:alchemist:open`.
+const LAYER: &str = "layer:";
+
+/// Что известно о слоях Alchemist.
+#[derive(Default)]
+pub enum Known {
+    /// Раздел ещё не открывали.
+    #[default]
+    Idle,
+    Loading,
+    Ready(Windows),
+    /// Alchemist не ответил: причина.
+    Down(String),
+}
+
+/// Состояние раздела.
+pub struct State {
+    pub windows: Known,
+    /// Выбранный слой.
+    owner: Owner,
+    name: String,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            windows: Known::Idle,
+            owner: Owner::Alchemist,
+            name: "open".into(),
+        }
+    }
+}
+
+/// Ответ потока, который спрашивал Alchemist.
+pub struct Reply(pub Result<Windows, String>);
+
+fn ask() -> Result<Windows, String> {
+    if crate::alchemist::socket().is_none() {
+        return Err("нет сокета".into());
+    }
+    let reply = crate::alchemist::request(&json!("animations")).map_err(|e| format!("{e:#}"))?;
+    motion::parse_windows(&reply)
+}
+
+/// Собранное на одну пересборку.
+struct Scene<'a> {
+    windows: Option<&'a Windows>,
+    /// `animations` из Соли Alchemist.
+    salt: Option<Value>,
+    alchemist: Stack,
+    mercurius: Stack,
+    layer: Layer,
+}
+
+impl Scene<'_> {
+    fn stack(&self, owner: Owner) -> &Stack {
+        match owner {
+            Owner::Alchemist => &self.alchemist,
+            Owner::Mercurius => &self.mercurius,
+        }
+    }
+}
+
+/// `animations` из Соли Alchemist, без закреплённого в Nix.
+pub fn salt_of(values: Option<&sal::Values>) -> Option<Value> {
+    let all = values?.unlocked().ok()?;
+    all.get(Owner::Alchemist.root()).cloned()
+}
+
+/// Сколько в разделе выборов у Alchemist.
+pub fn count(salt: Option<&Value>) -> usize {
+    match salt {
+        Some(Value::Object(map)) => map.values().map(|v| count(Some(v))).sum(),
+        Some(Value::Null) | None => 0,
+        Some(_) => 1,
+    }
+}
+
+impl Settings {
+    fn values_of(&self, owner: Owner) -> Option<&sal::Values> {
+        match owner {
+            Owner::Alchemist => self.alchemist.as_ref(),
+            Owner::Mercurius => self.values.as_ref(),
+        }
+    }
+
+    fn put_to(&mut self, owner: Owner, key: &str, value: Value) {
+        let result = match self.values_of(owner) {
+            Some(values) => values.set(key, &value).map_err(|e| e.to_string()),
+            None => Err("Соль недоступна".into()),
+        };
+        self.status = match result {
+            Ok(()) => String::new(),
+            Err(e) => format!("не сохранить: {e}"),
+        };
+    }
+
+    pub(super) fn forget_in(&mut self, owner: Owner, key: &str) {
+        let result = match self.values_of(owner) {
+            Some(values) => values.forget(key).map(|_| ()).map_err(|e| e.to_string()),
+            None => Err("Соль недоступна".into()),
+        };
+        self.slid.clear();
+        self.status = match result {
+            Ok(()) => String::new(),
+            Err(e) => format!("не сбросить: {e}"),
+        };
+    }
+
+    fn lock_of(&self, owner: Owner, key: &str) -> Option<String> {
+        self.values_of(owner)?.locked(key).ok().flatten()
+    }
+
+    /// Спросить слои у Alchemist, в своём потоке. Прежний ответ остаётся на
+    /// экране, пока нет нового.
+    pub(super) fn fetch_animations(&mut self, shell: &mut Shell) {
+        if !matches!(self.animations.windows, Known::Ready(_)) {
+            self.animations.windows = Known::Loading;
+        }
+        let sender = shell.sender();
+        let spawned = std::thread::Builder::new()
+            .name("settings-animations".into())
+            .spawn(move || {
+                let _ = sender.send(Box::new(Reply(ask())));
+            });
+        if let Err(e) = spawned {
+            self.animations.windows = Known::Down(e.to_string());
+        }
+    }
+
+    pub(super) fn animations_reply(&mut self, reply: Result<Windows, String>) {
+        self.animations.windows = match reply {
+            Ok(windows) => Known::Ready(windows),
+            Err(why) => Known::Down(why),
+        };
+    }
+
+    fn scene(&self, ui: &Ui, snap: &Snapshot) -> Scene<'_> {
+        let windows = match &self.animations.windows {
+            Known::Ready(windows) => Some(windows),
+            _ => None,
+        };
+        let salt = salt_of(self.alchemist.as_ref());
+        let alchemist = windows
+            .map(|w| Stack::alchemist(w, salt.as_ref()))
+            .unwrap_or_default();
+        let mercurius = Stack::mercurius(&ui.theme.motion, &snap.config.motion);
+        // Окна неизвестны, а выбрано окно — показать общее оболочки.
+        let shell = motion::mercurius_layers(&mercurius);
+        let chosen = windows
+            .map(motion::alchemist_layers)
+            .unwrap_or_default()
+            .into_iter()
+            .chain(shell.iter().cloned())
+            .find(|l| l.owner == self.animations.owner && l.name == self.animations.name);
+        let layer = chosen.unwrap_or_else(|| shell[0].clone());
+        Scene {
+            windows,
+            salt,
+            alchemist,
+            mercurius,
+            layer,
+        }
+    }
+
+    pub(super) fn animations_view(&self, ui: &mut Ui, snap: &Snapshot) {
+        let scene = self.scene(ui, snap);
+        self.common_view(ui, snap, &scene);
+        ui.group(
+            Group::row().shrinkable().gap(40.0).align(Align::Start),
+            |ui| {
+                ui.group(Group::column().shrinkable().grow().gap(24.0), |ui| {
+                    self.tree_view(ui, snap, &scene);
+                });
+                ui.group(Group::column().shrinkable().grow().gap(16.0), |ui| {
+                    self.layer_view(ui, snap, &scene);
+                });
+            },
+        );
+    }
+
+    /// Карточка сверху: включены ли анимации у всех и замедление.
+    fn common_view(&self, ui: &mut Ui, snap: &Snapshot, scene: &Scene) {
+        let motion = scene.mercurius.motion(DEFAULT);
+        let salted = |field: &str| {
+            snap.salt.has(&key(Owner::Mercurius, DEFAULT, field))
+                || pointer(scene.salt.as_ref(), DEFAULT, field)
+        };
+        let lock = |field: &str| {
+            [Owner::Mercurius, Owner::Alchemist]
+                .into_iter()
+                .find_map(|owner| self.lock_of(owner, &key(owner, DEFAULT, field)))
+        };
+        let card = Group::row()
+            .card()
+            .outline()
+            .shrinkable()
+            .padding(20.0)
+            .gap(16.0);
+        ui.group(card, |ui| {
+            if lock("enabled").is_some() {
+                ui.push(Label::new("motion:all:lock", "⊣").muted());
+            } else {
+                ui.push_kept(Toggle::new(ALL, "Анимации", motion.enabled));
+                set_toggle(ui, ALL, motion.enabled);
+            }
+            ui.group(Group::column().shrinkable().grow().gap(2.0), |ui| {
+                let text = if motion.enabled {
+                    "Анимации включены"
+                } else {
+                    "Анимации выключены"
+                };
+                ui.push(Label::new("motion:all:name", text).strong().shrink());
+                ui.push(
+                    Label::new(
+                        "motion:all:help",
+                        "Выключить — всё переключается сразу, у всех программ",
+                    )
+                    .muted()
+                    .shrink(),
+                );
+            });
+            ui.push(
+                Label::new("motion:slow:name", "замедление")
+                    .style(TextStyle::LABEL)
+                    .faint(),
+            );
+            if lock("slowdown").is_none() {
+                let at = motion::slow_at(motion.slowdown);
+                ui.push_kept(Slider::new(SLOW, "Замедление", at).width(160.0));
+                if let Some(slider) = ui.get_mut::<Slider>(SLOW) {
+                    slider.set_value(at);
+                }
+            }
+            ui.push(
+                Label::new("motion:slow:value", &motion::slow_text(motion.slowdown))
+                    .style(TextStyle::MONO)
+                    .strong()
+                    .reserve("×0,25"),
+            );
+            ui.push(GlyphButton::new(
+                "motion:all:forget",
+                "↺",
+                "Вернуть как в конфиге",
+                salted("enabled") || salted("slowdown"),
+            ));
+        });
+    }
+
+    fn tree_view(&self, ui: &mut Ui, snap: &Snapshot, scene: &Scene) {
+        let heading = |ui: &mut Ui, id: &str, text: &str| {
+            ui.push(
+                Label::new(id, text)
+                    .style(TextStyle::LABEL)
+                    .muted()
+                    .shrink(),
+            );
+        };
+        ui.group(Group::column().shrinkable().gap(2.0), |ui| {
+            heading(ui, "layers:windows", "окна · alchemist");
+            match &self.animations.windows {
+                Known::Ready(windows) => {
+                    for layer in motion::alchemist_layers(windows) {
+                        self.layer_row(ui, snap, scene, &layer);
+                    }
+                }
+                Known::Down(why) => {
+                    ui.push(Label::new("layers:down", "Alchemist не отвечает").faint());
+                    ui.push(
+                        Label::new("layers:why", why)
+                            .style(TextStyle::LABEL)
+                            .faint()
+                            .shrink(),
+                    );
+                    ui.row(|ui| {
+                        ui.push(Button::new("motion:refresh", "Спросить ещё раз").label_style())
+                            .spacer();
+                    });
+                }
+                Known::Idle | Known::Loading => {
+                    ui.push(Label::new("layers:wait", "Спрашиваю Alchemist…").faint());
+                }
+            }
+        });
+        ui.group(Group::column().shrinkable().gap(2.0), |ui| {
+            heading(ui, "layers:shell", "оболочка · mercurius");
+            for layer in motion::mercurius_layers(&scene.mercurius) {
+                self.layer_row(ui, snap, scene, &layer);
+            }
+        });
+        ui.group(Group::column().shrinkable().gap(2.0), |ui| {
+            for (i, line) in [
+                "↑ — своего нет, берётся из слоя выше.",
+                "Для одного окна — [[rules]] у Alchemist,",
+                "для одного виджета — [motion.\"#имя\"].",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                ui.push(
+                    Label::new(&format!("layers:help:{i}"), line)
+                        .muted()
+                        .shrink(),
+                );
+            }
+        });
+    }
+
+    fn layer_row(&self, ui: &mut Ui, snap: &Snapshot, scene: &Scene, layer: &Layer) {
+        let stack = scene.stack(layer.owner);
+        let motion = stack.motion(&layer.name);
+        let root = layer.name == DEFAULT;
+        // У видов окон своя длительность есть всегда, хоть и в коде: общее
+        // её меняет, только если задано.
+        let has = |l: &MotionConfig| l.duration.is_some();
+        let own = has(&stack.own(&layer.name));
+        let inherited = !root && !own && stack.source(&layer.name, has).is_some();
+        let value = if !motion.enabled {
+            "выкл".into()
+        } else if root && layer.owner == Owner::Alchemist && !own {
+            curve_name(motion.curve)
+        } else {
+            format!("{} мс", motion.duration.as_millis())
+        };
+        let salted = match layer.owner {
+            Owner::Alchemist => {
+                let salt = scene.salt.as_ref();
+                salt.is_some_and(|s| s.get(&layer.name).is_some())
+            }
+            Owner::Mercurius => {
+                let path = [Owner::Mercurius.root(), layer.name.as_str()];
+                snap.salt.has(&sal::key(&path))
+            }
+        };
+        ui.push(
+            LayerRow::new(
+                &format!("{LAYER}{}:{}", layer.owner.id(), layer.name),
+                &layer.title,
+                &value,
+            )
+            .root(root)
+            .salted(salted)
+            .inherited(inherited)
+            .selected(scene.layer.owner == layer.owner && scene.layer.name == layer.name),
+        );
+    }
+
+    /// Выбранный слой.
+    fn layer_view(&self, ui: &mut Ui, snap: &Snapshot, scene: &Scene) {
+        let layer = &scene.layer;
+        let stack = scene.stack(layer.owner);
+        let now = stack.motion(&layer.name);
+        let config = stack.config_motion(&layer.name);
+        let own = stack.own(&layer.name);
+        let root = layer.name == DEFAULT;
+        ui.group(Group::column().shrinkable().gap(4.0), |ui| {
+            ui.push(
+                Label::new("layer-title", &layer.title)
+                    .style(TextStyle::DISPLAY.scale(2.6))
+                    .strong()
+                    .shrink(),
+            );
+            let mut parts = vec![
+                layer.owner.id().to_owned(),
+                sal::key(&[layer.owner.root(), &layer.name]),
+            ];
+            let about = scene.windows.map_or("", |w| w.about(&layer.name));
+            if layer.owner == Owner::Alchemist && !about.is_empty() {
+                parts.push(about.into());
+            }
+            ui.push(
+                Label::new("layer-sub", &parts.join(" · "))
+                    .style(TextStyle::LABEL)
+                    .faint()
+                    .shrink(),
+            );
+        });
+        ui.push_kept(MotionView::new(VIEW));
+        if let Some(view) = ui.get_mut::<MotionView>(VIEW) {
+            let id = format!("{}:{}", layer.owner.id(), layer.name);
+            view.show(&id, now, layer.figure);
+        }
+        ui.group(Group::column().shrinkable().gap(0.0), |ui| {
+            ui.separator();
+            // Общий выключатель — в карточке сверху.
+            if !root {
+                let source =
+                    self.help(stack, layer, own.enabled.is_some(), |l| l.enabled.is_some());
+                let field = Field::new("enabled", ENABLED, "Включена", source);
+                self.field_view(ui, snap, scene, field, |ui, lock| {
+                    if lock {
+                        let text = if now.enabled { "да" } else { "нет" };
+                        ui.push(Locked::new("motion:enabled:locked", text, None));
+                    } else {
+                        ui.push_kept(Toggle::new(ENABLED, "Включена", now.enabled));
+                        set_toggle(ui, ENABLED, now.enabled);
+                    }
+                });
+            }
+            // У «общего» Alchemist длительности нет: она у каждого вида своя.
+            if !(root && layer.owner == Owner::Alchemist && own.duration.is_none()) {
+                let mut help = self.help(stack, layer, own.duration.is_some(), |l| {
+                    l.duration.is_some()
+                });
+                if now.duration != config.duration {
+                    help = format!("В конфиге {} мс", config.duration.as_millis());
+                }
+                let field = Field::new("duration", DURATION, "Длительность", help);
+                self.field_view(ui, snap, scene, field, |ui, lock| {
+                    let ms = now.duration.as_millis() as f64;
+                    let text = format!("{ms} мс");
+                    if lock {
+                        ui.push(Locked::new("motion:duration:locked", &text, None));
+                        return;
+                    }
+                    ui.row(|ui| {
+                        let width = CONTROL_W - 110.0;
+                        ui.push_kept(
+                            Slider::new(DURATION, "Длительность", ms / MAX_MS).width(width),
+                        );
+                        if let Some(slider) = ui.get_mut::<Slider>(DURATION) {
+                            slider.set_value((ms / MAX_MS).min(1.0));
+                            let was = config.duration.as_millis() as f64;
+                            let mark = (was != ms).then_some((was / MAX_MS).min(1.0));
+                            slider.set_mark(mark);
+                        }
+                        ui.push(
+                            Label::new("motion:duration:value", &text)
+                                .style(TextStyle::MONO)
+                                .strong()
+                                .reserve("0000 мс"),
+                        );
+                    });
+                });
+            }
+            let mut help = self.help(stack, layer, own.curve.is_some(), |l| l.curve.is_some());
+            let name = curve_name(now.curve);
+            if now.curve != config.curve {
+                help = format!("В конфиге {}", curve_name(config.curve));
+            } else if curve_button(now.curve).is_none_or(|i| CURVES[i].1 != now.curve) {
+                help = format!("{name} · {help}");
+            }
+            let field = Field::new("curve", CURVE, "Кривая", help);
+            self.field_view(ui, snap, scene, field, |ui, lock| {
+                if lock {
+                    ui.push(Locked::new("motion:curve:locked", &name, None));
+                    return;
+                }
+                let mut labels: Vec<&str> = CURVES.iter().map(|(label, _)| *label).collect();
+                match curve_button(now.curve) {
+                    Some(at) => {
+                        ui.push_kept(Choice::new(CURVE, "Кривая", &labels, at).quiet());
+                        set_choice(ui, CURVE, at);
+                    }
+                    // Своя Безье из конфига — пятой кнопкой, без сохранения
+                    // виджета: у него другой набор кнопок.
+                    None => {
+                        labels.push("своя");
+                        ui.push(Choice::new("motion:curve:own", "Кривая", &labels, 4).quiet());
+                    }
+                }
+            });
+            if layer.owner == Owner::Alchemist
+                && layer.name == "workspace"
+                && let Some(windows) = scene.windows
+            {
+                self.slide_view(ui, scene, windows);
+            }
+        });
+    }
+
+    /// Куда уезжает стол: ключ рядом со слоями, а не в слое.
+    fn slide_view(&self, ui: &mut Ui, scene: &Scene, windows: &Windows) {
+        let now = windows.slide(scene.salt.as_ref());
+        let config = windows.config_slide();
+        let label = |value: &str| {
+            (SLIDES.iter().find(|(_, v)| *v == value)).map_or("—", |(label, _)| label)
+        };
+        let key = sal::key(&[Owner::Alchemist.root(), SLIDE]);
+        let lock = self.lock_of(Owner::Alchemist, &key);
+        let salted = pointer_top(scene.salt.as_ref(), SLIDE);
+        let help = if now != config {
+            format!("В конфиге — {}", label(config))
+        } else {
+            "Куда уезжает прежний стол".into()
+        };
+        let row = Line {
+            id: DIRECTION,
+            name: "Направление",
+            help: &help,
+            salted,
+            lock: lock.as_deref(),
+        };
+        line_view(ui, row, |ui, locked| {
+            if locked {
+                ui.push(Locked::new("motion:slide:locked", label(now), None));
+                return;
+            }
+            let at = SLIDES.iter().position(|(_, v)| *v == now).unwrap_or(0);
+            let labels = SLIDES.map(|(label, _)| label);
+            ui.push_kept(Choice::new(DIRECTION, "Направление", &labels, at).quiet());
+            set_choice(ui, DIRECTION, at);
+        });
+    }
+
+    /// Пояснение: своё или откуда взято.
+    fn help(
+        &self,
+        stack: &Stack,
+        layer: &Layer,
+        own: bool,
+        set: impl Fn(&MotionConfig) -> bool,
+    ) -> String {
+        if own {
+            return "Своё у этого слоя".into();
+        }
+        match stack.source(&layer.name, set) {
+            Some(DEFAULT) => "↑ из «Общего»".into(),
+            Some(name) => format!("↑ из [{}.{name}]", layer.owner.root()),
+            None => "Как встроено".into(),
+        }
+    }
+
+    fn field_view(
+        &self,
+        ui: &mut Ui,
+        snap: &Snapshot,
+        scene: &Scene,
+        field: Field,
+        control: impl FnOnce(&mut Ui, bool),
+    ) {
+        let layer = &scene.layer;
+        let key = key(layer.owner, &layer.name, field.key);
+        let salted = match layer.owner {
+            Owner::Alchemist => pointer(scene.salt.as_ref(), &layer.name, field.key),
+            Owner::Mercurius => snap.salt.has(&key),
+        };
+        let lock = self.lock_of(layer.owner, &key);
+        let row = Line {
+            id: field.id,
+            name: field.name,
+            help: &field.help,
+            salted,
+            lock: lock.as_deref(),
+        };
+        line_view(ui, row, control);
+    }
+
+    // Что делают ответы
+
+    /// `Some(true)` — окно надо перестроить сразу, `None` — не из этого
+    /// раздела.
+    pub(super) fn animations_response(
+        &mut self,
+        shell: &mut Shell,
+        surface: SurfaceId,
+        id: &str,
+        response: &Response,
+    ) -> Option<bool> {
+        if let Some(rest) = id.strip_prefix(LAYER) {
+            let (owner, name) = rest.split_once(':')?;
+            self.animations.owner = match owner {
+                "alchemist" => Owner::Alchemist,
+                _ => Owner::Mercurius,
+            };
+            self.animations.name = name.into();
+            self.slid.clear();
+            return Some(true);
+        }
+        if !id.starts_with("motion:") {
+            return None;
+        }
+        let shown = shell.ui(surface).map(|ui| ui.theme.clone())?;
+        let mut text = |id: &str, text: String| {
+            if let Some(label) = shell.ui(surface).and_then(|ui| ui.get_mut::<Label>(id)) {
+                label.set_text(text);
+            }
+        };
+        // Что показано, то и меняется: без Alchemist это слой оболочки.
+        let known = matches!(self.animations.windows, Known::Ready(_));
+        let (owner, name) = match self.animations.owner {
+            Owner::Alchemist if !known => (Owner::Mercurius, DEFAULT.to_owned()),
+            owner => (owner, self.animations.name.clone()),
+        };
+        let slide = sal::key(&[Owner::Alchemist.root(), SLIDE]);
+        match (id, response) {
+            (ALL, Response::Toggled(on)) => self.put_both("enabled", json!(on)),
+            (SLOW, Response::Changed(at)) => {
+                let slow = motion::slide_slow(*at);
+                text("motion:slow:value", motion::slow_text(slow));
+                let same = shown.motion.get(DEFAULT).and_then(|l| l.slowdown) == Some(slow);
+                if self.slid.insert(SLOW, slow) != Some(slow) && !same {
+                    self.put_both("slowdown", json!(slow));
+                }
+            }
+            ("motion:all:forget", Response::Clicked) => {
+                for owner in [Owner::Alchemist, Owner::Mercurius] {
+                    for field in ["enabled", "slowdown"] {
+                        self.forget_in(owner, &key(owner, DEFAULT, field));
+                    }
+                }
+            }
+            ("motion:refresh", Response::Clicked) => self.fetch_animations(shell),
+            (ENABLED, Response::Toggled(on)) => {
+                self.put_to(owner, &key(owner, &name, "enabled"), json!(on));
+            }
+            (DURATION, Response::Changed(at)) => {
+                let ms = motion::slide_ms(*at);
+                text("motion:duration:value", format!("{ms} мс"));
+                if self.slid.insert(DURATION, ms as f64) != Some(ms as f64) {
+                    self.put_to(owner, &key(owner, &name, "duration"), json!(ms));
+                }
+            }
+            (CURVE | "motion:curve:own", Response::Selected(i)) => {
+                if let Some((_, curve)) = CURVES.get(*i) {
+                    self.put_to(owner, &key(owner, &name, "curve"), json!(curve));
+                }
+            }
+            (DIRECTION, Response::Selected(i)) => {
+                if let Some((_, value)) = SLIDES.get(*i) {
+                    self.put_to(Owner::Alchemist, &slide, json!(value));
+                }
+            }
+            ("motion:slide:forget", Response::Clicked) => {
+                self.forget_in(Owner::Alchemist, &slide);
+            }
+            (id, Response::Clicked) => {
+                let field = id
+                    .strip_prefix("motion:")
+                    .and_then(|id| id.strip_suffix(":forget"))?;
+                self.forget_in(owner, &key(owner, &name, field));
+            }
+            _ => {}
+        }
+        Some(true)
+    }
+
+    /// Общее для всех программ. Нет Alchemist — остаётся оболочка.
+    fn put_both(&mut self, field: &str, value: Value) {
+        let owner = Owner::Alchemist;
+        self.put_to(owner, &key(owner, DEFAULT, field), value.clone());
+        let failed = std::mem::take(&mut self.status);
+        let owner = Owner::Mercurius;
+        self.put_to(owner, &key(owner, DEFAULT, field), value);
+        if self.status.is_empty() {
+            self.status = failed;
+        }
+    }
+
+    /// Пробел — проиграть, если им не печатают и не нажимают другое.
+    pub(super) fn animations_key(
+        &mut self,
+        shell: &mut Shell,
+        surface: SurfaceId,
+        key: &Key,
+        now: Duration,
+    ) -> bool {
+        if key.name != KeyName::Space
+            || key.mods != Mods::default()
+            || self.section != Section::Animations
+        {
+            return false;
+        }
+        let Some(ui) = shell.ui(surface) else {
+            return false;
+        };
+        if (ui.focused_id()).is_some_and(|id| !id.starts_with(LAYER) && id != "nav:animations") {
+            return false;
+        }
+        let Some(view) = ui.get_mut::<MotionView>(VIEW) else {
+            return false;
+        };
+        view.play(now);
+        true
+    }
+}
+
+/// Поле слоя: ключ, имя виджета, подпись и пояснение.
+struct Field {
+    key: &'static str,
+    id: &'static str,
+    name: &'static str,
+    help: String,
+}
+
+impl Field {
+    fn new(key: &'static str, id: &'static str, name: &'static str, help: String) -> Self {
+        Self {
+            key,
+            id,
+            name,
+            help,
+        }
+    }
+}
+
+struct Line<'a> {
+    id: &'a str,
+    name: &'a str,
+    help: &'a str,
+    salted: bool,
+    lock: Option<&'a str>,
+}
+
+/// Строка справа от списка: ◆, подпись, выбор, ↺.
+fn line_view(ui: &mut Ui, line: Line, control: impl FnOnce(&mut Ui, bool)) {
+    let id = line.id;
+    ui.group(Group::row().shrinkable().inset(0.0, 12.0).gap(12.0), |ui| {
+        ui.push(
+            Label::new(&format!("{id}:mark"), if line.salted { "◆" } else { "" })
+                .style(TextStyle::SYMBOL.scale(0.6))
+                .reserve("◆"),
+        );
+        ui.group(Group::column().shrinkable().gap(2.0).grow(), |ui| {
+            let mut name = Label::new(&format!("{id}:name"), line.name).shrink();
+            name.set_strong(line.salted);
+            ui.push(name);
+            let help = match line.lock {
+                Some(at) => format!("Закреплено в {at}"),
+                None => line.help.to_owned(),
+            };
+            ui.push(Label::new(&format!("{id}:help"), &help).muted().shrink());
+        });
+        control(ui, line.lock.is_some());
+        ui.push(GlyphButton::new(
+            &format!("{id}:forget"),
+            "↺",
+            "Вернуть как в конфиге",
+            line.salted && line.lock.is_none(),
+        ));
+    });
+    ui.separator();
+}
+
+/// Есть ли в Соли Alchemist поле слоя.
+fn pointer(salt: Option<&Value>, layer: &str, field: &str) -> bool {
+    salt.and_then(|s| s.get(layer)?.get(field)).is_some()
+}
+
+fn pointer_top(salt: Option<&Value>, key: &str) -> bool {
+    salt.and_then(|s| s.get(key)).is_some()
+}
+
+fn set_toggle(ui: &mut Ui, id: &str, on: bool) {
+    if let Some(toggle) = ui.get_mut::<Toggle>(id)
+        && toggle.is_on() != on
+    {
+        toggle.set(on);
+    }
+}
+
+fn set_choice(ui: &mut Ui, id: &str, at: usize) {
+    if let Some(choice) = ui.get_mut::<Choice>(id)
+        && choice.selected() != at
+    {
+        choice.set_selected(at);
+    }
+}

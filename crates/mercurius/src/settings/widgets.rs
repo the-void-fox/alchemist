@@ -18,12 +18,12 @@ use vello_cpu::kurbo::{BezPath, Cap, Circle, Join, Point, Rect, RoundedRect, Sha
 pub const CONTROL_W: f64 = 280.0;
 
 /// Enter и пробел нажимают.
-fn pressed(key: &Key) -> bool {
+pub fn pressed(key: &Key) -> bool {
     key.mods == Mods::default() && matches!(key.name, KeyName::Enter | KeyName::Space)
 }
 
 /// Общее: подсветка под мышью и щелчок.
-fn click(hover: &mut Tween, cx: &mut Cx, rect: Rect, input: Input) -> Option<Response> {
+pub fn click(hover: &mut Tween, cx: &mut Cx, rect: Rect, input: Input) -> Option<Response> {
     let motion = cx.motion("pick", "hover", "");
     match input {
         Input::Enter(_) => hover.go(1.0, &motion, cx.now),
@@ -34,7 +34,7 @@ fn click(hover: &mut Tween, cx: &mut Cx, rect: Rect, input: Input) -> Option<Res
     None
 }
 
-fn centered_y(rect: Rect, layout: &Layout<Rgba>) -> f64 {
+pub fn centered_y(rect: Rect, layout: &Layout<Rgba>) -> f64 {
     rect.y0 + (rect.height() - f64::from(layout.height())) / 2.0
 }
 
