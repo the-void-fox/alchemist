@@ -88,7 +88,8 @@ pub struct Ui {
     /// от верха бегунка.
     bar_drag: Option<(usize, f64)>,
     /// После раскладки — прокрутить к виджету с этим именем.
-    scroll_to: Option<String>,
+    /// От какого виджета и до какого.
+    scroll_to: Option<(String, String)>,
     /// Масштаб монитора с последнего кадра: смещение — целыми пикселями,
     /// чтобы текст не расплывался.
     scale: f64,
@@ -587,10 +588,11 @@ impl Ui {
         if relaid || self.scrolls.iter().any(|s| s.alive) {
             self.place_scrolled(now);
         }
-        if let Some(id) = self.scroll_to.take()
-            && let Some(i) = self.widgets.iter().position(|w| w.id() == id)
+        if let Some((from, to)) = self.scroll_to.take()
+            && let Some(i) = self.widgets.iter().position(|w| w.id() == from)
         {
-            self.scroll_into(i, now);
+            let last = self.widgets.iter().position(|w| w.id() == to);
+            self.scroll_into(i, last.unwrap_or(i), now);
             self.place_scrolled(now);
         }
     }
@@ -1298,7 +1300,7 @@ impl Ui {
         let (i, part) = node_target(request.target_node)?;
         if request.action == Action::ScrollIntoView && part.is_none() {
             self.layout(now);
-            self.scroll_into(i, now);
+            self.scroll_into(i, i, now);
             return None;
         }
         if let Some(j) = part {
@@ -1313,7 +1315,7 @@ impl Ui {
                 self.focus_visible = true;
                 self.set_focus(Some(i), now);
                 self.layout(now);
-                self.scroll_into(i, now);
+                self.scroll_into(i, i, now);
             }
             return None;
         }
@@ -1346,14 +1348,25 @@ impl Ui {
         let found = self.widgets.iter().position(|w| w.id() == id);
         if found.is_some() {
             self.set_focus(found, now);
-            self.scroll_to = Some(id.into());
+            self.scroll_into_view(id);
         }
     }
 
     /// Прокрутить так, чтобы виджет `id` был виден (после ближайшей
     /// раскладки: его может ещё не быть — окно пересобирается).
     pub fn scroll_into_view(&mut self, id: &str) {
-        self.scroll_to = Some(id.into());
+        self.scroll_range_into_view(id, id);
+    }
+
+    /// То же для куска страницы от виджета `from` до `to` (строка и то, что
+    /// под ней раскрылось). Не влезает целиком — видно его начало.
+    pub fn scroll_range_into_view(&mut self, from: &str, to: &str) {
+        self.scroll_to = Some((from.into(), to.into()));
+    }
+
+    /// Размер поверхности, точек.
+    pub fn size(&self) -> (f64, f64) {
+        self.size
     }
 
     /// Прокручиваемую группу `group` — сразу в начало: сменилась страница.
@@ -1371,9 +1384,9 @@ impl Ui {
             .map_or(0.0, Scroller::target)
     }
 
-    /// Прокрутить так, чтобы виджет `i` был виден с запасом; во вложенных
-    /// прокрутках — каждую, изнутри наружу.
-    fn scroll_into(&mut self, i: usize, now: Duration) {
+    /// Прокрутить так, чтобы виджеты от `i` до `last` были видны с запасом;
+    /// во вложенных прокрутках — каждую, изнутри наружу.
+    fn scroll_into(&mut self, i: usize, last: usize, now: Duration) {
         let (Some(mut s), Some(&rect)) = (
             self.widget_scroll.get(i).copied().flatten(),
             self.laid.widgets.get(i),
@@ -1381,7 +1394,10 @@ impl Ui {
             return;
         };
         let margin = self.theme.shape.padding * 2.0;
-        let mut want = rect;
+        let mut want = match self.laid.widgets.get(last) {
+            Some(&last) => rect.union(last),
+            None => rect,
+        };
         loop {
             let scroll = &self.scrolls[s];
             let (view, at) = (scroll.view, scroll.target());
@@ -1502,7 +1518,7 @@ impl Ui {
             (Some(at), true) => (at + order.len() - 1) % order.len(),
         };
         self.set_focus(Some(order[next]), now);
-        self.scroll_into(order[next], now);
+        self.scroll_into(order[next], order[next], now);
     }
 
     /// Клавиша: Tab и Shift+Tab ведут фокус, остальное — виджету в фокусе.

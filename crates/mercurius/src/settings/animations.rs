@@ -22,6 +22,7 @@ use super::{
         curve_name, key,
     },
     motion_view::{LayerRow, MotionView},
+    named,
     widgets::{CONTROL_W, GlyphButton, Locked},
 };
 
@@ -56,6 +57,15 @@ pub struct State {
     /// Выбранный слой.
     owner: Owner,
     name: String,
+    /// В узком окне выбранный слой свёрнут повторным щелчком.
+    folded: bool,
+}
+
+#[cfg(test)]
+impl State {
+    pub fn fold(&mut self, folded: bool) {
+        self.folded = folded;
+    }
 }
 
 impl Default for State {
@@ -64,6 +74,7 @@ impl Default for State {
             windows: Known::Idle,
             owner: Owner::Alchemist,
             name: "open".into(),
+            folded: false,
         }
     }
 }
@@ -203,6 +214,13 @@ impl Settings {
     pub(super) fn animations_view(&self, ui: &mut Ui, snap: &Snapshot) {
         let scene = self.scene(ui, snap);
         self.common_view(ui, snap, &scene);
+        // Двум колонкам тесно: слой раскрывается под своей строкой.
+        if self.narrow {
+            ui.group(Group::column().shrinkable().gap(24.0), |ui| {
+                self.tree_view(ui, snap, &scene);
+            });
+            return;
+        }
         ui.group(
             Group::row().shrinkable().gap(40.0).align(Align::Start),
             |ui| {
@@ -228,14 +246,10 @@ impl Settings {
                 .into_iter()
                 .find_map(|owner| self.lock_of(owner, &key(owner, DEFAULT, field)))
         };
-        let card = Group::row()
-            .card()
-            .outline()
-            .shrinkable()
-            .padding(20.0)
-            .gap(16.0);
-        ui.group(card, |ui| {
-            if lock("enabled").is_some() {
+        let locked = lock("enabled").is_some();
+        let slow_locked = lock("slowdown").is_some();
+        let switch = |ui: &mut Ui| {
+            if locked {
                 ui.push(Label::new("motion:all:lock", "⊣").muted());
             } else {
                 ui.push_kept(Toggle::new(ALL, "Анимации", motion.enabled));
@@ -254,12 +268,14 @@ impl Settings {
                         .shrink(),
                 );
             });
+        };
+        let slow = |ui: &mut Ui| {
             ui.push(
                 Label::new("motion:slow:name", "замедление")
                     .style(TextStyle::LABEL)
                     .faint(),
             );
-            if lock("slowdown").is_none() {
+            if !slow_locked {
                 let at = motion::slow_at(motion.slowdown);
                 ui.push_kept(Slider::new(SLOW, "Замедление", at).width(160.0));
                 if let Some(slider) = ui.get_mut::<Slider>(SLOW) {
@@ -272,12 +288,34 @@ impl Settings {
                     .strong()
                     .reserve("×0,25"),
             );
+        };
+        let forget = |ui: &mut Ui| {
             ui.push(GlyphButton::new(
                 "motion:all:forget",
                 "↺",
                 "Вернуть как в конфиге",
                 salted("enabled") || salted("slowdown"),
             ));
+        };
+        // В узком окне замедление — вторым рядом.
+        let card = if self.narrow {
+            Group::column()
+        } else {
+            Group::row()
+        };
+        let card = card.card().outline().shrinkable().padding(20.0).gap(16.0);
+        ui.group(card, |ui| {
+            if self.narrow {
+                ui.group(Group::row().shrinkable().gap(16.0), |ui| {
+                    switch(ui);
+                    forget(ui);
+                });
+                ui.group(Group::row().shrinkable().gap(16.0), |ui| slow(ui));
+            } else {
+                switch(ui);
+                slow(ui);
+                forget(ui);
+            }
         });
     }
 
@@ -366,6 +404,7 @@ impl Settings {
                 snap.salt.has(&sal::key(&path))
             }
         };
+        let selected = scene.layer.owner == layer.owner && scene.layer.name == layer.name;
         ui.push(
             LayerRow::new(
                 &format!("{LAYER}{}:{}", layer.owner.id(), layer.name),
@@ -375,8 +414,12 @@ impl Settings {
             .root(root)
             .salted(salted)
             .inherited(inherited)
-            .selected(scene.layer.owner == layer.owner && scene.layer.name == layer.name),
+            .selected(selected),
         );
+        if self.narrow && selected && !self.animations.folded {
+            let open = Group::column().shrinkable().inset(12.0, 12.0).gap(16.0);
+            ui.group(open, |ui| self.layer_view(ui, snap, scene));
+        }
     }
 
     /// Выбранный слой.
@@ -388,12 +431,15 @@ impl Settings {
         let own = stack.own(&layer.name);
         let root = layer.name == DEFAULT;
         ui.group(Group::column().shrinkable().gap(4.0), |ui| {
-            ui.push(
-                Label::new("layer-title", &layer.title)
-                    .style(TextStyle::DISPLAY.scale(2.6))
-                    .strong()
-                    .shrink(),
-            );
+            // В узком окне имя — в строке прямо над этим.
+            if !self.narrow {
+                ui.push(
+                    Label::new("layer-title", &layer.title)
+                        .style(TextStyle::DISPLAY.scale(2.6))
+                        .strong()
+                        .shrink(),
+                );
+            }
             let mut parts = vec![
                 layer.owner.id().to_owned(),
                 sal::key(&[layer.owner.root(), &layer.name]),
@@ -413,6 +459,7 @@ impl Settings {
         if let Some(view) = ui.get_mut::<MotionView>(VIEW) {
             let id = format!("{}:{}", layer.owner.id(), layer.name);
             view.show(&id, now, layer.figure);
+            view.set_low(self.narrow);
         }
         ui.group(Group::column().shrinkable().gap(0.0), |ui| {
             ui.separator();
@@ -525,7 +572,7 @@ impl Settings {
             salted,
             lock: lock.as_deref(),
         };
-        line_view(ui, row, |ui, locked| {
+        line_view(ui, self.narrow, row, |ui, locked| {
             if locked {
                 ui.push(Locked::new("motion:slide:locked", label(now), None));
                 return;
@@ -577,7 +624,7 @@ impl Settings {
             salted,
             lock: lock.as_deref(),
         };
-        line_view(ui, row, control);
+        line_view(ui, self.narrow, row, control);
     }
 
     // Что делают ответы
@@ -594,12 +641,22 @@ impl Settings {
     ) -> Option<bool> {
         if let Some(rest) = id.strip_prefix(LAYER) {
             let (owner, name) = rest.split_once(':')?;
-            self.animations.owner = match owner {
+            let owner = match owner {
                 "alchemist" => Owner::Alchemist,
                 _ => Owner::Mercurius,
             };
-            self.animations.name = name.into();
+            let state = &mut self.animations;
+            let same = state.owner == owner && state.name == name;
+            state.folded = self.narrow && same && !state.folded;
+            state.owner = owner;
+            state.name = name.into();
             self.slid.clear();
+            // Раскрытое выше схлопнулось, это — выросло: показать целиком.
+            if self.narrow
+                && let Some(ui) = shell.ui(surface)
+            {
+                ui.scroll_range_into_view(id, &format!("{CURVE}:forget"));
+            }
             return Some(true);
         }
         if !id.starts_with("motion:") {
@@ -741,7 +798,7 @@ struct Line<'a> {
 }
 
 /// Строка справа от списка: ◆, подпись, выбор, ↺.
-fn line_view(ui: &mut Ui, line: Line, control: impl FnOnce(&mut Ui, bool)) {
+fn line_view(ui: &mut Ui, narrow: bool, line: Line, control: impl FnOnce(&mut Ui, bool)) {
     let id = line.id;
     ui.group(Group::row().shrinkable().inset(0.0, 12.0).gap(12.0), |ui| {
         ui.push(
@@ -749,17 +806,16 @@ fn line_view(ui: &mut Ui, line: Line, control: impl FnOnce(&mut Ui, bool)) {
                 .style(TextStyle::SYMBOL.scale(0.6))
                 .reserve("◆"),
         );
-        ui.group(Group::column().shrinkable().gap(2.0).grow(), |ui| {
-            let mut name = Label::new(&format!("{id}:name"), line.name).shrink();
-            name.set_strong(line.salted);
-            ui.push(name);
-            let help = match line.lock {
-                Some(at) => format!("Закреплено в {at}"),
-                None => line.help.to_owned(),
-            };
-            ui.push(Label::new(&format!("{id}:help"), &help).muted().shrink());
+        let mut name = Label::new(&format!("{id}:name"), line.name).shrink();
+        name.set_strong(line.salted);
+        let help = match line.lock {
+            Some(at) => format!("Закреплено в {at}"),
+            None => line.help.to_owned(),
+        };
+        let help = Label::new(&format!("{id}:help"), &help).muted().shrink();
+        named(ui, narrow, (name, help), |ui| {
+            control(ui, line.lock.is_some());
         });
-        control(ui, line.lock.is_some());
         ui.push(GlyphButton::new(
             &format!("{id}:forget"),
             "↺",

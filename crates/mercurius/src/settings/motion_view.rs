@@ -168,6 +168,8 @@ pub struct MotionView {
     at: f64,
     playing: Option<Animation>,
     pressed: bool,
+    /// График пониже: в узком окне он стоит посреди списка.
+    low: bool,
     graph_h: f64,
     label_h: f64,
     frame_h: f64,
@@ -183,6 +185,7 @@ impl MotionView {
             at: START,
             playing: None,
             pressed: false,
+            low: false,
             graph_h: 0.0,
             label_h: 0.0,
             frame_h: 0.0,
@@ -197,6 +200,10 @@ impl MotionView {
         }
         self.motion = motion;
         self.figure = figure;
+    }
+
+    pub fn set_low(&mut self, low: bool) {
+        self.low = low;
     }
 
     /// Проиграть с начала. Выключенную — нечего.
@@ -449,7 +456,7 @@ impl Widget for MotionView {
     }
     fn measure(&mut self, cx: &mut Cx) -> (f64, f64) {
         self.label_h = f64::from(cx.theme.font.size) * 1.1;
-        self.graph_h = 280.0;
+        self.graph_h = if self.low { 190.0 } else { 280.0 };
         self.frame_h = 64.0;
         let h = self.graph_h + 20.0 + self.label_h + 8.0 + self.frame_h + 8.0 + self.label_h;
         (320.0, h)

@@ -439,6 +439,11 @@ pub trait Program: 'static {
     /// Мониторы появились, пропали или поменялись.
     fn outputs_changed(&mut self, _shell: &mut Shell) {}
 
+    /// Окну дали другой размер (плитка, половина экрана): [`Ui::size`] уже
+    /// новый, кадра с ним ещё не было — можно пересобрать содержимое под
+    /// новую ширину.
+    fn resized(&mut self, _shell: &mut Shell, _surface: SurfaceId) {}
+
     /// Композитор закрыл поверхность (монитор отключили), окно попросили
     /// закрыть или всплывающее с захватом убрали щелчком мимо него. По
     /// умолчанию — закрыть её (и всплывающие от неё).
@@ -2150,6 +2155,7 @@ impl WindowHandler for Shell {
         else {
             return;
         };
+        let was = (view.width, view.height);
         // Размера нет — решать нам: остаётся прежний.
         if let Some(w) = configure.new_size.0 {
             view.width = w.get();
@@ -2160,6 +2166,12 @@ impl WindowHandler for Shell {
         view.configured = true;
         view.dirty = true;
         view.frame_pending = false;
+        if was != (view.width, view.height) {
+            let id = view.id;
+            view.ui
+                .resize(f64::from(view.width), f64::from(view.height));
+            self.with_program(|program, shell| program.resized(shell, id));
+        }
     }
 }
 

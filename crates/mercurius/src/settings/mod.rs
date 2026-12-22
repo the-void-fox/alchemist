@@ -47,6 +47,13 @@ const CONTENT: &str = "content";
 /// Левая колонка — тоже, со своей прокруткой.
 const SIDEBAR: &str = "sidebar";
 
+/// Уже этого (при тексте 13; крупнее текст — больше) окно — узкое: половина
+/// экрана. Колонка слева и поля меньше, пояснения — во всю строку под
+/// выбором, слой анимации раскрывается под своей строкой.
+const NARROW: f64 = 1240.0;
+/// Ширина окна, пока композитор не сказал свою.
+const WIDTH: u32 = 1600;
+
 /// Через сколько перечитать плагины после щелчка: Alchemist успеет применить.
 const RECHECK: Duration = Duration::from_millis(500);
 
@@ -132,6 +139,8 @@ struct Settings {
     status: String,
     sync_pending: bool,
     window: Option<SurfaceId>,
+    /// Окно узкое: см. [`NARROW`].
+    narrow: bool,
 }
 
 /// Что окно знает на момент сборки.
@@ -219,6 +228,7 @@ impl Settings {
             status: String::new(),
             sync_pending: false,
             window: None,
+            narrow: false,
         }
     }
 
@@ -288,6 +298,7 @@ impl Settings {
     // Сборка окна
 
     fn populate(&mut self, ui: &mut Ui) {
+        self.narrow = is_narrow(ui);
         let snap = self.snapshot();
         let theme = ui.theme.clone();
         let open = self.open_font.and_then(|id| match &find(id)?.control {
@@ -300,8 +311,12 @@ impl Settings {
         // Всё окно — лист цвета `card` (Ui::sheet), колонку от разделов
         // отделяет черта, как в макете.
         let side = Group::column()
-            .width(340.0)
-            .padding(24.0)
+            .width(if this.narrow {
+                250.0 * f64::from(theme.font.size) / 13.0
+            } else {
+                340.0
+            })
+            .padding(if this.narrow { 20.0 } else { 24.0 })
             .gap(10.0)
             .scroll(SIDEBAR);
         ui.group(side, |ui| this.sidebar(ui, &snap));
@@ -311,7 +326,7 @@ impl Settings {
             Group::column()
                 .grow()
                 .shrinkable()
-                .padding(40.0)
+                .padding(if this.narrow { 28.0 } else { 40.0 })
                 .gap(28.0)
                 .scroll(CONTENT),
             |ui| {
@@ -433,26 +448,37 @@ impl Settings {
             let reset = !section.roots().is_empty();
             (section.title(), section.subtitle().to_owned(), reset)
         };
-        ui.group(Group::row().shrinkable(), |ui| {
-            ui.group(Group::column().shrinkable(), |ui| {
-                ui.push(
-                    Label::new("title", title)
-                        .style(TextStyle::DISPLAY.scale(SECTION_TITLE))
-                        .strong()
-                        .shrink(),
-                );
-                ui.push(
-                    Label::new("subtitle", &subtitle)
-                        .style(TextStyle::LABEL)
-                        .faint()
-                        .shrink(),
-                );
-            });
-            ui.spacer();
+        let title = Label::new("title", title)
+            .style(TextStyle::DISPLAY.scale(SECTION_TITLE))
+            .strong()
+            .shrink();
+        let subtitle = Label::new("subtitle", &subtitle)
+            .style(TextStyle::LABEL)
+            .faint()
+            .shrink();
+        let reset = |ui: &mut Ui| {
             if reset {
                 ui.push(Button::new("reset", "↺ Всё как в конфиге").label_style());
             }
-        });
+        };
+        if self.narrow {
+            // Подзаголовок — во всю ширину, а не до кнопки.
+            ui.group(Group::column().shrinkable(), |ui| {
+                ui.group(Group::row().shrinkable(), |ui| {
+                    ui.push(title).spacer();
+                    reset(ui);
+                });
+                ui.push(subtitle);
+            });
+        } else {
+            ui.group(Group::row().shrinkable(), |ui| {
+                ui.group(Group::column().shrinkable(), |ui| {
+                    ui.push(title).push(subtitle);
+                });
+                ui.spacer();
+                reset(ui);
+            });
+        }
         if let Some(freeze) = &self.freeze {
             self.freeze_view(ui, freeze);
         } else if searching {
@@ -482,7 +508,13 @@ impl Settings {
                 .faint()
                 .shrink()
         };
-        ui.group(Group::row().shrinkable(), |ui| {
+        // В узком окне — столбиком.
+        let legend = if self.narrow {
+            Group::column()
+        } else {
+            Group::row()
+        };
+        ui.group(legend.shrinkable(), |ui| {
             ui.push(tag("legend-salt", "◆ выбрано здесь, лежит в Соли"))
                 .push(tag("legend-pin", "⊣ закреплено в Nix, здесь только видно"))
                 .push(tag("legend-config", "↺ как в конфиге"));
@@ -555,14 +587,13 @@ impl Settings {
                     .style(TextStyle::SYMBOL.scale(0.6))
                     .reserve("◆"),
             );
-            ui.group(Group::column().shrinkable().gap(2.0).grow(), |ui| {
-                let mut name = Label::new(&format!("{id}:name"), row.name).shrink();
-                name.set_strong(salted);
-                ui.push(name);
-                ui.push(Label::new(&format!("{id}:help"), &help).muted().shrink());
-            });
-            ui.group(Group::column().gap(4.0).align(Align::End), |ui| {
-                self.control_view(ui, row, (&now, &conf), salted, lock.as_deref(), fonts);
+            let mut name = Label::new(&format!("{id}:name"), row.name).shrink();
+            name.set_strong(salted);
+            let help = Label::new(&format!("{id}:help"), &help).muted().shrink();
+            named(ui, self.narrow, (name, help), |ui| {
+                ui.group(Group::column().gap(4.0).align(Align::End), |ui| {
+                    self.control_view(ui, row, (&now, &conf), salted, lock.as_deref(), fonts);
+                });
             });
             ui.push(GlyphButton::new(
                 &format!("{id}:forget"),
@@ -729,14 +760,20 @@ impl Settings {
                     .faint(),
             );
         }
-        ui.group(Group::row().shrinkable().gap(12.0).padding(0.0), |ui| {
-            for stage in Stage::ALL {
-                ui.push(StageCard::new(
-                    &format!("stage:{}", stage.name()),
-                    stage,
-                    stage == theme.stage,
-                    lock.is_some(),
-                ));
+        // В узком окне — два ряда по две: иначе подписи не влезают.
+        let in_row = if self.narrow { 2 } else { Stage::ALL.len() };
+        ui.group(Group::column().shrinkable().gap(12.0), |ui| {
+            for stages in Stage::ALL.chunks(in_row) {
+                ui.group(Group::row().shrinkable().gap(12.0), |ui| {
+                    for &stage in stages {
+                        ui.push(StageCard::new(
+                            &format!("stage:{}", stage.name()),
+                            stage,
+                            stage == theme.stage,
+                            lock.is_some(),
+                        ));
+                    }
+                });
             }
         });
     }
@@ -1210,6 +1247,34 @@ impl Settings {
     }
 }
 
+/// Узкое ли окно (см. [`NARROW`]). Размера ещё нет — тот, что попросим.
+fn is_narrow(ui: &Ui) -> bool {
+    let width = match ui.size().0 {
+        w if w > 0.0 => w,
+        _ => f64::from(WIDTH),
+    };
+    width < NARROW * f64::from(ui.theme.font.size) / 13.0
+}
+
+/// Имя с пояснением и выбор. В широком окне выбор — справа от обоих, в узком
+/// пояснение — под ними, во всю ширину строки.
+fn named(ui: &mut Ui, narrow: bool, (name, help): (Label, Label), control: impl FnOnce(&mut Ui)) {
+    if narrow {
+        ui.group(Group::column().shrinkable().gap(4.0).grow(), |ui| {
+            ui.group(Group::row().shrinkable(), |ui| {
+                ui.push(name).spacer();
+                control(ui);
+            });
+            ui.push(help);
+        });
+    } else {
+        ui.group(Group::column().shrinkable().gap(2.0).grow(), |ui| {
+            ui.push(name).push(help);
+        });
+        control(ui);
+    }
+}
+
 impl Program for Settings {
     fn start(&mut self, shell: &mut Shell) {
         let mut ui = Ui::new(shell.theme().clone(), "Настройки")
@@ -1219,7 +1284,7 @@ impl Program for Settings {
         let spec = Spec::Window(WindowSpec {
             title: "Настройки".into(),
             app_id: "mercurius-settings".into(),
-            width: 1600,
+            width: WIDTH,
             height: 1180,
         });
         match shell.open(spec, ui) {
@@ -1389,6 +1454,13 @@ impl Program for Settings {
         self.sync(shell);
     }
 
+    /// Содержимое меняется только на границе узкого и широкого.
+    fn resized(&mut self, shell: &mut Shell, surface: SurfaceId) {
+        if shell.peek(surface).is_some_and(|ui| is_narrow(ui)) != self.narrow {
+            self.sync(shell);
+        }
+    }
+
     fn closed(&mut self, shell: &mut Shell, _: SurfaceId) {
         shell.exit();
     }
@@ -1421,8 +1493,8 @@ mod tests {
         settings.alchemist = None;
         let root = Group::row().gap(0.0).padding(0.0).align(Align::Stretch);
         let mut ui = Ui::new(Theme::default(), "test").root(root);
-        settings.populate(&mut ui);
         ui.resize(width, height);
+        settings.populate(&mut ui);
         let tree = ui.access_tree(Duration::ZERO);
         let mut seen = 0;
         for (_, node) in &tree.nodes {
@@ -1498,16 +1570,56 @@ mod tests {
         let root = Group::row().gap(0.0).padding(0.0).align(Align::Stretch);
         let mut ui = Ui::new(Theme::default(), "test").root(root);
         settings.populate(&mut ui);
-        ui.resize(1100.0, 720.0);
-        let mut widths = Vec::new();
-        for section in Section::ALL {
-            settings.section = section;
-            ui.rebuild(&Settings::kept_ids(), Duration::ZERO, |ui| {
-                settings.populate(ui)
-            });
-            widths.push(bounds_of(&mut ui, "Плагины", Duration::ZERO).x1);
+        for (width, edge) in [(1300.0, 340.0 - 24.0), (960.0, 250.0 - 20.0)] {
+            ui.resize(width, 720.0);
+            let mut widths = Vec::new();
+            for section in Section::ALL {
+                settings.section = section;
+                ui.rebuild(&Settings::kept_ids(), Duration::ZERO, |ui| {
+                    settings.populate(ui)
+                });
+                widths.push(bounds_of(&mut ui, "Плагины", Duration::ZERO).x1);
+            }
+            assert!(widths.iter().all(|w| *w == edge), "{widths:?}");
         }
-        assert!(widths.iter().all(|w| *w == 340.0 - 24.0), "{widths:?}");
+    }
+
+    /// В узком окне слой раскрыт под своей строкой, в широком — сбоку;
+    /// свёрнутый показывает только список.
+    #[test]
+    fn narrow_window_opens_the_layer_in_the_list() {
+        let mut settings = Settings::new(None);
+        settings.values = None;
+        settings.alchemist = None;
+        settings.section = Section::Animations;
+        let root = Group::row().gap(0.0).padding(0.0).align(Align::Stretch);
+        let mut ui = Ui::new(Theme::default(), "test").root(root);
+        let t = Duration::ZERO;
+        let mut at = |settings: &mut Settings, width: f64| {
+            ui.resize(width, 1180.0);
+            ui.rebuild(&Settings::kept_ids(), t, |ui| settings.populate(ui));
+            let tree = ui.access_tree(t);
+            let find = |label: &str| {
+                (tree.nodes.iter())
+                    .find(|(_, n)| n.label() == Some(label))
+                    .and_then(|(_, n)| n.bounds())
+            };
+            (
+                find("Общее").unwrap(),
+                find("Проиграть анимацию"),
+                find("Кнопка").unwrap(),
+            )
+        };
+        let (row, view, next) = at(&mut settings, 1600.0);
+        assert!(view.unwrap().x0 > row.x1, "сбоку");
+        assert!(next.y0 - row.y1 < 10.0);
+        let (row, view, next) = at(&mut settings, 960.0);
+        let view = view.unwrap();
+        assert!(row.y1 < view.y0 && view.y1 < next.y0, "между строками");
+        settings.animations.fold(true);
+        let (row, view, next) = at(&mut settings, 960.0);
+        assert!(view.is_none() && next.y0 - row.y1 < 10.0);
+        assert!(at(&mut settings, 1600.0).1.is_some(), "в широком — всегда");
     }
 
     #[test]
@@ -1532,7 +1644,8 @@ mod tests {
     #[test]
     fn content_fits_any_window_width() {
         for width in [1600.0, 1268.0, 1100.0, 900.0] {
-            assert_fits(width, 1180.0);
+            // В узком окне стадии в два ряда — раздел выше.
+            assert_fits(width, if width < NARROW { 1500.0 } else { 1180.0 });
         }
     }
 
@@ -1569,10 +1682,32 @@ mod tests {
             ]);
             let root = Group::row().gap(0.0).padding(0.0).align(Align::Stretch);
             let mut ui = Ui::new(Theme::default(), "test").root(root);
-            settings.populate(&mut ui);
-            for width in [1600.0, 1100.0] {
+            // Последние — половина экрана 1920 и ещё уже.
+            for width in [1600.0, NARROW, 1100.0, 960.0, 880.0] {
                 ui.resize(width, 1180.0);
-                for (_, node) in &ui.access_tree(Duration::ZERO).nodes {
+                ui.rebuild(&Settings::kept_ids(), Duration::ZERO, |ui| {
+                    settings.populate(ui)
+                });
+                let nodes = ui.access_tree(Duration::ZERO).nodes;
+                let leaves: Vec<_> = (nodes.iter())
+                    .filter(|(_, n)| n.children().is_empty())
+                    .filter_map(|(_, n)| Some((n, n.bounds()?)))
+                    .collect();
+                for (i, (node, a)) in leaves.iter().enumerate() {
+                    for (other, b) in &leaves[i + 1..] {
+                        let w = a.x1.min(b.x1) - a.x0.max(b.x0);
+                        let h = a.y1.min(b.y1) - a.y0.max(b.y0);
+                        assert!(
+                            w <= 0.5 || h <= 0.5,
+                            "{section:?} при {width}: {:?}{:?} лежит на {:?}{:?}",
+                            node.label(),
+                            node.value(),
+                            other.label(),
+                            other.value()
+                        );
+                    }
+                }
+                for (_, node) in &nodes {
                     let Some(b) = node.bounds() else { continue };
                     assert!(
                         b.x0 >= -0.5 && b.x1 <= width + 0.5,
