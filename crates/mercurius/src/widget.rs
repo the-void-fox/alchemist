@@ -23,17 +23,34 @@ use crate::{
 };
 
 /// Куда виджет растягивается, если в группе есть место: `x` — в ширину,
-/// `y` — в высоту.
+/// `y` — в высоту. `shrink` — лишнего не берёт, но вдоль ряда сжимается,
+/// когда тесно (заголовок окна на панели).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Grow {
     pub x: bool,
     pub y: bool,
+    pub shrink: bool,
 }
 
 impl Grow {
-    pub const NONE: Self = Self { x: false, y: false };
-    pub const X: Self = Self { x: true, y: false };
-    pub const BOTH: Self = Self { x: true, y: true };
+    pub const NONE: Self = Self {
+        x: false,
+        y: false,
+        shrink: false,
+    };
+    pub const X: Self = Self {
+        x: true,
+        ..Self::NONE
+    };
+    pub const Y: Self = Self {
+        y: true,
+        ..Self::NONE
+    };
+    pub const BOTH: Self = Self {
+        x: true,
+        y: true,
+        shrink: false,
+    };
 }
 
 /// Что виджету нужно, чтобы считать и рисовать.
@@ -44,6 +61,9 @@ pub struct Cx<'a> {
     pub icons: &'a mut Icons,
     pub(crate) drag: &'a mut Option<Drag>,
     pub(crate) clipboard: &'a mut Clipboard,
+    /// Ширина виджета ещё едет ([`Widget::smooth_size`]): ставит `Ui`
+    /// перед `paint`.
+    pub(crate) resizing: bool,
 }
 
 /// Просьбы к буферу обмена: исполняет их `shell`.
@@ -70,6 +90,12 @@ impl Cx<'_> {
         self.clipboard.paste = true;
     }
 
+    /// В `paint`: ширина виджета ещё едет к той, что он попросил, — его
+    /// `rect` пока не тот. Доехала или не едет вовсе — `false`.
+    pub fn resizing(&self) -> bool {
+        self.resizing
+    }
+
     pub fn motion(&self, kind: &str, what: &str, id: &str) -> Motion {
         self.theme.motion(kind, what, id)
     }
@@ -94,8 +120,54 @@ pub enum Input {
     Leave,
     Press(Point),
     Release(Point),
-    /// Колесо: шаги, вниз — положительные.
-    Scroll(f64),
+    /// Колесо или тачпад: вниз — положительные.
+    Scroll(Scroll),
+}
+
+/// На сколько крутят колесо или ведут по тачпаду.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Scroll {
+    /// Шаги колеса (щелчки, бывают и дробные). У тачпада — его путь в
+    /// точках, делённый на 15: так шагам радуются и те, кому нужны
+    /// только они (громкость, столы).
+    pub steps: f64,
+    /// Путь в точках, если его дал тачпад: прокрутка идёт за пальцами
+    /// сразу, без анимации. У колеса — `None`.
+    pub pixels: Option<f64>,
+}
+
+impl Scroll {
+    /// Колесо: `steps` щелчков.
+    pub fn wheel(steps: f64) -> Self {
+        Self {
+            steps,
+            pixels: None,
+        }
+    }
+
+    /// Тачпад: `pixels` точек пути.
+    pub fn touch(pixels: f64) -> Self {
+        Self {
+            steps: pixels / 15.0,
+            pixels: Some(pixels),
+        }
+    }
+}
+
+/// Что делает колесо над виджетом, когда он лежит в прокручиваемой группе
+/// ([`crate::layout::Group::scroll`]). Вне таких групп колесо достаётся
+/// виджету под курсором всегда.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Wheel {
+    /// Колесо виджету не нужно: крутится группа.
+    #[default]
+    Pass,
+    /// Меняет значение (ползунок): виджету — только когда у него фокус
+    /// клавиатуры, иначе крутится группа и страница не застревает на
+    /// каждом ползунке.
+    Value,
+    /// Крутит своё содержимое (список): всегда виджету.
+    Own,
 }
 
 /// Клавиша, уже переведённая из кодов Wayland.
@@ -213,6 +285,8 @@ pub enum Response {
     Selected(usize),
     /// Пункт списка открыли: Enter или двойной щелчок.
     Activated(usize),
+    /// Курсор перешёл на пункт: меню открывает по наведению подменю.
+    Hovered(usize),
     /// Тема поменялась на ходу (файл темы, Соль, новая система). Приходит
     /// программе с пустым именем: перечитать то, что от темы зависит.
     ThemeChanged,
@@ -261,11 +335,27 @@ pub trait Widget: Any {
     fn tracks_hover(&self) -> bool {
         true
     }
+    /// Ширина меняется плавно, анимацией `вид.size`: соседи в ряду
+    /// сдвигаются, а не прыгают (модули панели появляются и пропадают).
+    /// Пока ширина едет, виджет рисуется только в своей ячейке.
+    fn smooth_size(&self) -> bool {
+        false
+    }
     /// Фокус клавиатуры пришёл или ушёл.
     fn focus(&mut self, _cx: &mut Cx, _focused: bool) {}
     /// Клавиша, пока у виджета фокус.
     fn key(&mut self, _cx: &mut Cx, _rect: Rect, _key: &Key) -> Option<Response> {
         None
+    }
+    /// Что делает колесо над виджетом в прокручиваемой группе.
+    fn wheel(&self) -> Wheel {
+        Wheel::Pass
+    }
+    /// Клавишу листания (PageUp, PageDown, Home, End) виджет в фокусе
+    /// берёт себе: поле ввода — Home и End, ползунок — все. Чего не
+    /// берёт, тем листается прокручиваемая группа вокруг.
+    fn takes_key(&self, _key: &Key) -> bool {
+        false
     }
     /// Текст из буфера обмена, который виджет попросил (`Cx::paste`).
     fn paste(&mut self, _cx: &mut Cx, _text: &str) -> Option<Response> {

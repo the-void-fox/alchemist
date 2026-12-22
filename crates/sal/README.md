@@ -24,12 +24,14 @@
 | Значения | `$SAL_DIR/<программа>.nix`, без `SAL_DIR` — `~/.config/sal/` | выбор в интерфейсе: перекрывает конфиг программы |
 | Память | `~/.local/state/<программа>/state.nix` | что программа запомнила сама; стереть не страшно |
 | Закреплённое | `/etc/sal/<программа>.locks.json` (`SAL_LOCKS_DIR`) | ключи, заданные в конфиге Nix, и где: Соль их не меняет |
+| Разделы | `/etc/sal/<программа>.sections.json` (там же) | части программы со своей опцией в Nix: по ним `freeze` раскладывает строки |
 
 ## Утилита
 
 ```sh
 sal set mercurius colors.accent '#7aa2f7'
 sal set mercurius font.size 14
+sal set mercurius wallpaper.art.style orrery   # раздел части программы
 sal get mercurius                # весь файл; --json — для jq
 sal forget mercurius colors      # снова как в конфиге
 sal freeze mercurius             # строки для configuration.nix
@@ -41,6 +43,20 @@ sal watch mercurius              # строка на каждое изменен
 `"текст"`. Что на Nix не похоже (`#7aa2f7`, `1.2.3`), записывается
 строкой; `-s` — строкой в любом случае. Ключ — путь, как в Nix:
 `windows."org.gnome.Nautilus".size`.
+
+Если программа состоит из частей со своими настройками, у части — раздел в
+том же файле, и ключи в нём устроены так же: `get`, `set`, `forget` и
+закреплённое работают по пути `bar.position`, а `freeze` печатает раздел
+строками для его опции:
+
+```nix
+custom.mercurius.settings = {
+  stage = "albedo";
+};
+custom.mercurius.wallpaper.settings = {
+  art.style = "orrery";
+};
+```
 
 ## Библиотека
 

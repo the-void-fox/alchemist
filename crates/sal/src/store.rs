@@ -23,6 +23,7 @@ pub struct Values {
     program: String,
     store: Store,
     locks: Option<PathBuf>,
+    sections: Option<PathBuf>,
 }
 
 impl Values {
@@ -32,8 +33,10 @@ impl Values {
             Some(dir) => dir,
             None => xdg_dir("XDG_CONFIG_HOME", ".config")?.join("sal"),
         };
-        let locks = env_dir("SAL_LOCKS_DIR").unwrap_or_else(|| PathBuf::from("/etc/sal"));
-        Ok(Self::in_dir(program, dir)?.with_locks(locks.join(format!("{program}.locks.json"))))
+        let nix = env_dir("SAL_LOCKS_DIR").unwrap_or_else(|| PathBuf::from("/etc/sal"));
+        Ok(Self::in_dir(program, dir)?
+            .with_locks(nix.join(format!("{program}.locks.json")))
+            .with_sections(nix.join(format!("{program}.sections.json"))))
     }
 
     /// Значения программы в своей папке, без закреплённых ключей.
@@ -52,6 +55,7 @@ impl Values {
                 header,
             },
             locks: None,
+            sections: None,
         })
     }
 
@@ -60,6 +64,14 @@ impl Values {
     /// (`{"font": {"size": "configuration.nix:42"}}`).
     pub fn with_locks(mut self, path: impl Into<PathBuf>) -> Self {
         self.locks = Some(path.into());
+        self
+    }
+
+    /// Файл разделов: у каких частей программы в Nix своя опция. Его тоже
+    /// пишет модуль Nix: JSON, список имён (`["bar", "wallpaper"]`). Нужен
+    /// он только [`Values::freeze`].
+    pub fn with_sections(mut self, path: impl Into<PathBuf>) -> Self {
+        self.sections = Some(path.into());
         self
     }
 
@@ -129,35 +141,33 @@ impl Values {
 
     /// Закреплённые ключи: дерево JSON, в листьях — «файл:строка».
     fn locks(&self) -> Result<Option<Value>> {
-        let Some(path) = &self.locks else {
-            return Ok(None);
-        };
-        let text = match fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => {
-                return Err(Error::Io {
-                    path: path.clone(),
-                    error,
-                });
-            }
-        };
-        let locks = serde_json::from_str(&text).map_err(|e| Error::Syntax {
-            path: path.clone(),
-            error: SyntaxError {
-                line: e.line(),
-                column: e.column(),
-                message: format!("не JSON: {e}"),
-            },
-        })?;
-        Ok(Some(locks))
+        read_json(self.locks.as_deref())
     }
 
     /// Строки для `configuration.nix`:
-    /// `custom.<программа>.settings = { … };`.
+    /// `custom.<программа>.settings = { … };`, а для разделов со своей
+    /// опцией — `custom.<программа>.<раздел>.settings = { … };`.
     pub fn freeze(&self) -> Result<String> {
+        let sections: Vec<String> = read_json(self.sections.as_deref())?.unwrap_or_default();
+        let mut common = self.all()?;
+        let mut own = String::new();
+        for section in &sections {
+            let part = (common.as_object_mut()).and_then(|all| all.remove(section));
+            let Some(part) = part else { continue };
+            if !part.is_object() {
+                return Err(Error::Value(format!(
+                    "«{section}» в {}: это раздел, а не значение: нужен набор {{ … }}",
+                    self.path().display()
+                )));
+            }
+            let option = key::render(&["custom", &self.program, section, "settings"]);
+            own += &nix::freeze(&part, Some(&option)).map_err(Error::Value)?;
+        }
+        if !own.is_empty() && common.as_object().is_some_and(Map::is_empty) {
+            return Ok(own);
+        }
         let option = key::render(&["custom", &self.program, "settings"]);
-        nix::freeze(&self.all()?, Some(&option)).map_err(Error::Value)
+        Ok(nix::freeze(&common, Some(&option)).map_err(Error::Value)? + &own)
     }
 
     /// Следить, не поменяли ли файл.
@@ -374,7 +384,33 @@ fn write(dir: &Path, name: &str, text: &str) -> io::Result<()> {
     result
 }
 
-/// Где закреплён ключ: строка-место на нём, над ним или под ним.
+/// Файл JSON, который пишет модуль Nix. `None` — файла нет: система не NixOS.
+fn read_json<T: DeserializeOwned>(path: Option<&Path>) -> Result<Option<T>> {
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(Error::Io {
+                path: path.into(),
+                error,
+            });
+        }
+    };
+    serde_json::from_str(&text)
+        .map(Some)
+        .map_err(|e| Error::Syntax {
+            path: path.into(),
+            error: SyntaxError {
+                line: e.line(),
+                column: e.column(),
+                message: format!("ошибка в JSON: {e}"),
+            },
+        })
+}
+
 /// Убрать из значений всё, что закреплено.
 fn strip(values: &mut Value, locks: &Value) {
     let (Value::Object(values), Value::Object(locks)) = (values, locks) else {
@@ -397,6 +433,7 @@ fn strip(values: &mut Value, locks: &Value) {
     }
 }
 
+/// Где закреплён ключ: строка-место на нём, над ним или под ним.
 fn lock_of(locks: &Value, key: &[String]) -> Option<String> {
     fn first(value: &Value) -> Option<String> {
         match value {
@@ -583,6 +620,59 @@ mod tests {
         let table = values.toml().unwrap().unwrap();
         assert_eq!(table["font"]["family"].as_str(), Some("Inter"));
         assert!(table["font"].get("size").is_none());
+    }
+
+    /// У частей программы в Nix свои опции: `freeze` раскладывает строки по
+    /// ним, а закреплённое в них Соль узнаёт по тому же пути.
+    #[test]
+    fn sections_freeze_into_their_own_options() {
+        let tmp = TempDir::new();
+        let sections = tmp.0.join("mercurius.sections.json");
+        let locks = tmp.0.join("mercurius.locks.json");
+        let values = Values::in_dir("mercurius", &tmp.0)
+            .unwrap()
+            .with_locks(&locks)
+            .with_sections(&sections);
+        values.set("wallpaper.art.style", "orrery").unwrap();
+        assert_eq!(
+            values.freeze().unwrap(),
+            "custom.mercurius.settings = {\n  wallpaper.art.style = \"orrery\";\n};\n",
+            "разделов нет — всё в одной опции"
+        );
+
+        fs::write(&sections, r#"["bar", "wallpaper"]"#).unwrap();
+        assert_eq!(
+            values.freeze().unwrap(),
+            "custom.mercurius.wallpaper.settings = {\n  art.style = \"orrery\";\n};\n"
+        );
+        values.set("stage", "albedo").unwrap();
+        values.set("bar.position", "bottom").unwrap();
+        assert_eq!(
+            values.freeze().unwrap(),
+            "custom.mercurius.settings = {\n  stage = \"albedo\";\n};\n\
+             custom.mercurius.bar.settings = {\n  position = \"bottom\";\n};\n\
+             custom.mercurius.wallpaper.settings = {\n  art.style = \"orrery\";\n};\n"
+        );
+
+        fs::write(&locks, r#"{"bar": {"position": "configuration.nix:7"}}"#).unwrap();
+        let error = values.set("bar.position", "top").unwrap_err();
+        assert!(matches!(error, Error::Locked { .. }), "{error}");
+        values.set("bar.height", &32).unwrap();
+        let table = values.toml().unwrap().unwrap();
+        assert_eq!(table["bar"]["height"].as_integer(), Some(32));
+        assert!(table["bar"].get("position").is_none());
+
+        assert!(values.forget("bar").unwrap());
+        assert_eq!(values.get::<Value>("bar").unwrap(), None);
+        fs::write(&locks, "{}").unwrap();
+        values.set("bar", "bottom").unwrap();
+        let error = values.freeze().unwrap_err().to_string();
+        assert!(error.contains("«bar»"), "{error}");
+        values.forget("bar").unwrap();
+        assert_eq!(
+            values.get::<String>("stage").unwrap().as_deref(),
+            Some("albedo")
+        );
     }
 
     #[test]

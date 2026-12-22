@@ -147,4 +147,20 @@ if run build --commit --commit-path tracked.txt >/dev/null 2>&1; then echo 'buil
 # Ошибка сборки не меняет индекс.
 if REBUILD_FAIL=1 run switch >/dev/null 2>&1; then echo 'ошибка сборки не остановила rebuild' >&2; exit 1; fi
 [[ $(git -C "$tmp/flake" diff --cached --name-only) == foreign.txt ]]
+# Пакеты с версией вне флейка: update зовёт pkgs/*.update.sh, update --check —
+# с --check; упавший — только предупреждение, сборка идёт дальше.
+mkdir -p "$tmp/flake/pkgs"
+printf 'printf "updater %%s\\n" "$*" >> "$CALLS"\n' > "$tmp/flake/pkgs/demo.update.sh"
+SCENARIO=same run --check
+grep -qx 'updater --check' "$CALLS"
+run build --update
+grep -qx 'updater ' "$CALLS"
+grep -q '^nixos-rebuild build ' "$CALLS"
+run build
+if grep -q '^updater' "$CALLS"; then echo 'updater без --update' >&2; exit 1; fi
+printf 'exit 1\n' > "$tmp/flake/pkgs/broken.update.sh"
+run build --update
+grep -q 'Не обновился broken.update.sh' "$tmp/out"
+grep -q '^nixos-rebuild build ' "$CALLS"
+rm -r "$tmp/flake/pkgs"
 echo 'rebuild: все тесты пройдены'

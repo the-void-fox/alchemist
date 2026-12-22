@@ -65,16 +65,45 @@ rec {
   layer = lib.mapAttrsRecursive (_: lib.mkOverride priority);
 
   # Модуль, который кладёт значения Соли в custom.<программа>.settings.
+  module = name: moduleWith name [ ];
+
+  # То же для программы из частей со своими настройками: раздел из sections
+  # идёт в custom.<программа>.<раздел>.settings, остальное — в общие.
   # _file — чтобы ошибки в значениях указывали на файл Соли.
-  module =
-    name:
+  moduleWith =
+    name: sections:
     { config, ... }:
+    let
+      values = config.custom.sal.values.${name} or { };
+      part =
+        section:
+        let
+          value = values.${section} or { };
+        in
+        if builtins.isAttrs value then
+          value
+        else
+          throw "sal/${name}.nix, «${section}»: это раздел, а не значение: нужен набор { … }";
+    in
     {
       _file = "sal/${name}.nix";
-      config = lib.setAttrByPath [ "custom" name "settings" ] (
-        layer (config.custom.sal.values.${name} or { })
-      );
+      config.custom.${name} = {
+        settings = layer (removeAttrs values sections);
+      }
+      // lib.genAttrs sections (section: {
+        settings = layer (part section);
+      });
     };
+
+  # Закреплённое у программы из частей: общие settings и, под именем раздела,
+  # settings частей — теми же путями, что в файле Соли (bar.position).
+  # options — опции программы (options.custom.<программа>).
+  locksWith =
+    sections: options:
+    locks options.settings
+    // lib.filterAttrs (_: found: found != { }) (
+      lib.genAttrs sections (section: locks options.${section}.settings)
+    );
 
   # Закреплённое: листья settings, заданные с приоритетом выше Соли, и где
   # они заданы — { font.size = "configuration.nix:42"; }. У опции settings

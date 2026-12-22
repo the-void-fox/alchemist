@@ -1,4 +1,5 @@
-//! Процедурные обои: тонкие линии цвета чернил на бумаге. Три рисунка:
+//! Процедурные обои: тонкие линии цвета чернил на бумаге. Четыре рисунка
+//! (первый, «большой знак», — в sign.rs):
 //! круг трансмутации (кольца с делениями, звёзды, знаки по кольцу),
 //! планеты на орбитах вокруг Солнца с поясом зодиака и «квадратура круга».
 //! Рисунок задаёт число (`seed`): одно число — один рисунок. Знаки ставятся
@@ -19,6 +20,8 @@ use mercurius::{
 };
 use parley::Layout;
 use serde::Deserialize;
+
+use crate::sign::{self, Parts, SignArt, SignChoice, SignKind};
 use vello_cpu::{
     Pixmap,
     kurbo::{Affine, BezPath, Circle, Point, Rect, Shape, Stroke},
@@ -50,6 +53,9 @@ pub enum Style {
     Orrery,
     /// «Квадратура круга»: круг, треугольник, круг, квадрат, круг.
     Emblem,
+    /// Большой знак (сера, ртуть или соль) в круге со шкалами, девизом и
+    /// построением. Только по просьбе: `auto` его не выбирает.
+    Sign,
 }
 
 impl Style {
@@ -346,8 +352,24 @@ impl EmblemPlan {
     }
 }
 
+/// Большой знак: какой и как быстро вращаются шкалы.
+#[derive(Clone, Debug)]
+struct SignPlan {
+    kind: SignKind,
+    /// Число для подписи «круг № …».
+    number: u64,
+}
+
+impl SignPlan {
+    fn speed(&self) -> f64 {
+        // Шкалы лежат на радиусе 500 из 575.
+        sign::SMALL_SPEED.abs().max(sign::LARGE_SPEED.abs()) * (500.0 / 575.0) * RPM
+    }
+}
+
 #[derive(Clone, Debug)]
 enum Plan {
+    Sign(SignPlan),
     Circle(CirclePlan),
     Orrery(OrreryPlan),
     Emblem(EmblemPlan),
@@ -360,9 +382,13 @@ struct Drawing {
 }
 
 impl Drawing {
-    fn new(seed: u64, style: Style) -> Self {
+    fn new(seed: u64, style: Style, sign: SignChoice) -> Self {
         let mut rng = Rng(seed ^ 0xA1C4_E415_7000_0001);
         let plan = match style.pick(&mut rng) {
+            Style::Sign => Plan::Sign(SignPlan {
+                kind: sign.resolve(seed / 7),
+                number: seed,
+            }),
             Style::Orrery => Plan::Orrery(OrreryPlan::new(&mut rng)),
             Style::Emblem => Plan::Emblem(EmblemPlan::new(&mut rng)),
             Style::Circle | Style::Auto => Plan::Circle(CirclePlan::new(&mut rng)),
@@ -376,6 +402,7 @@ impl Drawing {
     /// Быстрее всего движется точка рисунка — доля радиуса в секунду.
     fn speed(&self) -> f64 {
         match &self.plan {
+            Plan::Sign(p) => p.speed(),
             Plan::Circle(p) => p.speed(),
             Plan::Orrery(p) => p.speed(),
             Plan::Emblem(p) => p.speed(),
@@ -393,6 +420,9 @@ pub enum Kind {
         /// Размер круга: доля меньшей стороны экрана.
         size: f64,
         caption: bool,
+        /// Какой знак у вида `sign` и какие части рисуются.
+        sign: SignChoice,
+        parts: SignParts,
         /// Дата римскими цифрами — для подписи.
         date: String,
     },
@@ -402,6 +432,16 @@ pub enum Kind {
         /// Насколько притемнить: 0 — как есть.
         dim: f64,
     },
+}
+
+/// Какие части рисунка включены (ключи `[art]`): зерно — у всех видов,
+/// остальное — у `sign`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SignParts {
+    pub motto: bool,
+    pub construction: bool,
+    pub grain: bool,
+    pub margin_note: bool,
 }
 
 /// Знак, свёрстанный нужного размера, и где у него краска: ставится по
@@ -467,6 +507,10 @@ pub struct Art {
     kind: Kind,
     drawing: Option<Drawing>,
     marks: Marks,
+    /// Вид `sign`: неподвижное, свёрстанное один раз на размер.
+    sign: Option<SignArt>,
+    /// Плитка зерна бумаги для прочих видов и чьими чернилами она.
+    grain: Option<(Rgba, Arc<Pixmap>)>,
     /// Время, от которого считать повороты (анимация выключена — стоит).
     pub clock: Option<Duration>,
     /// Последний нарисованный круг и скорость его самой быстрой точки.
@@ -492,6 +536,8 @@ impl Art {
             kind,
             drawing: None,
             marks: Marks::default(),
+            sign: None,
+            grain: None,
             clock: None,
             motion: None,
         }
@@ -501,6 +547,7 @@ impl Art {
         self.kind = kind;
         self.drawing = None;
         self.marks = Marks::default();
+        self.sign = None;
         self.motion = None;
     }
 
@@ -518,6 +565,7 @@ impl Art {
             seed,
             style,
             caption,
+            sign,
             ref date,
             ..
         } = self.kind
@@ -526,7 +574,7 @@ impl Art {
         };
         let drawing = self
             .drawing
-            .get_or_insert_with(|| Drawing::new(seed, style));
+            .get_or_insert_with(|| Drawing::new(seed, style, sign));
         if (self.marks.big - big).abs() < 0.5 {
             return;
         }
@@ -536,6 +584,8 @@ impl Art {
             ..Marks::default()
         };
         match &drawing.plan {
+            // У вида `sign` своя вёрстка: см. paint_sign.
+            Plan::Sign(_) => {}
             Plan::Circle(p) => {
                 let inner = p.inner() * big;
                 let height = (inner * 1.05).clamp(big * 0.16, big * 0.34);
@@ -598,6 +648,21 @@ impl Art {
         );
         let big = (rect.width().min(rect.height()) * size.clamp(0.1, 1.5) / 2.0).round();
         self.ensure(cx, big);
+        if matches!(self.drawing.as_ref().map(|d| &d.plan), Some(Plan::Sign(_))) {
+            return self.paint_sign(cx, painter, rect, center, big);
+        }
+        // Зерно бумаги — под рисунком любого вида, как у `sign`.
+        if let Kind::Art { parts, .. } = &self.kind
+            && parts.grain
+        {
+            let ink = cx.theme.colors.text;
+            if self.grain.as_ref().is_none_or(|(had, _)| *had != ink) {
+                self.grain = Some((ink, Arc::new(sign::grain_tile(ink))));
+            }
+            if let Some((_, tile)) = &self.grain {
+                sign::paint_grain(painter, tile, rect);
+            }
+        }
         let Some(drawing) = &self.drawing else { return };
         // Секунды для поворотов: без анимации — ноль.
         let t = self
@@ -611,6 +676,7 @@ impl Art {
             paper: cx.theme.colors.background,
         };
         match &drawing.plan {
+            Plan::Sign(_) => {}
             Plan::Circle(p) => s.circle(painter, p, &self.marks),
             Plan::Orrery(p) => s.orrery(painter, p, &self.marks),
             Plan::Emblem(p) => s.emblem(painter, p, &self.marks),
@@ -623,6 +689,51 @@ impl Art {
             let h = f64::from(caption.height());
             painter.text(caption, rect.x0 + 48.0, rect.y1 - 44.0 - h);
         }
+    }
+
+    fn paint_sign(
+        &mut self,
+        cx: &mut Cx,
+        painter: &mut Painter,
+        rect: Rect,
+        center: Point,
+        big: f64,
+    ) {
+        let (Kind::Art { caption, parts, .. }, Some(drawing)) = (&self.kind, &self.drawing) else {
+            return;
+        };
+        let Plan::Sign(plan) = &drawing.plan else {
+            return;
+        };
+        let key = (big, rect.width(), rect.height());
+        if self.sign.as_ref().map(SignArt::key) != Some(key) {
+            let parts = Parts {
+                sign: true,
+                motto: parts.motto,
+                construction: parts.construction,
+                axes: parts.construction,
+                grain: parts.grain,
+                margin_note: parts.margin_note,
+                caption: *caption,
+            };
+            self.sign = Some(SignArt::new(
+                cx,
+                plan.kind,
+                plan.number,
+                big,
+                (rect.width(), rect.height()),
+                parts,
+            ));
+        }
+        let t = self
+            .clock
+            .map_or(0.0, |start| cx.now.saturating_sub(start).as_secs_f64());
+        if let Some(art) = &self.sign {
+            art.paint(painter, &cx.theme.colors, rect, center, t);
+        }
+        let reach = big * 1.02 + 16.0;
+        let disc = Rect::from_center_size(center, (reach * 2.0, reach * 2.0)).intersect(rect);
+        self.motion = Some((disc, drawing.speed() * big));
     }
 
     fn paint_image(
@@ -907,6 +1018,7 @@ impl Widget for Art {
     }
     fn theme_changed(&mut self) {
         self.marks = Marks::default();
+        self.sign = None;
     }
     fn measure(&mut self, _: &mut Cx) -> (f64, f64) {
         (0.0, 0.0)
@@ -991,9 +1103,9 @@ mod tests {
 
     #[test]
     fn same_seed_same_picture() {
-        let a = Drawing::new(42, Style::Circle);
-        let b = Drawing::new(42, Style::Circle);
-        let c = Drawing::new(43, Style::Circle);
+        let a = Drawing::new(42, Style::Circle, SignChoice::Sulfur);
+        let b = Drawing::new(42, Style::Circle, SignChoice::Sulfur);
+        let c = Drawing::new(43, Style::Circle, SignChoice::Sulfur);
         assert_eq!(format!("{a:?}"), format!("{b:?}"));
         assert_ne!(format!("{a:?}"), format!("{c:?}"));
         // Внешнее кольцо есть всегда, кольца по возрастанию.
@@ -1007,7 +1119,7 @@ mod tests {
         // На 1080p радиус круга ~465 px: край — не быстрее 4 px/с.
         let mut styles = std::collections::HashSet::new();
         for seed in 0..200 {
-            let d = Drawing::new(seed, Style::Auto);
+            let d = Drawing::new(seed, Style::Auto, SignChoice::Sulfur);
             styles.insert(std::mem::discriminant(&d.plan));
             let px = d.speed() * 465.0;
             assert!(px > 0.0 && px < 4.0, "seed {seed}: {px} px/с");
@@ -1019,13 +1131,54 @@ mod tests {
     #[test]
     #[ignore]
     fn frame_cost() {
+        let all = SignParts {
+            motto: true,
+            construction: true,
+            grain: true,
+            margin_note: true,
+        };
+        eprintln!("— circle");
+        frame_cost_of(Style::Circle, all);
+        for (name, parts) in [
+            ("sign, всё", all),
+            (
+                "sign без зерна",
+                SignParts {
+                    grain: false,
+                    ..all
+                },
+            ),
+            (
+                "sign без девиза",
+                SignParts {
+                    motto: false,
+                    ..all
+                },
+            ),
+            (
+                "sign без обоих",
+                SignParts {
+                    grain: false,
+                    motto: false,
+                    ..all
+                },
+            ),
+        ] {
+            eprintln!("— {name}");
+            frame_cost_of(Style::Sign, parts);
+        }
+    }
+
+    fn frame_cost_of(style: Style, parts: SignParts) {
         use mercurius::{layout::Group, paint::Painter, theme::Theme, ui::Ui};
         let kind = Kind::Art {
             seed: 7,
-            style: Style::Circle,
+            style,
             position: 0.62,
             size: 0.86,
             caption: true,
+            sign: SignChoice::Sulfur,
+            parts,
             date: "XV · XII · MMXXVI".into(),
         };
         let mut ui = Ui::new(Theme::default(), "bench").root(Group::column().padding(0.0).gap(0.0));

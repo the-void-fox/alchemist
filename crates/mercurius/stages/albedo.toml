@@ -1,0 +1,21 @@
+# Альбедо — белое делание: светлая тема, тушь по бумаге. Слой поверх
+# theme.toml: только цвета, что какой значит — там же.
+[colors]
+background = "#e4e0d8"
+surface = "#cfcac1"
+surface-hover = "#c7c2b9"
+surface-pressed = "#bcb8af"
+text = "#2a2826"
+text-strong = "#121212"
+text-muted = "#2a2826a8"
+text-faint = "#2a28266b"
+accent = "#121212"
+accent-text = "#e4e0d8"
+focus = "#121212"
+selection = "#2a28261a"
+card = "#d8d3c9"
+separator = "#2a282629"
+line = "#2a282629"
+line-strong = "#2a282666"
+scrim = "#e4e0d8b8"
+signal = "#b8461f"

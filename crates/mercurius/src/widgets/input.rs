@@ -36,6 +36,8 @@ pub struct TextInput {
     focus: Tween,
     /// Без подложки и рамки: поле — просто строка текста (лаунчер).
     plain: bool,
+    /// Текст и курсор — цветом `text-strong` (главная строка лаунчера).
+    strong: bool,
     text_style: TextStyle,
     /// Текст задали из программы: курсор — в конец, когда дойдут руки.
     to_end: bool,
@@ -58,6 +60,7 @@ impl TextInput {
             hover: Tween::new(0.0),
             focus: Tween::new(0.0),
             plain: false,
+            strong: false,
             text_style: TextStyle::BODY,
             to_end: false,
         }
@@ -66,6 +69,12 @@ impl TextInput {
     /// Без подложки и рамки.
     pub fn plain(mut self) -> Self {
         self.plain = true;
+        self
+    }
+
+    /// Текст ярче обычного: `text-strong`.
+    pub fn strong(mut self) -> Self {
+        self.strong = true;
         self
     }
 
@@ -108,7 +117,11 @@ impl TextInput {
         styles.insert(StyleProperty::FontWeight(parley::FontWeight::new(
             style.weight,
         )));
-        styles.insert(StyleProperty::Brush(cx.theme.colors.text));
+        styles.insert(StyleProperty::Brush(if self.strong {
+            cx.theme.colors.text_strong
+        } else {
+            cx.theme.colors.text
+        }));
         let muted = cx.theme.colors.text_faint;
         let layout = cx.styled(&self.placeholder, style, muted);
         self.line = f64::from(layout.height().ceil());
@@ -222,7 +235,7 @@ impl Widget for TextInput {
             }
             if let Some(bb) = caret {
                 let r = Rect::new(bb.x0, bb.y0, bb.x1, bb.y1) + origin.to_vec2();
-                p.fill(r, 0.0, c.text);
+                p.fill(r, 0.0, if self.strong { c.text_strong } else { c.text });
             }
         });
     }
@@ -338,6 +351,9 @@ impl Widget for TextInput {
             .replace(['\r', '\n'], " ");
         self.driver(cx).insert_or_replace_selection(&line);
         self.edited(&before)
+    }
+    fn takes_key(&self, key: &Key) -> bool {
+        matches!(key.name, KeyName::Home | KeyName::End)
     }
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self

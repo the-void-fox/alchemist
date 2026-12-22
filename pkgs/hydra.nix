@@ -11,15 +11,13 @@
 
 let
   pname = "hydra";
-  version = "5.0.0";
 
-  # С v5.0 бинарники больше не публикуются на GitHub-релизах — их раздаёт
-  # официальный фид https://hydra-api-us-east-1.losbroxas.org/neo/releases
-  # (стабильный канал, откатов/"pulled" нет).
-  src = fetchurl {
-    url = "https://builds.hydralauncher.gg/neo/releases/${version}/Hydra-Neo-${version}-52d2041-x86_64.AppImage";
-    sha256 = "sha256-vUk8u0pcmrDLxg9Qbroq4lYfaVyv6TZV5TCXuO5mm7M=";
-  };
+  # Версия, адрес и хеш — в hydra.json; его пишет hydra.update.sh (его зовёт
+  # `update`). Руками не править: у каждого релиза в имени файла свой коммит
+  # сборки, поднять одну версию — 404.
+  release = lib.importJSON ./hydra.json;
+  inherit (release) version;
+  src = fetchurl { inherit (release) url hash; };
 
   # Тот же extract, что wrapType2 делает внутри себя: одинаковые входы
   # (pname/version/src) дают один и тот же store path, так что это не

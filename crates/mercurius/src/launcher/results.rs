@@ -1,32 +1,96 @@
-//! Список результатов лаунчера: номер, значок, название и подпись, метка
-//! источника справа. Выбранная строка — подложкой и тонкой чертой слева;
-//! значки программ — серыми, у выбранной — в цвете. Мышь подсвечивает,
-//! щелчок открывает. Выбор двигает программа (стрелки остаются у поля
-//! ввода).
+//! Список результатов лаунчера: знак слева, название и пояснение двумя
+//! строками; буквы, что совпали с запросом, ярче и плотнее. Выбранная
+//! строка — подложкой `selection`, чертой слева и подсказками клавиш
+//! справа; значки программ (`icons = "apps"`) — серыми, у выбранной — в
+//! цвете. Мышь
+//! подсвечивает, щелчок открывает. Выбор двигает программа (стрелки
+//! остаются у поля ввода).
 
 use std::{any::Any, time::Duration};
 
 use accesskit::{Action, ActionRequest, Node, Role};
 use mercurius::{
     paint::Painter,
-    text::TextStyle,
+    text::{TextStyle, ink_bounds},
     theme::Rgba,
-    widget::{Cx, Grow, Input, Response, Widget},
+    widget::{Cx, Grow, Input, Response, Scroll, Wheel, Widget},
 };
 use parley::Layout;
 use transmutatio::Tween;
 use vello_cpu::kurbo::{Point, Rect};
 
-use super::item::{Icon, Item};
+use super::item::{Action as Do, Icon, Item, highlight, runs};
 
 /// Высота строки, логические точки.
-const ROW: f64 = 48.0;
+const ROW: f64 = 56.0;
+/// Воздух над первой и под последней строкой.
+const PAD: f64 = 8.0;
+
+/// Между знаком клавиши и её подписью, и между подсказками.
+const HINT_GAP: f64 = 7.0;
+const HINT_BETWEEN: f64 = 20.0;
+
+/// Подсказки клавиш у выбранной строки — (клавиша, подпись): только те, что
+/// в лаунчере есть.
+pub fn hints(action: &Do) -> Vec<(&'static str, &'static str)> {
+    let mut out = match action {
+        Do::Copy(_) => vec![("↵", "скопировать")],
+        // Запись истории в строку поиска не дополняется: она не для неё.
+        Do::Clip(_) => return vec![("↵", "скопировать"), ("⇧⌦", "забыть")],
+        Do::ClearClips => return vec![("↵", "очистить")],
+        _ => vec![("↵", "открыть")],
+    };
+    if matches!(action, Do::Launch { .. } | Do::Shell { .. }) {
+        out.push(("⇧↵", "в терминале"));
+    }
+    out.push(("⇥", "дополнить"));
+    out
+}
+
+/// Знак клавиши: в Geist стрелки крупнее и одной руки, а в моноширинном их
+/// нет — запасной шрифт рисует их мельче строчных букв.
+const KEY_SCALE: f32 = 0.92;
+
+/// Свёрстанная подсказка: знак клавиши и подпись, с местом их краски —
+/// знак встаёт по середине подписи, а не по рамке строки.
+struct Hint {
+    key: Layout<Rgba>,
+    label: Layout<Rgba>,
+    /// На сколько ниже середины строки начинать знак и подпись.
+    key_dy: f64,
+    label_dy: f64,
+}
+
+impl Hint {
+    fn new(cx: &mut Cx, key: &str, label: &str, ink: Rgba) -> Self {
+        let key = cx.styled(key, TextStyle::BODY.scale(KEY_SCALE), ink);
+        let label = cx.styled(label, TextStyle::LABEL, ink);
+        let middle =
+            |l: &Layout<Rgba>| -ink_bounds(l).map_or(f64::from(l.height()) / 2.0, |r| r.center().y);
+        Self {
+            key_dy: middle(&key),
+            label_dy: middle(&label),
+            key,
+            label,
+        }
+    }
+
+    fn width(&self) -> f64 {
+        f64::from(self.key.width()) + HINT_GAP + f64::from(self.label.width())
+    }
+
+    fn paint(&self, p: &mut Painter, x: f64, mid: f64) {
+        p.text(&self.key, x, mid + self.key_dy);
+        let x = x + f64::from(self.key.width()) + HINT_GAP;
+        p.text(&self.label, x, mid + self.label_dy);
+    }
+}
 
 struct Texts {
-    number: Layout<Rgba>,
-    title: Layout<Rgba>,
+    /// Название кусками: совпавшие с запросом — отдельно.
+    title: Vec<Layout<Rgba>>,
     subtitle: Option<Layout<Rgba>>,
-    tag: Layout<Rgba>,
+    hints: Vec<Hint>,
     glyph: Option<Layout<Rgba>>,
     /// Цвет, которым свёрстано: выбор поменялся — заново.
     selected: bool,
@@ -46,6 +110,8 @@ pub struct Results {
     bar: Tween,
     /// Строка спрашивает «точно?» (выключение).
     armed: Option<usize>,
+    /// Что набрано (без префикса): по нему подсвечиваются буквы.
+    query: String,
     empty: String,
     empty_layout: Option<Layout<Rgba>>,
 }
@@ -63,12 +129,14 @@ impl Results {
             rect: Rect::ZERO,
             bar: Tween::new(0.0),
             armed: None,
+            query: String::new(),
             empty: "Ничего не нашлось".into(),
             empty_layout: None,
         }
     }
 
-    pub fn set_items(&mut self, items: Vec<Item>) {
+    pub fn set_items(&mut self, items: Vec<Item>, query: &str) {
+        self.query = query.into();
         self.texts = items.iter().map(|_| None).collect();
         self.items = items;
         self.selected = 0;
@@ -155,6 +223,27 @@ impl Results {
         }
     }
 
+    /// Куда прокручено.
+    pub fn scroll(&self) -> f64 {
+        self.scroll.target()
+    }
+
+    /// Строки заменили, а выбор и прокрутку оставить, где были (запись
+    /// забыли): без анимации, в пределах нового списка.
+    pub fn restore(&mut self, index: usize, scroll: f64) {
+        let Some(last) = self.items.len().checked_sub(1) else {
+            return;
+        };
+        let index = index.min(last);
+        let max = (self.items.len() as f64 * ROW - self.rect.height()).max(0.0);
+        let top = index as f64 * ROW;
+        // Строка видна целиком: прокрутка не выше её верха и не ниже низа.
+        let low = (top + ROW - self.rect.height()).max(0.0).min(top);
+        self.selected = index;
+        self.bar = Tween::new(index as f64);
+        self.scroll = Tween::new(scroll.clamp(low, top).min(max));
+    }
+
     /// Сколько строк помещается.
     pub fn page(&self) -> isize {
         ((self.rect.height() / ROW).floor() as isize).max(1)
@@ -168,31 +257,49 @@ impl Results {
         let item = &self.items[i];
         let selected = i == self.selected;
         let armed = self.armed == Some(i);
-        let number = cx.styled(&format!("{:02}", i + 1), TextStyle::TAG, c.text_faint);
-        let title = cx.styled(
-            &item.title,
-            TextStyle::BODY.scale(1.08),
-            if selected {
-                c.text
-            } else {
-                c.text.mix(c.text_muted, 0.35)
-            },
+        let (strong, plain) = (
+            TextStyle::BODY.scale(1.15).weight(500.0),
+            TextStyle::BODY.scale(1.15),
         );
+        let rest = if selected { c.text } else { c.text_muted };
+        let spans = highlight(&item.title, &self.query);
+        let title = runs(&item.title, &spans)
+            .into_iter()
+            .map(|(part, hit)| {
+                if hit {
+                    cx.styled(part, strong, c.text_strong)
+                } else {
+                    cx.styled(part, plain, rest)
+                }
+            })
+            .collect();
         let subtitle = if armed {
             Some(cx.styled(
                 "Точно? Enter — да, Esc — нет",
-                TextStyle::BODY.scale(0.85),
+                TextStyle::BODY.scale(0.92),
                 c.signal,
             ))
         } else {
             item.subtitle
                 .as_deref()
-                .map(|s| cx.styled(s, TextStyle::BODY.scale(0.85), c.text_faint))
+                .map(|s| cx.styled(s, TextStyle::BODY.scale(0.92), c.text_faint))
         };
-        let tag = cx.styled(&item.tag, TextStyle::TAG, c.text_faint);
-        let ink = if selected { c.text } else { c.text_muted };
+        let hints = if selected && !armed {
+            hints(&item.action)
+                .into_iter()
+                .map(|(key, label)| Hint::new(cx, key, label, c.text_faint))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let ink = if selected {
+            c.text_strong
+        } else {
+            c.text_muted
+        };
         let glyph = match &item.icon {
-            Icon::Glyph(g) => Some(cx.styled(g, TextStyle::SYMBOL.scale(1.35), ink)),
+            Icon::Glyph(g) => Some(cx.styled(g, TextStyle::SYMBOL.scale(1.385), ink)),
+            Icon::Mono(g) => Some(cx.styled(g, TextStyle::MONO.scale(1.385), ink)),
             // Значка не найдётся — первая буква названия, с засечками.
             Icon::App(_) => {
                 let first: String = item
@@ -206,10 +313,9 @@ impl Results {
             Icon::None => None,
         };
         self.texts[i] = Some(Texts {
-            number,
             title,
             subtitle,
-            tag,
+            hints,
             glyph,
             selected,
         });
@@ -224,6 +330,16 @@ impl Results {
     }
 }
 
+/// Где строки: без воздуха сверху и снизу.
+fn inner(rect: Rect) -> Rect {
+    Rect::new(
+        rect.x0,
+        rect.y0 + PAD,
+        rect.x1,
+        (rect.y1 - PAD).max(rect.y0 + PAD),
+    )
+}
+
 impl Widget for Results {
     fn kind(&self) -> &'static str {
         "results"
@@ -236,12 +352,13 @@ impl Widget for Results {
         self.empty_layout = None;
     }
     fn measure(&mut self, _: &mut Cx) -> (f64, f64) {
-        (320.0, ROW * 3.0)
+        (320.0, ROW * 3.0 + PAD * 2.0)
     }
     fn grow(&self) -> Grow {
         Grow::BOTH
     }
     fn paint(&mut self, cx: &mut Cx, painter: &mut Painter, rect: Rect) {
+        let rect = inner(rect);
         self.rect = rect;
         let c = cx.theme.colors.clone();
         if self.items.is_empty() {
@@ -281,48 +398,51 @@ impl Widget for Results {
                 let y = rect.y0 + i as f64 * ROW - offset;
                 let row = Rect::new(rect.x0, y, rect.x1, y + ROW);
                 if i == selected {
-                    p.fill(row, 0.0, c.surface_hover);
+                    p.fill(row, 0.0, c.selection);
                 } else if hover == Some(i) {
                     p.fill(row, 0.0, c.surface);
                 }
                 let Some(t) = &texts[i] else { continue };
                 let mid = y + ROW / 2.0;
-                p.text(
-                    &t.number,
-                    rect.x0 + 22.0,
-                    mid - f64::from(t.number.height()) / 2.0,
-                );
-                let icon_rect = Rect::new(rect.x0 + 54.0, mid - 11.0, rect.x0 + 76.0, mid + 11.0);
+                let icon_rect = Rect::new(rect.x0 + 20.0, mid - 11.0, rect.x0 + 44.0, mid + 11.0);
                 if let Some(icon) = icon {
                     icon.paint(p, icon_rect, i == selected, 1.0);
                 } else if let Some(glyph) = &t.glyph {
                     let (gw, gh) = (f64::from(glyph.width()), f64::from(glyph.height()));
                     p.text(glyph, icon_rect.center().x - gw / 2.0, mid - gh / 2.0);
                 }
-                let tag_w = f64::from(t.tag.width());
-                p.text(
-                    &t.tag,
-                    rect.x1 - 22.0 - tag_w,
-                    mid - f64::from(t.tag.height()) / 2.0,
-                );
-                let x = rect.x0 + 92.0;
-                let right = rect.x1 - 40.0 - tag_w;
-                let th = f64::from(t.title.height());
-                let block = th + t.subtitle.as_ref().map_or(0.0, |s| f64::from(s.height()));
+                let mut right = rect.x1 - 20.0;
+                for hint in t.hints.iter().rev() {
+                    right -= hint.width();
+                    hint.paint(p, right, mid);
+                    right -= HINT_BETWEEN;
+                }
+                let x = rect.x0 + 62.0;
+                let th = t
+                    .title
+                    .iter()
+                    .map(|l| f64::from(l.height()))
+                    .fold(0.0, f64::max);
+                let gap = if t.subtitle.is_some() { 3.0 } else { 0.0 };
+                let block = th + gap + t.subtitle.as_ref().map_or(0.0, |s| f64::from(s.height()));
                 let top = mid - block / 2.0;
                 p.clipped(Rect::new(x, y, right.max(x), y + ROW), |p| {
-                    p.text(&t.title, x, top);
+                    let mut at = x;
+                    for part in &t.title {
+                        p.text(part, at, top + (th - f64::from(part.height())) / 2.0);
+                        at += f64::from(part.width());
+                    }
                     if let Some(s) = &t.subtitle {
-                        p.text(s, x, top + th);
+                        p.text(s, x, top + th + gap);
                     }
                 });
             }
             // Чёрта выбора слева: едет от строки к строке.
             let y = rect.y0 + bar_at * ROW - offset;
             p.fill(
-                Rect::new(rect.x0, y + 10.0, rect.x0 + 2.0, y + ROW - 10.0),
+                Rect::new(rect.x0, y, rect.x0 + 2.0, y + ROW),
                 0.0,
-                c.text,
+                c.text_strong,
             );
             if max > 0.0 {
                 let h = rect.height() * rect.height() / (rect.height() + max);
@@ -336,6 +456,7 @@ impl Widget for Results {
         });
     }
     fn input(&mut self, cx: &mut Cx, rect: Rect, input: Input) -> Option<Response> {
+        let rect = inner(rect);
         match input {
             Input::Enter(p) | Input::Move(p) => self.hover = self.at(rect, p),
             Input::Leave => {
@@ -350,7 +471,7 @@ impl Widget for Results {
                     .filter(|&i| Some(i) == self.at(rect, p))?;
                 return Some(Response::Activated(i));
             }
-            Input::Scroll(steps) => {
+            Input::Scroll(Scroll { steps, .. }) => {
                 let max = (self.items.len() as f64 * ROW - rect.height()).max(0.0);
                 let to = (self.scroll.target() + steps * ROW * 2.0).clamp(0.0, max);
                 let motion = cx.motion("results", "scroll", &self.id);
@@ -374,6 +495,7 @@ impl Widget for Results {
         node
     }
     fn access_children(&self, rect: Rect) -> Vec<Node> {
+        let rect = inner(rect);
         let offset = self.scroll.target();
         self.items
             .iter()
@@ -409,7 +531,30 @@ impl Widget for Results {
         (request.action == Action::Click && child < self.items.len())
             .then_some(Response::Activated(child))
     }
+    fn wheel(&self) -> Wheel {
+        Wheel::Own
+    }
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hints_only_for_what_exists() {
+        let launch = Do::Launch {
+            argv: vec!["x".into()],
+            terminal: false,
+        };
+        let labels = |action: &Do| -> Vec<&str> { hints(action).iter().map(|h| h.1).collect() };
+        assert_eq!(labels(&launch), ["открыть", "в терминале", "дополнить"]);
+        let copy = labels(&Do::Copy("a".into()));
+        assert_eq!(copy, ["скопировать", "дополнить"]);
+        assert!(!labels(&Do::FocusWindow(1)).contains(&"в терминале"));
+        assert_eq!(labels(&Do::Clip(3)), ["скопировать", "забыть"]);
+        assert_eq!(labels(&Do::ClearClips), ["очистить"]);
     }
 }

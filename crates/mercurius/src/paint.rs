@@ -47,6 +47,19 @@ impl Painter {
             .set_transform(Affine::translate((-origin.0, -origin.1)) * Affine::scale(scale));
     }
 
+    /// Какой кусок поверхности (логические точки) сейчас рисуется: весь
+    /// кадр или область из [`Painter::begin_region`]. Чтобы не рисовать
+    /// то, что всё равно не видно.
+    pub fn visible(&self) -> Rect {
+        let back = self.ctx.transform().inverse();
+        back.transform_rect_bbox(Rect::new(
+            0.0,
+            0.0,
+            f64::from(self.ctx.width()),
+            f64::from(self.ctx.height()),
+        ))
+    }
+
     pub fn fill(&mut self, rect: Rect, radius: f64, color: Rgba) {
         self.ctx.set_paint(color.color());
         if radius > 0.0 {
@@ -137,6 +150,16 @@ impl Painter {
 
     /// Картинку — в `rect`, растянув (пропорции — забота вызывающего).
     pub fn image(&mut self, pixmap: &Arc<Pixmap>, rect: Rect, alpha: f32) {
+        self.image_with(pixmap, rect, alpha, ImageQuality::Medium);
+    }
+
+    /// Как [`Painter::image`], но без сглаживания: картинка кладётся точка в
+    /// точку (плитки зерна, узоры) — быстрее.
+    pub fn image_sharp(&mut self, pixmap: &Arc<Pixmap>, rect: Rect, alpha: f32) {
+        self.image_with(pixmap, rect, alpha, ImageQuality::Low);
+    }
+
+    fn image_with(&mut self, pixmap: &Arc<Pixmap>, rect: Rect, alpha: f32, quality: ImageQuality) {
         let (w, h) = (f64::from(pixmap.width()), f64::from(pixmap.height()));
         if w <= 0.0 || h <= 0.0 {
             return;
@@ -144,7 +167,7 @@ impl Painter {
         let image = Image {
             image: ImageSource::Pixmap(pixmap.clone()),
             sampler: ImageSampler {
-                quality: ImageQuality::Medium,
+                quality,
                 alpha,
                 ..ImageSampler::default()
             },
@@ -167,13 +190,27 @@ impl Painter {
 
     /// Текст, свёрстанный Parley, с левым верхним углом в `x`, `y`.
     pub fn text(&mut self, layout: &Layout<Rgba>, x: f64, y: f64) {
+        self.text_faded(layout, x, y, 1.0);
+    }
+
+    /// Текст прозрачнее: `opacity` = 1 — как свёрстан, 0 — не видно. Смена
+    /// текста — старый гаснет, новый проявляется — без слоя прозрачности.
+    pub fn text_faded(&mut self, layout: &Layout<Rgba>, x: f64, y: f64, opacity: f64) {
+        if opacity <= 0.0 {
+            return;
+        }
         for line in layout.lines() {
             for item in line.items() {
                 let PositionedLayoutItem::GlyphRun(run) = item else {
                     continue;
                 };
                 let style = run.style();
-                self.ctx.set_paint(style.brush.color());
+                let brush = if opacity < 1.0 {
+                    style.brush.fade(opacity)
+                } else {
+                    style.brush
+                };
+                self.ctx.set_paint(brush.color());
                 let font = run.run().font();
                 let size = run.run().font_size();
                 let coords: Vec<i16> = run

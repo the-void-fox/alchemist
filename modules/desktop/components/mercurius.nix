@@ -6,9 +6,13 @@
 # Оболочка — панель (mercurius bar), лаунчер (mercurius launcher --daemon),
 # обои (mercurius wallpaper), уведомления (mercurius notify) и указатель
 # громкости (mercurius osd) — службы systemd сеанса: стартуют с его target и
-# уходят вместе с ним. Их настройки — bar.toml, launcher.toml и т. д. в
+# уходят вместе с ним. Экран блокировки (mercurius lock) — не служба: его
+# запускает композитор (idle, действие lock); модуль заводит ему службу PAM
+# mercurius-lock. Настройки ролей — bar.toml, launcher.toml и т. д. в
 # /etc/xdg/mercurius, поверх — ~/.config/mercurius/ (образцы — в
-# crates/mercurius).
+# crates/mercurius). Выбранное в интерфейсе для роли — раздел с её именем в
+# той же sal/mercurius.nix (bar.position): он идёт в settings роли, тоже ниже
+# строк configuration.nix.
 {
   config,
   lib,
@@ -21,6 +25,17 @@ let
   cfg = config.custom.mercurius;
   sal = import ../../system/sal/lib.nix { inherit lib; };
   toml = pkgs.formats.toml { };
+
+  # Роли: у каждой свои settings и свой раздел в Соли. Этот же список — в
+  # crates/mercurius/src/config.rs (ROLES).
+  roles = [
+    "bar"
+    "launcher"
+    "wallpaper"
+    "notify"
+    "osd"
+    "lock"
+  ];
 
   # Служба оболочки: живёт, пока жив сеанс; упала — поднимется.
   # KillMode=process: запущенное без композитора (запасной путь лаунчера)
@@ -50,7 +65,7 @@ let
     };
 in
 {
-  imports = [ (sal.module "mercurius") ];
+  imports = [ (sal.moduleWith "mercurius" roles) ];
 
   options.custom.mercurius = {
     enable = lib.mkEnableOption "Mercurius: виджеты и их общую тему";
@@ -150,6 +165,26 @@ in
       };
     };
 
+    lock = {
+      enable = lib.mkEnableOption ''
+        экран блокировки Mercurius (mercurius lock) и его службу PAM
+        mercurius-lock. Без службы mercurius lock сеанс не запирает
+      '';
+      settings = lib.mkOption {
+        inherit (toml) type;
+        default = { };
+        example = {
+          layout = "side";
+          seconds = true;
+          power = [ "suspend" ];
+        };
+        description = ''
+          lock.toml, ключи как в crates/mercurius/lock.toml. Свой
+          ~/.config/mercurius/lock.toml — поверх.
+        '';
+      };
+    };
+
     notify = {
       enable = lib.mkEnableOption "уведомления Mercurius в сеансе (mercurius notify)";
       settings = lib.mkOption {
@@ -174,14 +209,17 @@ in
         environment.etc."xdg/mercurius/theme.toml".source =
           toml.generate "mercurius-theme.toml" cfg.settings;
         environment.etc."sal/mercurius.locks.json".text = builtins.toJSON (
-          sal.locks options.custom.mercurius.settings
+          sal.locksWith roles options.custom.mercurius
         );
-        # Шрифты темы: Space Grotesk и Space Mono — текст и цифры, Fraunces
-        # — крупные надписи, Noto Sans Symbols и JuliaMono — алхимические
-        # знаки (U+1F700) и планеты.
+        # По нему sal freeze раскладывает строки по опциям ролей.
+        environment.etc."sal/mercurius.sections.json".text = builtins.toJSON roles;
+        # Шрифты темы: Geist и Martian Mono — текст и цифры, Cormorant —
+        # крупные надписи (у всех трёх есть кириллица), Noto Sans Symbols и
+        # JuliaMono — алхимические знаки (U+1F700) и планеты.
         fonts.packages = with pkgs; [
-          space-fonts
-          fraunces
+          geist-font
+          martian-mono
+          cormorant
           noto-fonts
           julia-mono
         ];
@@ -201,6 +239,12 @@ in
       (lib.mkIf cfg.osd.enable {
         environment.etc."xdg/mercurius/osd.toml" = roleConfig "osd.toml" cfg.osd.settings;
         systemd.user.services.mercurius-osd = shellService "Указатель громкости и яркости Mercurius" "osd";
+      })
+      (lib.mkIf cfg.lock.enable {
+        environment.etc."xdg/mercurius/lock.toml" = roleConfig "lock.toml" cfg.lock.settings;
+        # Пароль проверяет PAM: обычная проверка пароля Unix, как у
+        # swaylock. Службы systemd нет — блокировку запускает композитор.
+        security.pam.services.mercurius-lock = { };
       })
       (lib.mkIf cfg.notify.enable {
         environment.etc."xdg/mercurius/notify.toml" = roleConfig "notify.toml" cfg.notify.settings;

@@ -2,10 +2,12 @@
 //! настройки у всех программ на нём, тема — в `theme.toml`.
 
 pub mod config;
+mod config_error;
 pub mod dnd;
 pub mod icons;
 pub mod layout;
 pub mod paint;
+mod scroll;
 pub mod shell;
 pub mod text;
 pub mod theme;

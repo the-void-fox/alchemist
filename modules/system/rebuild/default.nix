@@ -35,7 +35,7 @@
     environment.systemPackages = [
       (pkgs.writeShellApplication {
         name = "rebuild";
-        runtimeInputs = with pkgs; [ coreutils diffutils git gnugrep jq ];
+        runtimeInputs = with pkgs; [ coreutils curl diffutils git gnugrep jq ];
         runtimeEnv = {
           FLAKE = config.custom.repo;
           HOST = config.custom.rebuild.host;

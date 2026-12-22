@@ -23,8 +23,8 @@ use serde::Deserialize;
 use tracing::{info, warn};
 use vello_cpu::Pixmap;
 
-use self::art::{Art, Fit, Kind, Style};
-use crate::clock;
+use self::art::{Art, Fit, Kind, SignParts, Style};
+use crate::{clock, sign::SignChoice};
 
 const BUILTIN: &str = include_str!("../../wallpaper.toml");
 
@@ -65,6 +65,11 @@ struct ArtConfig {
     position: f64,
     size: f64,
     caption: bool,
+    sign: SignChoice,
+    motto: bool,
+    construction: bool,
+    grain: bool,
+    margin_note: bool,
     animate: bool,
     fps: f64,
     max_fps: f64,
@@ -89,6 +94,11 @@ struct OutputConfig {
     position: Option<f64>,
     size: Option<f64>,
     caption: Option<bool>,
+    sign: Option<SignChoice>,
+    motto: Option<bool>,
+    construction: Option<bool>,
+    grain: Option<bool>,
+    margin_note: Option<bool>,
     path: Option<String>,
     fit: Option<Fit>,
     gray: Option<bool>,
@@ -209,6 +219,13 @@ impl Wallpaper {
             position: o.position.unwrap_or(c.art.position),
             size: o.size.unwrap_or(c.art.size),
             caption: o.caption.unwrap_or(c.art.caption),
+            sign: o.sign.unwrap_or(c.art.sign),
+            parts: SignParts {
+                motto: o.motto.unwrap_or(c.art.motto),
+                construction: o.construction.unwrap_or(c.art.construction),
+                grain: o.grain.unwrap_or(c.art.grain),
+                margin_note: o.margin_note.unwrap_or(c.art.margin_note),
+            },
             date: art::roman_date(day, month, year),
         })
     }
@@ -367,8 +384,9 @@ impl Program for Wallpaper {
         if token != CONFIG {
             return;
         }
-        match self.layers.load::<Config>() {
-            Ok(config) => {
+        match self.layers.reload::<Config>() {
+            Ok(None) => {}
+            Ok(Some(config)) => {
                 info!("обои: настройки перечитаны");
                 self.config = config;
                 self.rebuild(shell);
@@ -390,6 +408,31 @@ mod tests {
         assert_eq!(config.kind, Mode::Art);
         assert_eq!(config.art.fps, 0.0, "по умолчанию — частота от скорости");
         assert!(config.art.max_fps >= 10.0);
+        // Новый вид по умолчанию, все части включены.
+        assert_eq!(config.art.style, Style::Sign);
+        assert_eq!(config.art.sign, SignChoice::Sulfur);
+        assert!(config.art.motto && config.art.construction);
+        assert!(config.art.grain && config.art.margin_note);
+    }
+
+    #[test]
+    fn sign_keys_per_output() {
+        let user = std::env::temp_dir().join(format!("mercurius-wps-{}.toml", std::process::id()));
+        std::fs::write(
+            &user,
+            "[art]\nsign = \"auto\"\ngrain = false\n[outputs.DP-1]\nsign = \"salt\"\nmotto = false\nmargin-note = false\n",
+        )
+        .unwrap();
+        let config: Config = Layers::with_user(BUILTIN, user.clone()).load().unwrap();
+        std::fs::remove_file(&user).unwrap();
+        assert_eq!(config.art.sign, SignChoice::Auto);
+        assert!(!config.art.grain && config.art.construction);
+        let o = &config.outputs["DP-1"];
+        assert_eq!(o.sign, Some(SignChoice::Salt));
+        assert_eq!(
+            (o.motto, o.margin_note, o.grain),
+            (Some(false), Some(false), None)
+        );
     }
 
     #[test]

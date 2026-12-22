@@ -10,6 +10,9 @@ use super::{
     item::{Action, Icon, Item, score},
 };
 
+/// Знак команды — приглашение оболочки, как в строке ввода.
+const SIGN: &str = "❯";
+
 pub struct Run {
     prefix: String,
     /// Имена программ из `PATH` и когда их собрали.
@@ -66,8 +69,8 @@ impl Provider for Run {
             if !first.is_empty() && self.programs.contains(first) {
                 out.push(
                     Item::new(command, "команда", shell(command, false))
-                        .subtitle("Выполнить  ·  Shift+Enter — в терминале")
-                        .icon(Icon::Glyph("🜂".into()))
+                        .subtitle("Выполнить команду")
+                        .icon(Icon::Glyph(SIGN.into()))
                         .score(0.35)
                         .key(format!("run:{command}")),
                 );
@@ -82,21 +85,21 @@ impl Provider for Run {
                     Action::Query(self.prefix.clone()),
                 )
                 .subtitle("Enter — выполнить, Shift+Enter — в терминале")
-                .icon(Icon::Glyph("🜂".into())),
+                .icon(Icon::Glyph(SIGN.into())),
             );
             return;
         }
         out.push(
             Item::new(command, "команда", shell(command, false))
                 .subtitle("Выполнить")
-                .icon(Icon::Glyph("🜂".into()))
+                .icon(Icon::Glyph(SIGN.into()))
                 .score(2.0)
                 .key(format!("run:{command}")),
         );
         out.push(
             Item::new(command, "терминал", shell(command, true))
                 .subtitle("Выполнить в терминале")
-                .icon(Icon::Glyph("🜂".into()))
+                .icon(Icon::Glyph(SIGN.into()))
                 .score(1.9)
                 .key(format!("run-term:{command}")),
         );
@@ -113,7 +116,7 @@ impl Provider for Run {
             for (s, program) in found.into_iter().take(8) {
                 out.push(
                     Item::new(program.as_str(), "команда", shell(program, false))
-                        .icon(Icon::Glyph("🜂".into()))
+                        .icon(Icon::Glyph(SIGN.into()))
                         .score(s)
                         .complete(format!("{}{program} ", self.prefix)),
                 );

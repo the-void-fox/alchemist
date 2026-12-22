@@ -17,12 +17,15 @@ use smithay::{
         winit::{self, WinitEvent, WinitGraphicsBackend},
     },
     output::{Mode, Output, PhysicalProperties, Subpixel},
-    reexports::calloop::{
-        EventLoop, LoopHandle,
-        timer::{TimeoutAction, Timer},
+    reexports::{
+        calloop::{
+            EventLoop, LoopHandle,
+            timer::{TimeoutAction, Timer},
+        },
+        wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind as Presented,
     },
-    utils::{Rectangle, Transform},
-    wayland::dmabuf::DmabufGlobal,
+    utils::{Clock, Monotonic, Rectangle, Transform},
+    wayland::{dmabuf::DmabufGlobal, presentation::Refresh},
 };
 use tracing::{trace, warn};
 
@@ -181,19 +184,40 @@ impl Alchemist {
         // Курсор рисует внешний композитор, значок перетаскивания — мы.
         let mut elements = self.dnd_icon_elements(winit.graphics.renderer(), &winit.output);
         elements.extend(self.scene_elements(winit.graphics.renderer(), &winit.output, self.now()));
+        let mut feedback = None;
         match winit.graphics.bind() {
             Ok((renderer, mut framebuffer)) => {
                 let mut tracker = window_tracker(&winit.output);
-                let result =
-                    tracker.render_output(renderer, &mut framebuffer, 0, &elements, BACKGROUND);
-                if let Err(e) = result {
-                    warn!("кадр не нарисован: {e:?}");
+                match tracker.render_output(renderer, &mut framebuffer, 0, &elements, BACKGROUND) {
+                    Ok(result) => {
+                        feedback = Some(self.presentation_feedback(&winit.output, &result.states))
+                    }
+                    Err(e) => warn!("кадр не нарисован: {e:?}"),
                 }
             }
             Err(e) => warn!("кадр не нарисован: {e:?}"),
         }
         if let Err(e) = winit.graphics.submit(Some(&[Rectangle::from_size(size)])) {
             warn!("кадр не показан: {e:?}");
+            return;
+        }
+        // Когда внешний композитор покажет кадр, не узнать: считаем, что
+        // сейчас.
+        if let Some(mut feedback) = feedback {
+            let refresh = winit
+                .output
+                .current_mode()
+                .map_or(Refresh::Unknown, |mode| {
+                    Refresh::fixed(Duration::from_nanos(
+                        1_000_000_000_000 / mode.refresh.max(1_000) as u64,
+                    ))
+                });
+            feedback.presented(
+                Clock::<Monotonic>::new().now(),
+                refresh,
+                winit.frames,
+                Presented::empty(),
+            );
         }
     }
 }

@@ -10,6 +10,7 @@
 //! {"focus-window": 5}   {"close-window": 5}
 //! {"focus-workspace": {"monitor": "DP-3", "number": 2}}
 //! "keyboard"  раскладки клавиатуры и какая включена
+//! "plugins"   плагины: собран ли, включён ли, что делает
 //! "events"    поток: сразу всё состояние, дальше — что изменилось
 //! {"pointer": {"move": {"x": 100, "y": 20}}}   {"pointer": {"click": "left"}}
 //! {"key": ["ctrl+v", "Return"]}   {"type": "hello"}
@@ -72,6 +73,8 @@ pub enum Request {
     Mode,
     /// Раскладки клавиатуры и какая включена.
     Keyboard,
+    /// Плагины: собранные и нет, какие включены в `plugins`.
+    Plugins,
     Events,
     /// Мышь, как от устройства: для автоматических проверок. Только с
     /// `[ipc] input = true`.
@@ -140,6 +143,25 @@ pub struct IpcConfig {
 pub enum Reply {
     Ok(Value),
     Error(String),
+}
+
+/// Плагин для `alchemist msg plugins` и раздела «Плагины» в настройках.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PluginState {
+    pub name: String,
+    /// Что делает, одной строкой. У несобранного — пусто: его описания в
+    /// бинаре нет.
+    pub about: String,
+    /// Вошёл в сборку (cargo-фича с его именем).
+    pub built: bool,
+    /// Загружен: собран и есть в `plugins` (или `plugins` не задан).
+    pub enabled: bool,
+    /// Даёт макет столов.
+    pub layout: bool,
+    /// Даёт дополнение: действия, события, свой вид.
+    pub extension: bool,
+    /// Действия для `[binds]`.
+    pub actions: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -466,6 +488,7 @@ impl Alchemist {
             Request::Focus => serde_json::to_value(self.focus_state(&self.window_states()))?,
             Request::Mode => serde_json::to_value(&self.mode)?,
             Request::Keyboard => serde_json::to_value(self.keyboard_state())?,
+            Request::Plugins => serde_json::to_value(self.plugin_states())?,
             Request::Events => bail!("events — только первым запросом в соединении"),
             #[cfg(not(feature = "script-input"))]
             Request::Pointer(_) | Request::Key(_) | Request::Hold { .. } | Request::Type(_) => {
@@ -541,6 +564,31 @@ impl Alchemist {
             ipc.broadcast(Event::Keyboard(&keyboard));
             ipc.sent.keyboard = keyboard;
         }
+    }
+
+    fn plugin_states(&self) -> Vec<PluginState> {
+        let enabled = self.registry.plugins();
+        let built = crate::plugins::built().into_iter().map(|p| PluginState {
+            name: p.name().into(),
+            about: p.about().into(),
+            built: true,
+            enabled: enabled.iter().any(|e| e.name() == p.name()),
+            layout: p.layout().is_some(),
+            extension: p.extension().is_some(),
+            actions: p.actions().iter().map(|a| a.to_string()).collect(),
+        });
+        let missing = crate::plugins::missing()
+            .into_iter()
+            .map(|name| PluginState {
+                name: name.into(),
+                about: String::new(),
+                built: false,
+                enabled: false,
+                layout: false,
+                extension: false,
+                actions: Vec::new(),
+            });
+        built.chain(missing).collect()
     }
 
     fn keyboard_state(&mut self) -> KeyboardState {
@@ -656,6 +704,7 @@ alchemist msg [--json] ЗАПРОС — спросить запущенный Al
   focus-workspace МОНИТОР НОМЕР             стол на этом мониторе
   mode                                      режим клавиш: обычный или из [modes]
   keyboard                                  раскладки клавиатуры и какая включена
+  plugins                                   плагины: собран ли, включён ли
   events                                    поток событий, строками JSON
   pointer move X Y | pointer scroll ШАГИ    мышь, как от устройства; только с
   pointer press|release|click [КНОПКА]      [ipc] input = true; КНОПКА —
@@ -665,6 +714,29 @@ alchemist msg [--json] ЗАПРОС — спросить запущенный Al
   type ТЕКСТ…                               напечатать в текущей раскладке
 
 --json — ответ как есть, для скриптов (jq). Сокет — из $ALCHEMIST_SOCKET.";
+
+/// Строка плагина для человека: имя, включён ли, что даёт и что делает.
+fn plugin_line(p: &PluginState, width: usize) -> String {
+    let state = match (p.built, p.enabled) {
+        (false, _) => "не собран",
+        (true, true) => "включён",
+        (true, false) => "выключен",
+    };
+    let kind = match (p.layout, p.extension) {
+        (true, true) => "макет, дополнение",
+        (true, false) => "макет",
+        (false, true) => "дополнение",
+        (false, false) => "",
+    };
+    let mut line = format!("{:<width$}  {state:<9}", p.name);
+    for part in [kind, p.about.as_str()] {
+        if !part.is_empty() {
+            line.push_str("  ");
+            line.push_str(part);
+        }
+    }
+    line.trim_end().to_string()
+}
 
 fn pointer_request(words: &[&str]) -> Result<Pointer> {
     let button = |name: Option<&&str>| -> Result<MouseButton> {
@@ -719,6 +791,7 @@ fn ask(args: &[String]) -> Result<()> {
         ["focus"] => Request::Focus,
         ["mode"] => Request::Mode,
         ["keyboard"] => Request::Keyboard,
+        ["plugins"] => Request::Plugins,
         ["events"] => Request::Events,
         ["action", action @ ..] if !action.is_empty() => Request::Action(action.join(" ")),
         ["focus-window", id] => Request::FocusWindow(id.parse().context("ID — число")?),
@@ -779,6 +852,13 @@ fn ask(args: &[String]) -> Result<()> {
             Some(mode) => writeln!(stdout, "{mode}")?,
             None => writeln!(stdout, "обычный")?,
         },
+        Request::Plugins => {
+            let plugins = serde_json::from_value::<Vec<PluginState>>(value)?;
+            let width = plugins.iter().map(|p| p.name.chars().count()).max();
+            for p in plugins {
+                writeln!(stdout, "{}", plugin_line(&p, width.unwrap_or(0)))?;
+            }
+        }
         Request::Keyboard => {
             let keyboard = serde_json::from_value::<KeyboardState>(value)?;
             for (i, name) in keyboard.layouts.iter().enumerate() {
@@ -880,6 +960,37 @@ mod tests {
                 .unwrap();
         assert!(matches!(r, Request::FocusWorkspace { number: 2, .. }));
         assert!(serde_json::from_str::<Request>("\"window\"").is_err());
+        let r: Request = serde_json::from_str("\"plugins\"").unwrap();
+        assert!(matches!(r, Request::Plugins));
+    }
+
+    #[test]
+    fn plugin_lines_say_state_and_kind() {
+        let mut p = PluginState {
+            name: "scrolling".into(),
+            about: "колонки на ленте".into(),
+            built: true,
+            enabled: true,
+            layout: true,
+            extension: false,
+            actions: Vec::new(),
+        };
+        assert_eq!(
+            plugin_line(&p, 10),
+            "scrolling   включён    макет  колонки на ленте"
+        );
+        p.enabled = false;
+        assert!(plugin_line(&p, 10).contains("выключен"));
+        let missing = PluginState {
+            name: "pin".into(),
+            about: String::new(),
+            built: false,
+            enabled: false,
+            layout: false,
+            extension: false,
+            actions: Vec::new(),
+        };
+        assert_eq!(plugin_line(&missing, 3), "pin  не собран");
     }
 
     #[test]

@@ -4,6 +4,7 @@
 
 use super::{
     Provider,
+    category::{self, Signs},
     item::{Action, Icon, Item, score},
 };
 use crate::alchemist;
@@ -11,22 +12,32 @@ use crate::alchemist;
 pub struct Windows {
     prefix: String,
     windows: Vec<alchemist::Window>,
+    /// Вместо значков — знаки программ.
+    signs: bool,
+    /// Знак программы по app_id: собрал источник программ.
+    known: Signs,
 }
 
 impl Windows {
-    pub fn new(prefix: &str) -> Self {
+    pub fn new(prefix: &str, signs: bool, known: Signs) -> Self {
         Self {
             prefix: prefix.into(),
             windows: Vec::new(),
+            signs,
+            known,
         }
     }
 
-    /// Значок по app_id: у большинства программ он так и называется.
+    /// Знак программы окна, если она нашлась, или её значок по app_id: у
+    /// большинства программ он так и называется.
     fn icon(&self, app_id: Option<&str>) -> Icon {
-        match app_id {
-            Some(app) if !app.is_empty() => Icon::App(app.into()),
-            _ => Icon::Glyph("🜁".into()),
+        let app = app_id.unwrap_or_default();
+        if !self.signs && !app.is_empty() {
+            return Icon::App(app.into());
         }
+        let known = self.known.borrow();
+        let sign = known.get(&app.to_lowercase()).copied();
+        Icon::Glyph(sign.unwrap_or(category::UNKNOWN).into())
     }
 }
 
@@ -71,7 +82,7 @@ impl Provider for Windows {
                 .into_iter()
                 .filter(|s| !s.is_empty())
                 .collect::<Vec<_>>()
-                .join("  ·  ");
+                .join(" · ");
             out.push(
                 Item::new(
                     if title.is_empty() { app.clone() } else { title },
@@ -84,5 +95,23 @@ impl Provider for Windows {
                 .score(if exclusive { s } else { s * 0.85 }),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_takes_the_sign_of_its_program() {
+        let known = Signs::default();
+        known.borrow_mut().insert("firefox".into(), "🜁");
+        let w = Windows::new("@", true, known.clone());
+        assert_eq!(w.icon(Some("Firefox")), Icon::Glyph("🜁".into()));
+        assert_eq!(w.icon(Some("чужое")), Icon::Glyph("☿".into()));
+        assert_eq!(w.icon(None), Icon::Glyph("☿".into()));
+        let w = Windows::new("@", false, known);
+        assert_eq!(w.icon(Some("firefox")), Icon::App("firefox".into()));
+        assert_eq!(w.icon(None), Icon::Glyph("☿".into()));
     }
 }

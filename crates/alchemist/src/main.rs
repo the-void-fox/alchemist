@@ -60,6 +60,14 @@ Ctrl+Alt+F1…F12 переключают консоли, Mod+Shift+E — вых�
 (sal/alchemist.nix). Поменяли — применится на ходу, что можно.
 Подробнее в журнале: RUST_LOG=debug.";
 
+/// Сколько событий композитор держит для программы, которая на миг
+/// перестала читать (занята, система под нагрузкой). Сверх очереди в ядре
+/// (около 280 мелких записей) по умолчанию лишь 4 КиБ: мышь на 1000 Гц
+/// переполняет их за полсекунды, и программу отключают — она видит «обрыв
+/// канала». Мебибайт — десятки секунд движения мыши; память берётся, только
+/// когда очередь и правда растёт.
+const CLIENT_QUEUE: usize = 1 << 20;
+
 struct Args {
     config: Option<PathBuf>,
     check: bool,
@@ -159,6 +167,10 @@ fn main() -> Result<()> {
 
     let mut event_loop: EventLoop<Alchemist> = EventLoop::try_new()?;
     let display: Display<Alchemist> = Display::new()?;
+    display
+        .handle()
+        .backend_handle()
+        .set_default_max_buffer_size(CLIENT_QUEUE);
     let extensions = registry.new_extensions()?;
     let setup = Setup {
         registry,
@@ -171,6 +183,7 @@ fn main() -> Result<()> {
         rules: rules::Rules::compile(&config.rules)?,
         permissions: config.permissions,
         workspaces: config.workspaces,
+        render: config.render,
         extensions,
         source,
         table,
@@ -213,6 +226,7 @@ fn main() -> Result<()> {
     event_loop.run(None, &mut state, |state| {
         state.space.refresh();
         state.popups.cleanup();
+        state.check_popup_grab();
         state.ipc_events();
         let _ = state.display_handle.flush_clients();
     })?;

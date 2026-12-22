@@ -34,33 +34,81 @@ pub struct Note {
     pub timeout: Option<Duration>,
     /// Во сколько пришло: «03:41».
     pub time: String,
+    /// Подсказка `transient`: в историю не попадает.
+    pub transient: bool,
+    /// Кто прислал (имя на шине).
+    pub sender: Option<String>,
 }
 
-const PAD: f64 = 16.0;
+/// Отступ по бокам и сверху: 20 и 18 по макету плюс рамка в точку.
+const SIDE: f64 = 21.0;
+pub(super) const TOP: f64 = 19.0;
 const ICON: f64 = 16.0;
+/// Между шапкой, заголовком, текстом и действиями.
+const GAP: f64 = 10.0;
+/// Отступ внутри кнопки действия, по бокам и по высоте, и между кнопками.
+const BTN_X: f64 = 12.0;
+const BTN_Y: f64 = 7.0;
+const BTN_GAP: f64 = 8.0;
 /// Текст длиннее — обрезан: карточка не на весь экран.
 const BODY_LIMIT: usize = 360;
 
-struct Laid {
+/// Метка из макета: моноширинный, прописными, разрядка 0,22.
+fn label() -> TextStyle {
+    TextStyle {
+        spacing: 0.22,
+        ..TextStyle::LABEL
+    }
+}
+
+pub(super) struct Laid {
+    sign: Layout<Rgba>,
     app: Layout<Rgba>,
     time: Layout<Rgba>,
     summary: Layout<Rgba>,
     body: Option<Layout<Rgba>>,
     actions: Vec<Layout<Rgba>>,
-    height: f64,
+    pub(super) height: f64,
 }
 
-fn lay(fonts: &mut Fonts, theme: &Theme, note: &Note, width: f64) -> Laid {
+impl Laid {
+    /// Высота шапки: что выше — знак или имя.
+    pub(super) fn head(&self) -> f64 {
+        f64::from(self.app.height())
+            .max(f64::from(self.sign.height()))
+            .max(ICON)
+    }
+
+    /// Размер кнопки действия: подпись и отступы, рамка в точку снаружи.
+    fn button(label: &Layout<Rgba>) -> (f64, f64) {
+        (
+            f64::from(label.width()) + 2.0 * BTN_X + 2.0,
+            f64::from(label.height()) + 2.0 * BTN_Y + 2.0,
+        )
+    }
+}
+
+pub(super) fn lay(fonts: &mut Fonts, theme: &Theme, note: &Note, width: f64) -> Laid {
     let c = &theme.colors;
     let f = &theme.font;
-    let text_w = (width - 2.0 * PAD).max(40.0) as f32;
-    let app = fonts.styled(&note.app, f, TextStyle::LABEL, c.text_faint, None);
-    let time = fonts.styled(&note.time, f, TextStyle::TAG, c.text_faint, None);
+    let text_w = (width - 2.0 * SIDE).max(40.0) as f32;
+    let sign = fonts.styled("☿", f, TextStyle::SYMBOL.scale(1.077), c.text_muted, None);
+    let app = fonts.styled(&note.app, f, label(), c.text_faint, None);
+    let time = fonts.styled(
+        &note.time,
+        f,
+        TextStyle {
+            spacing: 0.11,
+            ..TextStyle::TAG
+        },
+        c.text_faint,
+        None,
+    );
     let summary = fonts.styled(
         &note.summary,
         f,
-        TextStyle::BODY.scale(1.05).weight(500.0),
-        c.text,
+        TextStyle::BODY.scale(1.23).weight(500.0),
+        c.text_strong,
         Some(text_w),
     );
     let body = (!note.body.is_empty()).then(|| {
@@ -71,7 +119,7 @@ fn lay(fonts: &mut Fonts, theme: &Theme, note: &Note, width: f64) -> Laid {
         fonts.styled(
             &text,
             f,
-            TextStyle::BODY.scale(0.92),
+            TextStyle::BODY.scale(1.077),
             c.text_muted,
             Some(text_w),
         )
@@ -79,30 +127,108 @@ fn lay(fonts: &mut Fonts, theme: &Theme, note: &Note, width: f64) -> Laid {
     let actions: Vec<_> = note
         .actions
         .iter()
-        .map(|(_, label)| fonts.styled(label, f, TextStyle::LABEL, c.text, None))
+        .enumerate()
+        .map(|(i, (_, text))| {
+            let ink = if i == 0 { c.text } else { c.text_muted };
+            fonts.styled(text, f, label(), ink, None)
+        })
         .collect();
-    let top = f64::from(app.height()).max(ICON);
-    let mut height = PAD + top + 10.0 + f64::from(summary.height());
-    if let Some(b) = &body {
-        height += 4.0 + f64::from(b.height());
-    }
-    if let Some(a) = actions.first() {
-        height += 14.0 + f64::from(a.height()) + 6.0;
-    }
-    height += PAD;
-    Laid {
+    let mut laid = Laid {
+        sign,
         app,
         time,
         summary,
         body,
         actions,
-        height: height.ceil(),
+        height: 0.0,
+    };
+    let mut height = TOP + laid.head() + GAP + f64::from(laid.summary.height());
+    if let Some(b) = &laid.body {
+        height += GAP + f64::from(b.height());
     }
+    if let Some(a) = laid.actions.first() {
+        height += GAP + 6.0 + Laid::button(a).1;
+    }
+    height += TOP;
+    laid.height = height.ceil();
+    laid
 }
 
 /// Высота карточки этой ширины: открыть поверхность ровно по ней.
 pub fn height(fonts: &mut Fonts, theme: &Theme, note: &Note, width: f64) -> f64 {
     lay(fonts, theme, note, width).height
+}
+
+/// Содержимое карточки внутри уже нарисованной плашки: знак или значок,
+/// программа, время, заголовок, текст и действия. Возвращает места
+/// действий — по ним ловят щелчок.
+pub(super) fn paint_note(
+    cx: &mut Cx,
+    painter: &mut Painter,
+    rect: Rect,
+    l: &Laid,
+    note: &Note,
+    over_action: Option<usize>,
+) -> Vec<Rect> {
+    let c = cx.theme.colors.clone();
+    let radius = cx.theme.shape.radius;
+    let icon = (!note.icon.is_empty())
+        .then(|| cx.icons.app(&note.icon))
+        .flatten();
+    let x = rect.x0 + SIDE;
+    let mut y = rect.y0 + TOP;
+    let head = l.head();
+    let mut name_x = x;
+    if let Some(icon) = icon {
+        let r = Rect::new(
+            x,
+            y + (head - ICON) / 2.0,
+            x + ICON,
+            y + (head + ICON) / 2.0,
+        );
+        icon.paint(painter, r, false, 0.9);
+        name_x += ICON + 10.0;
+    } else {
+        let (sw, sh) = (f64::from(l.sign.width()), f64::from(l.sign.height()));
+        painter.text(&l.sign, x, y + (head - sh) / 2.0);
+        name_x += sw + 10.0;
+    }
+    painter.text(&l.app, name_x, y + (head - f64::from(l.app.height())) / 2.0);
+    let tw = f64::from(l.time.width());
+    painter.text(
+        &l.time,
+        rect.x1 - SIDE - tw,
+        y + (head - f64::from(l.time.height())) / 2.0,
+    );
+    y += head + GAP;
+    painter.text(&l.summary, x, y);
+    y += f64::from(l.summary.height());
+    if let Some(b) = &l.body {
+        y += GAP;
+        painter.text(b, x, y);
+        y += f64::from(b.height());
+    }
+    let mut action_rects = Vec::new();
+    if !l.actions.is_empty() {
+        y += GAP + 6.0;
+        let mut ax = x;
+        for (i, a) in l.actions.iter().enumerate() {
+            let (w, h) = Laid::button(a);
+            let r = Rect::new(ax, y, ax + w, y + h);
+            if over_action == Some(i) {
+                painter.fill(r, radius, c.surface_hover);
+            }
+            // Первое действие — в рамке, остальные — просто метками.
+            if i == 0 {
+                let edge = Rect::new(r.x0 + 0.5, r.y0 + 0.5, r.x1 - 0.5, r.y1 - 0.5);
+                painter.stroke(edge, radius, 1.0, c.line);
+            }
+            painter.text(a, ax + 1.0 + BTN_X, y + 1.0 + BTN_Y);
+            action_rects.push(r);
+            ax += w + BTN_GAP;
+        }
+    }
+    action_rects
 }
 
 pub struct Card {
@@ -173,61 +299,18 @@ impl Widget for Card {
             self.laid = Some((rect.width(), laid));
         }
         let c = cx.theme.colors.clone();
+        let radius = cx.theme.shape.radius;
         let hover = self.hover.value(cx.now);
+        // Плашка и рамка рисуются здесь: критичное — рамкой цвета signal.
+        painter.fill(rect, radius, c.card);
         if hover > 0.0 {
-            painter.fill(rect, 0.0, c.surface.fade(hover));
+            painter.fill(rect, radius, c.surface.fade(hover));
         }
-        if self.note.critical {
-            painter.fill(
-                Rect::new(rect.x0, rect.y0, rect.x0 + 2.0, rect.y1),
-                0.0,
-                c.signal,
-            );
-        }
-        let icon = (!self.note.icon.is_empty())
-            .then(|| cx.icons.app(&self.note.icon))
-            .flatten();
+        let edge = if self.note.critical { c.signal } else { c.line };
+        let frame = Rect::new(rect.x0 + 0.5, rect.y0 + 0.5, rect.x1 - 0.5, rect.y1 - 0.5);
+        painter.stroke(frame, radius, 1.0, edge);
         let Some((_, l)) = &self.laid else { return };
-        let mut x = rect.x0 + PAD;
-        let mut y = rect.y0 + PAD;
-        let top = f64::from(l.app.height()).max(ICON);
-        if let Some(icon) = icon {
-            let r = Rect::new(x, y + (top - ICON) / 2.0, x + ICON, y + (top + ICON) / 2.0);
-            icon.paint(painter, r, false, 0.9);
-            x += ICON + 8.0;
-        }
-        painter.text(&l.app, x, y + (top - f64::from(l.app.height())) / 2.0);
-        let tw = f64::from(l.time.width());
-        painter.text(
-            &l.time,
-            rect.x1 - PAD - tw,
-            y + (top - f64::from(l.time.height())) / 2.0,
-        );
-        y += top + 10.0;
-        let x = rect.x0 + PAD;
-        painter.text(&l.summary, x, y);
-        y += f64::from(l.summary.height());
-        if let Some(b) = &l.body {
-            y += 4.0;
-            painter.text(b, x, y);
-            y += f64::from(b.height());
-        }
-        self.action_rects.clear();
-        if !l.actions.is_empty() {
-            y += 14.0;
-            let mut ax = x;
-            for (i, a) in l.actions.iter().enumerate() {
-                let (w, h) = (f64::from(a.width()), f64::from(a.height()));
-                let r = Rect::new(ax - 6.0, y - 4.0, ax + w + 6.0, y + h + 6.0);
-                if self.over_action == Some(i) {
-                    painter.fill(r, cx.theme.shape.radius, c.surface_hover);
-                }
-                painter.text(a, ax, y);
-                painter.fill(Rect::new(ax, y + h + 2.0, ax + w, y + h + 3.0), 0.0, c.line);
-                self.action_rects.push(r);
-                ax += w + 24.0;
-            }
-        }
+        self.action_rects = paint_note(cx, painter, rect, l, &self.note, self.over_action);
     }
     fn input(&mut self, cx: &mut Cx, rect: Rect, input: Input) -> Option<Response> {
         let motion = cx.motion("notification", "hover", &self.id);
@@ -330,6 +413,8 @@ mod tests {
             critical: false,
             timeout: None,
             time: "03:41".into(),
+            transient: false,
+            sender: None,
         };
         let bare = height(&mut fonts, &theme, &note, 380.0);
         note.body = "Текст уведомления, длинный, чтобы перенестись на вторую строку и \

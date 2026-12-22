@@ -113,6 +113,7 @@
         custom.sal.source = ./tests/sal;
         custom.mercurius.enable = true;
         custom.mercurius.settings.font.size = 14;
+        custom.mercurius.bar.settings.position = "top";
         custom.desktop.sessions = [ "alchemist" ];
         custom.alchemist.settings.input.focus-follows-mouse = false;
       };
@@ -130,12 +131,12 @@
       shellTests = pkgs.runCommand "alchemist-shell-tests" {
         nativeBuildInputs = [ pkgs.bash pkgs.coreutils pkgs.diffutils pkgs.findutils pkgs.gawk pkgs.git pkgs.gnugrep pkgs.gnused pkgs.gnutar pkgs.jq pkgs.python3 pkgs.shellcheck ];
       } ''
-        cp -R ${self}/modules ${self}/tests .
-        chmod -R u+w modules tests
-        for script in modules/security/tools/luks-header-backup.sh modules/security/tools/secureboot-backup.sh modules/apps/votv/votv.sh modules/desktop/desktop-env.sh modules/shell/bash-theme.sh modules/system/rebuild/rebuild.sh modules/system/rebuild/ui.sh; do
+        cp -R ${self}/modules ${self}/tests ${self}/pkgs .
+        chmod -R u+w modules tests pkgs
+        for script in modules/security/tools/luks-header-backup.sh modules/security/tools/secureboot-backup.sh modules/apps/votv/votv.sh modules/desktop/desktop-env.sh modules/shell/bash-theme.sh modules/system/rebuild/rebuild.sh modules/system/rebuild/ui.sh pkgs/hydra.update.sh; do
           bash -n "$script"
         done
-        shellcheck -s bash --severity=error modules/security/tools/luks-header-backup.sh modules/security/tools/secureboot-backup.sh modules/apps/votv/votv.sh modules/desktop/desktop-env.sh modules/shell/bash-theme.sh modules/system/rebuild/rebuild.sh modules/system/rebuild/ui.sh
+        shellcheck -s bash --severity=error pkgs/hydra.update.sh modules/security/tools/luks-header-backup.sh modules/security/tools/secureboot-backup.sh modules/apps/votv/votv.sh modules/desktop/desktop-env.sh modules/shell/bash-theme.sh modules/system/rebuild/rebuild.sh modules/system/rebuild/ui.sh
         echo "Shell test effective UID: $EUID"
         for test in rebuild desktop-env luks-header-backup votv today; do
           echo "Running $test tests"
@@ -226,6 +227,8 @@
             sal = import ./modules/system/sal/lib.nix { inherit lib; };
             theme = cfg.custom.mercurius.settings;
             locks = builtins.fromJSON cfg.environment.etc."sal/mercurius.locks.json".text;
+            inherit (cfg.custom.mercurius) bar wallpaper launcher;
+            sections = builtins.fromJSON cfg.environment.etc."sal/mercurius.sections.json".text;
             bad = builtins.tryEval (builtins.deepSeq (sal.read ./tests/sal "bad") null);
             alchemist = cfg.custom.alchemist.settings;
             alchemistLocks = builtins.fromJSON cfg.environment.etc."sal/alchemist.locks.json".text;
@@ -235,6 +238,16 @@
           assert !theme.motion.default.enabled;
           assert lib.hasPrefix "flake.nix:" locks.font.size;
           assert !(locks ? colors || locks ? motion);
+          assert !(theme ? bar || theme ? wallpaper);
+          assert bar.settings == { height = 32; position = "top"; };
+          assert wallpaper.settings == { art.style = "orrery"; };
+          assert launcher.settings == { };
+          assert lib.hasPrefix "flake.nix:" locks.bar.position;
+          assert !(locks.bar ? height || locks ? wallpaper || locks ? launcher);
+          assert builtins.all (role: builtins.elem role sections) [ "bar" "launcher" "wallpaper" "notify" "osd" "lock" ];
+          # Сеанс Alchemist запирает mercurius lock: без службы PAM он не запрёт.
+          assert cfg.custom.mercurius.lock.enable;
+          assert cfg.security.pam.services ? mercurius-lock;
           assert !bad.success;
           assert cfg.environment.sessionVariables.SAL_DIR == "/etc/nixos/sal";
           assert alchemist.animations.open.duration == 50;
@@ -250,10 +263,11 @@
 
       devShells.${system} = {
         # Alchemist и Mercurius: библиотеки для сборки и те, что открываются
-        # на ходу. fontconfig — поиск шрифтов для текста Mercurius.
+        # на ходу. fontconfig — поиск шрифтов для текста Mercurius, pam —
+        # пароль экрана блокировки (mercurius lock).
         alchemist = pkgs.mkShell {
           nativeBuildInputs = [ pkgs.pkg-config ];
-          buildInputs = with pkgs; [ fontconfig libgbm libinput libxkbcommon seatd udev ];
+          buildInputs = with pkgs; [ fontconfig libgbm libinput libxkbcommon pam seatd udev ];
           LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [ pkgs.libGL pkgs.libxkbcommon pkgs.wayland ];
         };
 

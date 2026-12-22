@@ -11,6 +11,7 @@ use vello_cpu::kurbo::{Point, Rect};
 
 use crate::{
     paint::Painter,
+    text::TextStyle,
     theme::Rgba,
     widget::{Cx, Input, Key, KeyName, Response, Widget, bounds},
 };
@@ -28,6 +29,9 @@ pub struct Choice {
     hover: Option<usize>,
     hover_shown: Tween,
     pressed: Option<usize>,
+    /// Тихий вид: подписи-метки (моно, прописные), рамка `line` вместо
+    /// подложки, выбранный — заливка `selection`.
+    quiet: bool,
 }
 
 impl Choice {
@@ -44,7 +48,14 @@ impl Choice {
             hover: None,
             hover_shown: Tween::new(0.0),
             pressed: None,
+            quiet: false,
         }
+    }
+
+    /// Тихий вид: подписи-метки, рамка, выбранный залит `selection`.
+    pub fn quiet(mut self) -> Self {
+        self.quiet = true;
+        self
     }
 
     pub fn selected(&self) -> usize {
@@ -70,10 +81,23 @@ impl Choice {
     }
 
     fn ensure(&mut self, cx: &mut Cx) {
-        let (text, on) = (cx.theme.colors.text, cx.theme.colors.accent_text);
+        let quiet = self.quiet;
+        let c = &cx.theme.colors;
+        let (text, on) = if quiet {
+            (c.text_muted, c.text_strong)
+        } else {
+            (c.text, c.accent_text)
+        };
         for (option, layout) in self.options.iter().zip(&mut self.layouts) {
             if layout.is_none() {
-                *layout = Some((cx.text(option, text), cx.text(option, on)));
+                *layout = Some(if quiet {
+                    (
+                        cx.styled(option, TextStyle::LABEL, text),
+                        cx.styled(option, TextStyle::LABEL, on),
+                    )
+                } else {
+                    (cx.text(option, text), cx.text(option, on))
+                });
             }
         }
     }
@@ -124,7 +148,11 @@ impl Widget for Choice {
         self.ensure(cx);
         let c = cx.theme.colors.clone();
         let radius = cx.theme.shape.radius;
-        painter.fill(rect, radius, c.surface);
+        if self.quiet {
+            painter.stroke(rect.inset(-0.5), radius, 1.0, c.line);
+        } else {
+            painter.fill(rect, radius, c.surface);
+        }
         let segments = self.segments(rect);
         if segments.is_empty() {
             return;
@@ -151,7 +179,8 @@ impl Widget for Choice {
             ra.x1 + (rb.x1 - ra.x1) * t,
             ra.y1,
         );
-        painter.fill(pill.inset(-2.0), radius - 2.0, c.accent);
+        let pill_color = if self.quiet { c.selection } else { c.accent };
+        painter.fill(pill.inset(-2.0), radius - 2.0, pill_color);
         for (i, (segment, layout)) in segments.iter().zip(&self.layouts).enumerate() {
             let Some((normal, on)) = layout else { continue };
             let layout = if (at - i as f64).abs() < 0.5 {
@@ -247,6 +276,9 @@ impl Widget for Choice {
             _ => return None,
         };
         self.select(cx, to)
+    }
+    fn takes_key(&self, key: &Key) -> bool {
+        matches!(key.name, KeyName::Home | KeyName::End)
     }
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self

@@ -2,48 +2,62 @@
 # ~/.config/mercurius/theme.toml: в ней достаточно того, что меняете, остальное
 # берётся отсюда. Её читают все программы на Mercurius — вид у них один.
 
-# Вид — монохромный, как бумага и тушь: чёрный лист, тёплые светлые чернила
+# Вид — монохромный, как бумага и тушь: тёмный лист, тёплые светлые чернила
 # разной силы, тонкие линии, почти без цвета. Цвет — только `signal`, для
 # того, что требует внимания (батарея садится, идёт запись).
-#
+
+# Стадия Великого делания — палитра целиком:
+#   nigredo     чёрное делание: тёмный лист, кремовые чернила (цвета ниже)
+#   albedo      белое: светлая тема, тушь по бумаге
+#   citrinitas  жёлтое: тёмная, чернила цвета золота
+#   rubedo      красное: тёмная, чернила цвета меди
+# Свои [colors] ложатся поверх любой стадии.
+stage = "nigredo"
+
 # Цвета: "#rrggbb" или с прозрачностью "#rrggbbaa".
 [colors]
-# Лист: под панелью и окном.
-background = "#000000"
+# Лист: обои и то, что под всем.
+background = "#1e2020"
 # Подложка поля, кнопки, списка — и она же под мышью и нажатая: те же
 # чернила на 5, 10 и 16 %.
-surface = "#0a0a0a"
-surface-hover = "#151413"
-surface-pressed = "#211f1e"
-# Чернила: текст, приглушённый (подписи) и бледный (метки, номера).
-text = "#cdc4ba"
-text-muted = "#958f87"
-text-faint = "#807a73"
-# Главное действие — светлая «кость» с чёрным текстом.
-accent = "#cdc4ba"
-accent-text = "#000000"
+surface = "#312e2e"
+surface-hover = "#3a3734"
+surface-pressed = "#45413c"
+# Чернила: текст, главное (знак, часы, выбранное), приглушённый (подписи) и
+# бледный (метки, номера).
+text = "#e0d0ab"
+text-strong = "#f4e3b9"
+text-muted = "#e0d0aba8"
+text-faint = "#e0d0ab6b"
+# Главное действие — светлая «кость» с тёмным текстом.
+accent = "#f4e3b9"
+accent-text = "#1e2020"
 # Рамка вокруг виджета в фокусе, когда работают с клавиатуры.
-focus = "#cdc4ba"
+focus = "#f4e3b9"
 # Выделенный текст в поле ввода, выбранная строка списка.
-selection = "#cdc4ba29"
-# Подложка карточки (группы с .card()) и линия-разделитель.
-card = "#0a0a0a"
-separator = "#cdc4ba21"
+selection = "#e0d0ab1a"
+# Плашка: панель, лаунчер, уведомление, меню, карточка (группы с .card()).
+# И линия-разделитель на ней.
+card = "#282627"
+separator = "#e0d0ab29"
 # Линии: рамки полей и карточек, и та, что заметнее.
-line = "#cdc4ba42"
-line-strong = "#cdc4ba6b"
+line = "#e0d0ab29"
+line-strong = "#e0d0ab66"
+# Затемнение экрана под лаунчером.
+scrim = "#1e2020b8"
 # Единственный цвет: тревога.
 signal = "#ce5e32"
 
 [font]
+# У всех трёх шрифтов есть кириллица: иначе русский текст рисуется запасным.
 # Семейство или список, как в CSS: "Inter, sans-serif". Чего нет в первом
 # (алхимические знаки ☿ 🜍 🜔), берётся из следующих.
-family = "Space Grotesk, Noto Sans Symbols, Noto Sans Symbols 2, sans-serif"
+family = "Geist, Noto Sans Symbols, Noto Sans Symbols 2, sans-serif"
 size = 13.0
 # Моноширинный: метки, числа, часы, команды.
-mono = "Space Mono, JuliaMono, Noto Sans Symbols, monospace"
+mono = "Martian Mono, JuliaMono, Noto Sans Symbols, monospace"
 # Заголовки с засечками.
-display = "Fraunces, Noto Sans Symbols, serif"
+display = "Cormorant, Noto Sans Symbols, serif"
 # Знаки: алхимия (U+1F700) и прочие символы.
 symbols = "Noto Sans Symbols, Noto Sans Symbols 2, JuliaMono, sans-serif"
 
@@ -78,12 +92,47 @@ size = 16.0
 #   choice.hover, choice.move           выбор (подсветка переезжает)
 #   progress.move                       полоса
 #   list.scroll                         прокрутка списка
+#   scroll.move                         прокрутка группы (окна настроек)
+#                                       колесом, PageUp/PageDown/Home/End и
+#                                       к виджету, до которого дошёл фокус
+#   scroll.bar                          полоса прокрутки проявляется и, когда
+#                                       крутить перестали, тает
 #   input.hover, input.focus            поле ввода (граница)
 #   launcher.open, launcher.close       лаунчер появляется и прячется
+#   notification.open, notification.close   уведомление появляется и уходит
+#   notification.move                   карточки съезжают на место ушедшей
+#   center.open, center.close           центр уведомлений появляется и уходит
+#   center.scroll, center.hover         прокрутка и подсветка записи в центре
+#   osd.open, osd.close                 указатель громкости и яркости
+#   menu.open, menu.close               меню и карточки панели (#tray,
+#                                       #bluetooth, #media, #audio, #network,
+#                                       #battery, #clock)
+#   calendar.move                       месяц в календаре часов сменяется
+#   pick.hover, sign.hover              выбор и знак-выключатель в карточках
 #   results.move, results.scroll        выбор и прокрутка в списке лаунчера
 #   chip.hover, chip.press, drop.hover  перетаскивание
+#   bar.open                            панель выезжает из-за края экрана
+#                                       (при запуске и на новом мониторе)
+#   cell.size, tray.size, workspaces.size   модуль панели появился, пропал
+#                                       или поменял ширину — соседи и край
+#                                       плашки едут
+#   cell.text                           смена текста в модуле: старый гаснет,
+#                                       новый проявляется (часы, проценты)
+#   cell.hover                          подсветка модуля со щелчком и значка
+#                                       трея под курсором
+#   tray.icon                           значок трея появляется и уходит
+#   workspaces.move                     черта под показанным столом
 # И вид.focus у всего, что берёт фокус, — рамка фокуса: button.focus,
 # toggle.focus, list.focus и так далее.
+#   lock.enter, lock.leave              экран блокировки: часы, знак и поле
+#                                       проявляются и гаснут (круг стоит)
+#   lock.dot                            ромб пароля проявляется
+#   lock.turn                           крупная шкала круга — на деление
+#                                       с каждым знаком
+#   lock.check                          капля бежит по черте, пока PAM
+#                                       проверяет пароль (один пробег)
+#   lock.shake                          пароль не подошёл: поле вздрагивает,
+#                                       ромбы стираются справа налево
 # Три скорости: щелчок — 90 мс, сдвиг — 170, перестановка — 210.
 [motion.default]
 duration = 170
@@ -92,12 +141,47 @@ curve = "ease-out-cubic"
 [motion.button]
 duration = 90
 
+# Смена текста — короткая: часы и проценты не «плывут».
+[motion."cell.text"]
+duration = 130
+
 # Лаунчер: появляется сдвигом, прячется быстрее.
 [motion."launcher.close"]
 duration = 90
 
+# Центр уведомлений: прячется быстрее, чем появляется.
+[motion."center.close"]
+duration = 90
+
 [motion."slider.move"]
 duration = 210
+
+# Прокрутка группы: колесо и клавиши доводят страницу сдвигом, тачпад
+# ведёт её сразу, без анимации. Полоса проявляется и тает перестановкой.
+[motion."scroll.move"]
+duration = 170
+
+[motion."scroll.bar"]
+duration = 210
+
+# Экран блокировки: появляется спокойно, ромбы — щелчком, капля бежит
+# ровно, вздрог — три колебания.
+[motion."lock.enter"]
+duration = 420
+
+[motion."lock.leave"]
+duration = 260
+
+[motion."lock.dot"]
+duration = 90
+
+[motion."lock.check"]
+duration = 900
+curve = "ease-in-out-cubic"
+
+[motion."lock.shake"]
+duration = 480
+curve = "linear"
 
 # Примеры:
 # [motion.default]

@@ -1,7 +1,7 @@
 //! Опрос системы для панели — в своём потоке, раз в `interval`: процессор
 //! и память (/proc), сеть (маршрут по умолчанию и счётчики /sys), заряд
-//! (/sys/class/power_supply), громкость (`wpctl`, PipeWire). Только чтение
-//! файлов и одна маленькая команда: ничего в сеть.
+//! (/sys/class/power_supply), VPN (/sys/class/net), громкость (`wpctl`,
+//! PipeWire). Только чтение файлов и одна маленькая команда: ничего в сеть.
 //!
 //! Что выключено в настройках, не опрашивается.
 
@@ -24,6 +24,7 @@ pub struct Want {
     pub memory: bool,
     pub network: bool,
     pub battery: bool,
+    pub vpn: bool,
     pub audio: bool,
 }
 
@@ -35,6 +36,8 @@ pub struct Snapshot {
     pub memory: Option<f64>,
     pub network: Option<Network>,
     pub battery: Option<Battery>,
+    /// Имена поднятых туннелей; пусто — VPN нет.
+    pub vpn: Vec<String>,
     pub audio: Option<Audio>,
 }
 
@@ -81,6 +84,11 @@ fn poll_loop(sender: &Sender, want: Want, interval: Duration, pokes: &Receiver<(
             memory: want.memory.then(memory).flatten(),
             network: want.network.then(|| net.sample()),
             battery: want.battery.then(battery).flatten(),
+            vpn: if want.vpn {
+                active_vpns(Path::new("/sys/class/net"))
+            } else {
+                Vec::new()
+            },
             audio: want.audio.then(audio::get).flatten(),
         };
         if last.as_ref() != Some(&snapshot) {
@@ -198,7 +206,7 @@ impl NetMeter {
 }
 
 /// Интерфейс маршрута по умолчанию (с наименьшей метрикой).
-fn default_route(table: &str) -> Option<String> {
+pub fn default_route(table: &str) -> Option<String> {
     table
         .lines()
         .skip(1)
@@ -239,6 +247,44 @@ fn battery() -> Option<Battery> {
     None
 }
 
+/// Поднятые VPN-туннели: каталог интерфейсов (`/sys/class/net`) — параметр.
+/// Имя для показа: у WireGuard — имя интерфейса, у Tailscale — `tailscale`,
+/// у Mullvad — `mullvad`. Порядок — по имени интерфейса.
+fn active_vpns(root: &Path) -> Vec<String> {
+    let Ok(dir) = fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(String, String)> = dir
+        .flatten()
+        .filter_map(|e| {
+            let iface = e.file_name().to_string_lossy().into_owned();
+            let shown = vpn_name(&e.path(), &iface)?;
+            Some((iface, shown))
+        })
+        .collect();
+    found.sort();
+    found.into_iter().map(|(_, shown)| shown).collect()
+}
+
+/// Имя туннеля, если интерфейс — поднятый VPN.
+fn vpn_name(dir: &Path, iface: &str) -> Option<String> {
+    let shown = if iface.contains("mullvad") {
+        "mullvad".to_string()
+    } else if iface == "tailscale0" {
+        "tailscale".to_string()
+    } else if fs::read_to_string(dir.join("uevent"))
+        .is_ok_and(|t| t.lines().any(|l| l.trim() == "DEVTYPE=wireguard"))
+    {
+        iface.to_string()
+    } else {
+        return None;
+    };
+    // IFF_UP; `operstate` у WireGuard всегда `unknown`, на него не смотрим.
+    let flags = fs::read_to_string(dir.join("flags")).ok()?;
+    let flags = u32::from_str_radix(flags.trim().trim_start_matches("0x"), 16).ok()?;
+    (flags & 1 == 1).then_some(shown)
+}
+
 /// Байты в секунду — коротко: «0», «12K», «1.2M», «34M».
 pub fn rate(bytes: f64) -> String {
     let k = bytes / 1024.0;
@@ -273,6 +319,36 @@ mod tests {
             eno2\t0001A8C0\t00000000\t0001\t0\t0\t100\t00FFFFFF\t0\t0\t0\n";
         assert_eq!(default_route(table).as_deref(), Some("eno2"));
         assert_eq!(default_route("Iface\tDestination\n"), None);
+    }
+
+    /// Подставной интерфейс во временном каталоге.
+    fn fake_iface(root: &Path, name: &str, uevent: &str, flags: &str) {
+        let dir = root.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("uevent"), uevent).unwrap();
+        fs::write(dir.join("flags"), flags).unwrap();
+    }
+
+    #[test]
+    fn vpn_detection() {
+        let root = std::env::temp_dir().join(format!("mercurius-vpn-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        assert!(active_vpns(&root).is_empty());
+        fake_iface(&root, "eno2", "INTERFACE=eno2\n", "0x1003\n");
+        fake_iface(
+            &root,
+            "wg0",
+            "INTERFACE=wg0\nDEVTYPE=wireguard\n",
+            "0x80d1\n",
+        );
+        fake_iface(&root, "wg1", "DEVTYPE=wireguard\n", "0x80d0\n");
+        fake_iface(&root, "tailscale0", "INTERFACE=tailscale0\n", "0x11\n");
+        assert_eq!(active_vpns(&root), ["tailscale", "wg0"]);
+        fake_iface(&root, "wg0-mullvad", "DEVTYPE=wireguard\n", "0x80d1\n");
+        assert_eq!(active_vpns(&root), ["tailscale", "wg0", "mullvad"]);
+        assert!(active_vpns(&root.join("нет-такого")).is_empty());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

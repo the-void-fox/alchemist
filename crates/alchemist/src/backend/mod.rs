@@ -14,6 +14,7 @@ pub mod winit;
 use std::time::Duration;
 
 use alchemist_api::WindowId;
+use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::{
     backend::{
         allocator::{Fourcc, dmabuf::Dmabuf},
@@ -21,7 +22,7 @@ use smithay::{
         renderer::{
             Bind, Color32F, Frame, ImportDma, Offscreen, Renderer,
             element::{
-                AsRenderElements, Kind,
+                AsRenderElements, Kind, RenderElementStates,
                 solid::SolidColorRenderElement,
                 surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
                 texture::{TextureBuffer, TextureRenderElement},
@@ -32,7 +33,14 @@ use smithay::{
         },
     },
     delegate_dmabuf,
-    desktop::{Window, layer_map_for_output, utils::send_frames_surface_tree},
+    desktop::{
+        Window, layer_map_for_output,
+        utils::{
+            OutputPresentationFeedback, send_frames_surface_tree,
+            surface_presentation_feedback_flags_from_states,
+            take_presentation_feedback_surface_tree,
+        },
+    },
     input::pointer::CursorImageStatus,
     output::Output,
     render_elements,
@@ -49,6 +57,29 @@ use crate::{
     handlers::session_lock::Lock,
     state::Alchemist,
 };
+
+/// Кого не видно и кому кадры даёт таймер, а не монитор.
+#[derive(Debug, PartialEq, Eq)]
+struct HiddenScope {
+    /// Все окна, а не только со скрытых столов.
+    all_windows: bool,
+    /// Панели и обои.
+    layers: bool,
+    /// Сам блокировщик.
+    lock: bool,
+}
+
+impl HiddenScope {
+    fn new(locked: bool, dark: bool) -> Self {
+        Self {
+            // Под блокировкой монитор показывает только блокировщик.
+            all_windows: locked || dark,
+            layers: locked || dark,
+            // Погашенный монитор не даёт кадров никому.
+            lock: dark,
+        }
+    }
+}
 
 /// Фон там, где нет окон.
 pub const BACKGROUND: [f32; 4] = [0.06, 0.06, 0.07, 1.0];
@@ -487,9 +518,32 @@ impl Alchemist {
         }
     }
 
-    /// Кадр показан: окнам на этом мониторе пора рисовать следующий. Окна
-    /// вне экрана (другой стол, край ленты) кадров не получают и не
-    /// перерисовываются впустую.
+    /// Окна, видные на мониторе: им — сигнал рисовать дальше и отчёт о
+    /// показе. Окна вне экрана (другой стол, край ленты) кадров не получают
+    /// и не перерисовываются впустую.
+    fn windows_on(&self, output: &Output) -> Vec<&Window> {
+        let mut windows = Vec::new();
+        let (Some((ws, _)), Some(geometry)) = (
+            self.output_workspace(output),
+            self.space.output_geometry(output),
+        ) else {
+            return windows;
+        };
+        let special = self.monitors.by_name(&output.name()).and_then(|m| m.over());
+        let shown = self
+            .shown_windows(ws)
+            .chain(special.into_iter().flat_map(|s| self.shown_windows(s)));
+        windows.extend(shown.filter(|window| {
+            self.window_bbox(window)
+                .is_some_and(|g| g.overlaps(geometry))
+        }));
+        // Окна в виде дополнения (обзор) видны, даже со скрытых столов.
+        let views = self.view_windows(&output.name());
+        windows.extend(views.iter().filter_map(|id| self.windows.get(id)));
+        windows
+    }
+
+    /// Кадр показан: окнам на этом мониторе пора рисовать следующий.
     pub fn send_frames(&self, output: &Output) {
         let time = self.start_time.elapsed();
         let primary = |_: &_, _: &_| Some(output.clone());
@@ -502,29 +556,8 @@ impl Alchemist {
             }
             return;
         }
-        let (Some((ws, _)), Some(geometry)) = (
-            self.output_workspace(output),
-            self.space.output_geometry(output),
-        ) else {
-            return;
-        };
-        let special = self.monitors.by_name(&output.name()).and_then(|m| m.over());
-        let shown = self
-            .shown_windows(ws)
-            .chain(special.into_iter().flat_map(|s| self.shown_windows(s)));
-        for window in shown {
-            let visible = self
-                .window_bbox(window)
-                .is_some_and(|g| g.overlaps(geometry));
-            if visible {
-                window.send_frame(output, time, None, primary);
-            }
-        }
-        // Окна в виде дополнения (обзор) видны, даже со скрытых столов.
-        for id in self.view_windows(&output.name()) {
-            if let Some(window) = self.windows.get(&id) {
-                window.send_frame(output, time, None, primary);
-            }
+        for window in self.windows_on(output) {
+            window.send_frame(output, time, None, primary);
         }
         for layer in layer_map_for_output(output).layers() {
             layer.send_frame(output, time, None, primary);
@@ -535,6 +568,97 @@ impl Alchemist {
         if let Some(icon) = &self.dnd_icon {
             send_frames_surface_tree(&icon.surface, output, time, None, primary);
         }
+    }
+
+    /// Скоро кадр тем, кого не видно: таймер на `[render] hidden-frames`, если
+    /// он ещё не стоит. Зовётся на каждом коммите; когда никто ничего не
+    /// коммитит, таймера нет вовсе и композитор не просыпается.
+    pub fn hidden_frames_soon(&mut self) {
+        let every = self.render.hidden_frames;
+        if every == 0 || self.hidden_frames_armed {
+            return;
+        }
+        let timer = Timer::from_duration(Duration::from_millis(every));
+        let added = self.loop_handle.insert_source(timer, |_, _, state| {
+            state.hidden_frames_armed = false;
+            state.send_hidden_frames();
+            TimeoutAction::Drop
+        });
+        self.hidden_frames_armed = added.is_ok();
+    }
+
+    /// Кадр тем, кого сейчас не показывает ни один монитор, — как у niri:
+    /// иначе программа на скрытом столе замирает и не отвечает. Кадр
+    /// получает только тот, кто его ждёт, и не чаще `hidden-frames`;
+    /// показанным кадры даёт сам монитор.
+    fn send_hidden_frames(&self) {
+        let every = Duration::from_millis(self.render.hidden_frames);
+        let Some(output) = self.space.outputs().next() else {
+            return;
+        };
+        if every.is_zero() {
+            return;
+        }
+        let scope = HiddenScope::new(self.is_locked(), self.monitors_off());
+        // Таймер срабатывает не раньше срока: запас — на неточность часов.
+        let throttle = Some(every.saturating_sub(every / 100));
+        let time = self.start_time.elapsed();
+        // Ни для кого монитор не главный: кадр идёт по сроку.
+        let nobody = |_: &_, _: &_| None;
+        let shown: Vec<&Window> = if scope.all_windows {
+            Vec::new()
+        } else {
+            (self.space.outputs())
+                .flat_map(|output| self.windows_on(output))
+                .collect()
+        };
+        for window in self.windows.values().filter(|w| !shown.contains(w)) {
+            window.send_frame(output, time, throttle, nobody);
+        }
+        if scope.layers {
+            for output in self.space.outputs() {
+                for layer in layer_map_for_output(output).layers() {
+                    layer.send_frame(output, time, throttle, nobody);
+                }
+            }
+        }
+        if scope.lock {
+            for surface in self.lock_surfaces.values() {
+                send_frames_surface_tree(surface.wl_surface(), output, time, throttle, nobody);
+            }
+        }
+    }
+
+    /// Кадр ушёл на монитор: собрать с видного на нём просьбы сказать, когда
+    /// кадр окажется на экране (wp_presentation). Ответ — по VBlank, а
+    /// вложенно — сразу. По ним игры и видео ровняют свои кадры.
+    pub fn presentation_feedback(
+        &self,
+        output: &Output,
+        states: &RenderElementStates,
+    ) -> OutputPresentationFeedback {
+        let mut feedback = OutputPresentationFeedback::new(output);
+        let primary = |_: &_, _: &_| Some(output.clone());
+        let flags =
+            |surface: &_, _: &_| surface_presentation_feedback_flags_from_states(surface, states);
+        if self.is_locked() {
+            if let Some(surface) = self.lock_surface(&output.name()) {
+                take_presentation_feedback_surface_tree(
+                    surface.wl_surface(),
+                    &mut feedback,
+                    primary,
+                    flags,
+                );
+            }
+            return feedback;
+        }
+        for window in self.windows_on(output) {
+            window.take_presentation_feedback(&mut feedback, primary, flags);
+        }
+        for layer in layer_map_for_output(output).layers() {
+            layer.take_presentation_feedback(&mut feedback, primary, flags);
+        }
+        feedback
     }
 
     /// Значок перетаскивания у курсора, если курсор на этом мониторе.
@@ -734,3 +858,21 @@ impl DmabufHandler for Alchemist {
 }
 
 delegate_dmabuf!(Alchemist);
+
+#[cfg(test)]
+mod tests {
+    use super::HiddenScope;
+
+    #[test]
+    fn hidden_frames_reach_whoever_the_monitor_does_not_show() {
+        // Обычно — только окна скрытых столов: панели и блокировщик на виду.
+        let usual = HiddenScope::new(false, false);
+        assert!(!usual.all_windows && !usual.layers && !usual.lock);
+        // Под блокировкой монитор рисует только блокировщик.
+        let locked = HiddenScope::new(true, false);
+        assert!(locked.all_windows && locked.layers && !locked.lock);
+        // Погашенные мониторы не дают кадров никому.
+        let dark = HiddenScope::new(true, true);
+        assert!(dark.all_windows && dark.layers && dark.lock);
+    }
+}

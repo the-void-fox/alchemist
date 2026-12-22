@@ -110,6 +110,27 @@ environment.etc."sal/mercurius.locks.json".text =
 берёт из `builtins.unsafeGetAttrPos`. У `settings` умолчание пустое: свои
 умолчания модуль задаёт через `lib.mkDefault`, и интерфейс может их менять.
 
+### Программа из частей
+
+У Mercurius несколько ролей, и у каждой своя опция:
+`custom.mercurius.bar.settings`, `custom.mercurius.wallpaper.settings`.
+Программа для Соли всё равно одна: роль — раздел с её именем в
+`sal/mercurius.nix`, а ключи без раздела — тема.
+
+```nix
+imports = [ (sal.moduleWith "mercurius" roles) ];
+environment.etc."sal/mercurius.locks.json".text =
+  builtins.toJSON (sal.locksWith roles options.custom.mercurius);
+environment.etc."sal/mercurius.sections.json".text = builtins.toJSON roles;
+```
+
+`sal.moduleWith` раскладывает файл: раздел — в `settings` своей роли,
+остальное — в общие, на каждом листе тот же приоритет 900. В
+`locks.json` закреплённое роли лежит под её именем, то есть по тому же
+пути, что и в файле Соли: `{"bar": {"position": "configuration.nix:42"}}`.
+`sections.json` нужен утилите: по нему `sal freeze` печатает раздел
+строками для его опции, а не для общей.
+
 ## Безопасность
 
 Linux не умеет давать право на запись одной программе. Значит, любой

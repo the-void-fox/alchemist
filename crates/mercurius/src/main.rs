@@ -1,22 +1,36 @@
 //! `mercurius` — программы на Mercurius в одном бинаре, как busybox: одна
 //! копия кода на диске и в памяти. Роли: `bar` (панель), `launcher`,
 //! `wallpaper` (обои), `notify` (уведомления), `osd` (громкость и яркость),
-//! `demo` и `gallery`.
+//! `settings` (настройки),
+//! `lock` (экран блокировки), `demo` и `gallery`.
 
-#[cfg(any(feature = "bar", feature = "launcher"))]
+#[cfg(any(feature = "bar", feature = "launcher", feature = "settings"))]
 mod alchemist;
 #[cfg(any(feature = "bar", feature = "osd"))]
 mod audio;
 #[cfg(feature = "bar")]
 mod bar;
-#[cfg(any(feature = "bar", feature = "wallpaper", feature = "notify"))]
+#[cfg(any(
+    feature = "bar",
+    feature = "wallpaper",
+    feature = "notify",
+    feature = "lock"
+))]
 mod clock;
 #[cfg(feature = "launcher")]
 mod launcher;
+#[cfg(feature = "lock")]
+mod lock;
+#[cfg(any(feature = "bar-media", feature = "lock-media"))]
+mod media;
 #[cfg(feature = "notify")]
 mod notify;
 #[cfg(feature = "osd")]
 mod osd;
+#[cfg(feature = "settings")]
+mod settings;
+#[cfg(any(feature = "wallpaper", feature = "lock"))]
+mod sign;
 #[cfg(feature = "wallpaper")]
 mod wallpaper;
 
@@ -49,9 +63,16 @@ mercurius — виджеты для Wayland
   mercurius notify send ЗАГОЛОВОК [ТЕКСТ]   прислать уведомление
   mercurius notify dismiss                  закрыть все
   mercurius notify dnd [on|off|toggle]      не беспокоить
+  mercurius notify center [open|close|toggle]  центр уведомлений
+  mercurius settings                        приложение настроек: выбор
+                                            пишется в Соль, применяется
+                                            сразу
   mercurius osd                             указатель громкости и яркости
   mercurius osd volume up|down|mute         громкость (с картинкой, если
   mercurius osd brightness up|down          служба osd запущена) и яркость
+  mercurius lock                            запереть сеанс: экран блокировки
+                                            на каждом мониторе, пароль — PAM
+                                            (служба mercurius-lock)
 
   mercurius demo [--theme ПУТЬ] [--bottom]   панель-образец: кнопка, поле,
                                              ползунок, перетаскивание (хоть
@@ -67,7 +88,11 @@ mercurius — виджеты для Wayland
 Тема складывается из слоёв: встроенная → /etc/xdg/mercurius/theme.toml →
 ~/.config/mercurius/theme.toml (или --theme) → выбор из интерфейса (Соль,
 sal/mercurius.nix). Поменяли любой слой — программы перерисуются сами.
-Образец темы — theme.toml в исходниках.";
+Образец темы — theme.toml в исходниках. Настройки панели, лаунчера, обоев,
+уведомлений, указателя и блокировки — такими же слоями: bar.toml,
+launcher.toml, wallpaper.toml, notify.toml, osd.toml, lock.toml, а в Соли —
+разделы с теми же именами:
+sal set mercurius wallpaper.art.style orrery.";
 
 fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -102,6 +127,10 @@ fn main() -> Result<()> {
         Some("notify") => return notify::main(&rest, theme),
         #[cfg(feature = "osd")]
         Some("osd") => return osd::main(&rest, theme),
+        #[cfg(feature = "settings")]
+        Some("settings") => return settings::main(&rest, theme),
+        #[cfg(feature = "lock")]
+        Some("lock") => return lock::main(&rest, theme),
         _ => {}
     }
     if let Some(other) = rest.first() {
@@ -400,7 +429,7 @@ fn gallery(ui: Ui) -> Result<()> {
             ("motion", Response::Toggled(on)) => save(ui, "motion.default.enabled", on.into()),
             ("look-reset", Response::Clicked) => {
                 if let Some(values) = &values
-                    && let Err(e) = values.forget_all()
+                    && let Err(e) = mercurius::theme::forget(values)
                 {
                     status(ui, format!("не сбросить: {e}"));
                 }

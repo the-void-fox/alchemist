@@ -11,6 +11,18 @@
 //!
 //! Клавиатуру панель получает по требованию: композитор отдаёт её, когда по
 //! панели щёлкнули (или его сочетанием), и не отнимает у окон просто так.
+//!
+//! Меню — всплывающие поверхности (xdg_popup, [`PopupSpec`]) от панели или
+//! от другого всплывающего (подменю): композитор ставит их у якоря и сам
+//! двигает от края монитора. С захватом ввода клавиатура у верхнего из них,
+//! а щелчок мимо закрывает всю цепочку — программа узнаёт об этом в
+//! [`Program::closed`].
+//!
+//! Экран блокировки (ext-session-lock): программа просит запереть сеанс
+//! ([`Shell::lock_session`]), композитор прячет всё и отвечает
+//! [`Program::locked`]; поверхности блокировки ([`LockSpec`]) — по одной на
+//! монитор, клавиатура и мышь — только им. Отпирает только
+//! [`Shell::unlock_session`]: программа упала — сеанс остаётся запертым.
 
 mod dnd;
 mod keys;
@@ -23,7 +35,7 @@ use std::{
 use accesskit::{ActionHandler, ActionRequest, ActivationHandler, DeactivationHandler, TreeUpdate};
 use anyhow::{Context, Result};
 use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState, FrameCallbackData},
+    compositor::{CompositorHandler, CompositorState, FrameCallbackData, Region},
     data_device_manager::{DataDeviceManagerState, data_device::DataDevice},
     delegate_dispatch2, delegate_registry,
     output::{OutputHandler, OutputState},
@@ -39,18 +51,25 @@ use smithay_client_toolkit::{
             globals::registry_queue_init,
             protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
         },
-        protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{
-            Shape, WpCursorShapeDeviceV1,
+        protocols::{
+            wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{
+                Shape, WpCursorShapeDeviceV1,
+            },
+            xdg::shell::client::xdg_positioner,
         },
     },
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
     seat::{
         Capability, SeatHandler, SeatState,
-        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers},
+        keyboard::{KeyEvent, KeyboardHandler, Keymap, Keysym, Modifiers, RawModifiers},
         pointer::{
             PointerEvent, PointerEventKind, PointerHandler, cursor_shape::CursorShapeManager,
         },
+    },
+    session_lock::{
+        SessionLock, SessionLockHandler, SessionLockState, SessionLockSurface,
+        SessionLockSurfaceConfigure,
     },
     shell::{
         WaylandSurface,
@@ -59,21 +78,25 @@ use smithay_client_toolkit::{
             LayerSurfaceConfigure,
         },
         xdg::{
-            XdgShell,
+            XdgPositioner, XdgShell, XdgSurface,
+            popup::{Popup, PopupConfigure, PopupHandler},
             window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
         },
     },
     shm::{Shm, ShmHandler, slot::SlotPool},
 };
-use tracing::{debug, warn};
-use vello_cpu::kurbo::Point;
+use tracing::{debug, trace, warn};
+use transmutatio::{Motion, Tween};
+use vello_cpu::kurbo::{Point, Rect};
 
 use crate::{
     paint::Painter,
     theme::{Theme, ThemeSource},
     ui::Ui,
-    widget::{Input, Key, Response},
+    widget::{Input, Key, Response, Scroll},
 };
+
+pub use keys::short_layout;
 
 const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
@@ -105,6 +128,16 @@ pub enum KeyboardMode {
     OnDemand,
     /// Вся клавиатура — ей, пока она на экране: лаунчер, меню.
     Exclusive,
+}
+
+impl KeyboardMode {
+    fn interactivity(self) -> KeyboardInteractivity {
+        match self {
+            KeyboardMode::None => KeyboardInteractivity::None,
+            KeyboardMode::OnDemand => KeyboardInteractivity::OnDemand,
+            KeyboardMode::Exclusive => KeyboardInteractivity::Exclusive,
+        }
+    }
 }
 
 /// Края монитора, к которым прижата поверхность. Ни одного — по центру;
@@ -255,11 +288,119 @@ pub struct WindowSpec {
     pub height: u32,
 }
 
-/// Что открыть: слой или окно.
+/// С какой стороны якоря встаёт всплывающее. Места не хватает —
+/// композитор переносит его на другую сторону или сдвигает вдоль края.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// Под якорем, по его середине: меню панели вверху экрана.
+    Below,
+    /// Над якорем, по середине: меню панели внизу.
+    Above,
+    /// Справа, вровень с верхом якоря: подменю.
+    Right,
+    /// Слева, вровень с верхом.
+    Left,
+}
+
+/// Всплывающая поверхность (xdg_popup) от другой поверхности программы:
+/// меню от панели, подменю от меню. Где именно она встанет, решает
+/// композитор: у якоря, с нужной стороны, не уходя за край монитора.
+#[derive(Clone, Debug)]
+pub struct PopupSpec {
+    /// Родитель: слой, окно или другое всплывающее.
+    pub parent: SurfaceId,
+    /// Прямоугольник на родителе (его логические точки), у которого
+    /// встать: ячейка панели, пункт меню.
+    pub anchor: Rect,
+    pub side: Side,
+    /// Размер поверхности в логических точках, с полями под тень.
+    pub width: u32,
+    pub height: u32,
+    /// Сдвиг от места у якоря, точки: зазор от панели, выравнивание
+    /// подменю по пункту.
+    pub offset: (i32, i32),
+    /// Поля по краям под тень: к якорю композитор прикладывает то, что
+    /// внутри них, и щелчок по ним уходит мимо поверхности.
+    pub shadow: u32,
+    /// Захватить ввод (меню): клавиатура — ей, щелчок мимо закрывает её и
+    /// всех её родителей-всплывающих с захватом.
+    pub grab: bool,
+}
+
+/// Поверхность блокировки на мониторе: только когда сеанс заперт или
+/// запирается ([`Shell::lock_session`]). Размер — весь монитор, его задаёт
+/// композитор.
+#[derive(Clone, Debug)]
+pub struct LockSpec {
+    /// Монитор по имени (DP-1).
+    pub output: String,
+}
+
+/// Что открыть: слой, окно, всплывающее или поверхность блокировки.
 #[derive(Clone, Debug)]
 pub enum Spec {
     Layer(LayerSpec),
     Window(WindowSpec),
+    Popup(PopupSpec),
+    Lock(LockSpec),
+}
+
+/// Как сказать композитору, где поставить всплывающее: всё для
+/// xdg_positioner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Placement {
+    /// Якорь: x, y, ширина, высота — от начала содержимого родителя.
+    rect: (i32, i32, i32, i32),
+    anchor: xdg_positioner::Anchor,
+    gravity: xdg_positioner::Gravity,
+    adjust: xdg_positioner::ConstraintAdjustment,
+    offset: (i32, i32),
+    /// Размер содержимого, без полей под тень.
+    size: (i32, i32),
+}
+
+/// Какие поверхности закрыть сразу перед новым меню с захватом: гаснущие
+/// с захватом, верхние раньше. `views` — номер, захват, гаснет ли.
+fn fading_grabs(views: impl DoubleEndedIterator<Item = (SurfaceId, bool, bool)>) -> Vec<SurfaceId> {
+    views
+        .rev()
+        .filter(|&(_, grab, closing)| grab && closing)
+        .map(|(id, ..)| id)
+        .collect()
+}
+
+impl Placement {
+    /// `origin` — где у родителя начинается содержимое (поля под тень у
+    /// всплывающего, ноль у слоя): якорь композитор считает от него.
+    fn new(spec: &PopupSpec, origin: i32) -> Self {
+        use xdg_positioner::{Anchor as A, ConstraintAdjustment as C, Gravity as G};
+        let r = spec.anchor;
+        let (x0, y0) = (r.x0.floor() as i32, r.y0.floor() as i32);
+        let (x1, y1) = (r.x1.ceil() as i32, r.y1.ceil() as i32);
+        let rect = (x0 - origin, y0 - origin, (x1 - x0).max(1), (y1 - y0).max(1));
+        let (anchor, gravity, adjust) = match spec.side {
+            Side::Below => (A::Bottom, G::Bottom, C::SlideX | C::FlipY | C::SlideY),
+            Side::Above => (A::Top, G::Top, C::SlideX | C::FlipY | C::SlideY),
+            Side::Right => (
+                A::TopRight,
+                G::BottomRight,
+                C::FlipX | C::SlideX | C::SlideY,
+            ),
+            Side::Left => (A::TopLeft, G::BottomLeft, C::FlipX | C::SlideX | C::SlideY),
+        };
+        let s = 2 * spec.shadow as i32;
+        Self {
+            rect,
+            anchor,
+            gravity,
+            adjust,
+            offset: spec.offset,
+            size: (
+                (spec.width as i32 - s).max(1),
+                (spec.height as i32 - s).max(1),
+            ),
+        }
+    }
 }
 
 /// Монитор, как его видит программа.
@@ -298,8 +439,9 @@ pub trait Program: 'static {
     /// Мониторы появились, пропали или поменялись.
     fn outputs_changed(&mut self, _shell: &mut Shell) {}
 
-    /// Композитор закрыл поверхность (монитор отключили) или окно
-    /// попросили закрыть. По умолчанию — закрыть её.
+    /// Композитор закрыл поверхность (монитор отключили), окно попросили
+    /// закрыть или всплывающее с захватом убрали щелчком мимо него. По
+    /// умолчанию — закрыть её (и всплывающие от неё).
     fn closed(&mut self, shell: &mut Shell, surface: SurfaceId) {
         shell.close(surface);
     }
@@ -312,6 +454,22 @@ pub trait Program: 'static {
 
     /// Файл, за которым просили следить ([`Shell::watch`]), поменялся.
     fn watched(&mut self, _shell: &mut Shell, _token: u64) {}
+
+    /// Сеанс заперт ([`Shell::lock_session`]): композитор спрятал окна.
+    fn locked(&mut self, _shell: &mut Shell) {}
+
+    /// Композитор отказал запереть сеанс (заперт другим блокировщиком) или
+    /// снял блокировку сам. Поверхностей блокировки больше нет.
+    fn lock_finished(&mut self, shell: &mut Shell) {
+        shell.exit();
+    }
+
+    /// Мышь пришла на поверхность (с другого монитора, после запуска).
+    fn pointer_entered(&mut self, _shell: &mut Shell, _surface: SurfaceId) {}
+
+    /// Сменилась раскладка или Caps Lock: [`Shell::keyboard_layout`],
+    /// [`Shell::caps_lock`].
+    fn keyboard_changed(&mut self, _shell: &mut Shell) {}
 }
 
 /// Кнопка мыши — для [`Program::click`].
@@ -324,10 +482,12 @@ pub enum Button {
 /// Отправить программе сообщение из другого потока.
 pub type Sender = channel::Sender<Box<dyn Any + Send>>;
 
-/// На чём рисуем: панель или окно.
+/// На чём рисуем: панель, окно, всплывающее или экран блокировки.
 enum Surface {
     Layer(LayerSurface),
     Window(Window),
+    Popup(Popup),
+    Lock(SessionLockSurface),
 }
 
 impl Surface {
@@ -335,6 +495,8 @@ impl Surface {
         match self {
             Surface::Layer(layer) => layer.wl_surface(),
             Surface::Window(window) => window.wl_surface(),
+            Surface::Popup(popup) => popup.wl_surface(),
+            Surface::Lock(lock) => lock.wl_surface(),
         }
     }
 
@@ -360,11 +522,18 @@ struct View {
     scale: i32,
     /// Картинка устарела.
     dirty: bool,
-    /// Ждём от композитора знака, что прошлый кадр показан.
+    /// На это мгновение заведён таймер кадра, который поверхность
+    /// попросила на потом ([`Ui::wake_at`]).
+    wake: Option<Duration>,
+    /// Ждём от композитора знака, что прошлый кадр показан, — с этого
+    /// мгновения.
     frame_pending: bool,
+    pending_since: Duration,
+    /// Последний отданный кадр нарисован посреди появления или ухода.
+    unsettled: bool,
     /// Перерисовать только этот кусок (логические точки), если остальное
     /// цело (`dirty` нет): [`Shell::redraw_region`].
-    region: Option<vello_cpu::kurbo::Rect>,
+    region: Option<Rect>,
     /// Прошлый кадр — основа для перерисовки куска. Держится, только пока
     /// программа просит куски (`region_painter` есть).
     last: Vec<u8>,
@@ -373,6 +542,93 @@ struct View {
     /// Диктору — новое дерево, когда дойдут руки.
     access_stale: bool,
     access: accesskit_unix::Adapter,
+    /// Отступы слоя от краёв; у окон их нет.
+    margin: Option<Margin>,
+    /// От какой поверхности всплыла.
+    parent: Option<SurfaceId>,
+    /// Поля под тень по краям: содержимое начинается в стольких точках от
+    /// края. У всплывающих; у остальных — 0.
+    shadow: i32,
+    /// Всплывающее с захватом ввода.
+    grab: bool,
+    /// Гаснет перед закрытием ([`Shell::dismiss`]): ввода ей больше нет.
+    closing: bool,
+    /// Как слой берёт клавиатуру по своему описанию; у остальных — нет.
+    keyboard: Option<KeyboardMode>,
+    /// Слою отдана вся клавиатура на время меню от него
+    /// ([`Shell::grab_keyboard_for`]).
+    keyboard_lent: bool,
+    /// Где композитор поставил всплывающее — от рамки родителя.
+    placed: Option<(i32, i32)>,
+    /// Как просили поставить всплывающее: новый размер — с тем же якорем.
+    popup: Option<PopupSpec>,
+}
+
+/// Отступы слоя (сверху, справа, снизу, слева), которые могут ехать к
+/// новым ([`Shell::slide_margin`]): с каждым кадром композитору уходят
+/// нынешние.
+struct Margin {
+    sides: [Tween; 4],
+    /// Что последним отдано слою.
+    sent: [i32; 4],
+    /// Едут: нужен следующий кадр, даже если картинка та же.
+    sliding: bool,
+}
+
+impl Margin {
+    fn at(margin: [i32; 4]) -> Self {
+        Self {
+            sides: margin.map(|m| Tween::new(f64::from(m))),
+            sent: margin,
+            sliding: false,
+        }
+    }
+
+    /// Ехать к `margin` анимацией `motion`. Туда уже едут — ничего.
+    fn go(&mut self, margin: [i32; 4], motion: &Motion, now: Duration) {
+        let same = (self.sides.iter())
+            .zip(margin)
+            .all(|(side, to)| side.target() == f64::from(to));
+        if same {
+            return;
+        }
+        for (side, to) in self.sides.iter_mut().zip(margin) {
+            side.go(f64::from(to), motion, now);
+        }
+        self.sliding = true;
+    }
+
+    /// Отступы к мгновению `now`: `Some` — не те, что отданы слою (их
+    /// надо отдать). Доехали — `sliding` гаснет.
+    fn step(&mut self, now: Duration) -> Option<[i32; 4]> {
+        let at = self.sides.map(|t| t.value(now).round() as i32);
+        let mut moving = false;
+        for side in &mut self.sides {
+            moving |= side.moving(now);
+        }
+        self.sliding = moving;
+        (at != self.sent).then(|| {
+            self.sent = at;
+            at
+        })
+    }
+}
+
+impl View {
+    /// Нужен кадр: картинка устарела или едут отступы.
+    fn wants_frame(&self) -> bool {
+        self.dirty || self.region.is_some() || self.margin.as_ref().is_some_and(|m| m.sliding)
+    }
+
+    /// Отдать слою отступы к мгновению `now`, если они едут.
+    fn slide(&mut self, now: Duration) {
+        if let (Surface::Layer(layer), Some(margin)) = (&self.surface, &mut self.margin)
+            && margin.sliding
+            && let Some([top, right, bottom, left]) = margin.step(now)
+        {
+            layer.set_margin(top, right, bottom, left);
+        }
+    }
 }
 
 /// Связь программы с композитором: поверхности, мышь, клавиатура,
@@ -390,6 +646,11 @@ pub struct Shell {
     xdg_shell: Option<XdgShell>,
     pointer: Option<wl_pointer::WlPointer>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
+    /// Место (мышь и клавиатура), у которого всплывающие берут захват.
+    seat: Option<wl_seat::WlSeat>,
+    /// Номер последнего нажатия кнопки мыши или клавиши: с ним композитор
+    /// даст всплывающему захват.
+    input_serial: u32,
     mods: Modifiers,
     /// Номер последнего нажатия клавиши: с ним композитор разрешит положить
     /// в буфер обмена.
@@ -419,7 +680,23 @@ pub struct Shell {
     messages: Sender,
     program: Option<Box<dyn Program>>,
     exit: bool,
+    /// Монитор, который сейчас уходит: sctk зовёт `output_destroyed`, пока
+    /// он ещё в списке, а программам его уже не видать — иначе они откроют
+    /// на нём поверхность заново, и композитор отдаст её другому монитору.
+    departing: Option<wl_output::WlOutput>,
+    /// Когда проснётся страховка кадров ([`Shell::watch_frames`]).
+    frame_watch: Option<Duration>,
+    /// Блокировка сеанса (ext-session-lock): протокол и наша просьба.
+    session_locks: SessionLockState,
+    session_lock: Option<SessionLock>,
+    /// Имена раскладок из описания клавиатуры и какая сейчас.
+    layouts: Vec<String>,
+    layout: u32,
 }
+
+/// Сколько ждать от композитора знака, что кадр показан, если кадр
+/// нарисован посреди появления: не пришёл — рисовать дальше без него.
+const FRAME_STALL: Duration = Duration::from_millis(250);
 
 /// Запустить программу и жить, пока она не позовёт [`Shell::exit`]. Тема
 /// `theme` — для её виджетов; `source` — откуда брать новую, когда
@@ -499,6 +776,8 @@ pub fn run(program: impl Program, theme: Theme, source: Option<ThemeSource>) -> 
         dnd: dnd::State::default(),
         pointer: None,
         keyboard: None,
+        seat: None,
+        input_serial: 0,
         mods: Modifiers::default(),
         key_serial: 0,
         format,
@@ -513,12 +792,22 @@ pub fn run(program: impl Program, theme: Theme, source: Option<ThemeSource>) -> 
         messages,
         program: Some(Box::new(program)),
         exit: false,
+        departing: None,
+        frame_watch: None,
+        session_locks: SessionLockState::new(&globals, &qh),
+        session_lock: None,
+        layouts: Vec::new(),
+        layout: 0,
     };
 
     shell.with_program(|program, shell| program.start(shell));
     while !shell.exit {
         event_loop.dispatch(None, &mut shell)?;
         shell.flush();
+    }
+    // Последние просьбы (отпереть сеанс) — композитору до выхода.
+    if let Err(e) = conn.flush() {
+        warn!("Wayland: {e}");
     }
     Ok(())
 }
@@ -595,8 +884,7 @@ impl Shell {
 
     /// Мониторы, которые композитор уже назвал.
     pub fn outputs(&self) -> Vec<OutputInfo> {
-        self.outputs
-            .outputs()
+        self.live_outputs()
             .filter_map(|o| {
                 let info = self.outputs.info(&o)?;
                 let (x, y) = info.logical_position.unwrap_or(info.location);
@@ -611,6 +899,22 @@ impl Shell {
                 })
             })
             .collect()
+    }
+
+    /// Мониторы, кроме уходящего ([`Shell::departing`]).
+    fn live_outputs(&self) -> impl Iterator<Item = wl_output::WlOutput> + '_ {
+        self.outputs
+            .outputs()
+            .filter(|o| self.departing.as_ref() != Some(o))
+    }
+
+    /// Монитор по имени, если он есть и не уходит.
+    fn output_named(&self, name: &str) -> Option<wl_output::WlOutput> {
+        self.live_outputs().find(|o| {
+            (self.outputs.info(o))
+                .and_then(|i| i.name)
+                .is_some_and(|n| n == name)
+        })
     }
 
     /// Отправлять программе сообщения из своих потоков: придут в
@@ -656,22 +960,96 @@ impl Shell {
         self.copy(text);
     }
 
+    /// Попросить композитор запереть сеанс: он спрячет окна и ответит
+    /// [`Program::locked`] или, если не дал, [`Program::lock_finished`].
+    /// Поверхности блокировки можно открывать сразу ([`Spec::Lock`]).
+    pub fn lock_session(&mut self) -> Result<()> {
+        if self.session_lock.is_some() {
+            return Ok(());
+        }
+        let lock = (self.session_locks.lock(&self.qh))
+            .context("композитор не умеет блокировку сеанса (ext-session-lock)")?;
+        self.session_lock = Some(lock);
+        Ok(())
+    }
+
+    /// Сеанс заперт нами: композитор подтвердил.
+    pub fn session_locked(&self) -> bool {
+        self.session_lock
+            .as_ref()
+            .is_some_and(SessionLock::is_locked)
+    }
+
+    /// Отпереть сеанс (пароль проверен) и закрыть поверхности блокировки.
+    pub fn unlock_session(&mut self) {
+        let Some(lock) = self.session_lock.take() else {
+            return;
+        };
+        lock.unlock();
+        let views: Vec<SurfaceId> = (self.views.iter())
+            .filter(|v| matches!(v.surface, Surface::Lock(_)))
+            .map(|v| v.id)
+            .collect();
+        for id in views {
+            self.close(id);
+        }
+    }
+
+    /// Включён ли Caps Lock.
+    pub fn caps_lock(&self) -> bool {
+        self.mods.caps_lock
+    }
+
+    /// Имя нынешней раскладки, как в описании клавиатуры («English (US)»).
+    /// `None` — клавиатуры нет или раскладка одна без имени.
+    pub fn keyboard_layout(&self) -> Option<&str> {
+        (self.layouts.get(self.layout as usize))
+            .map(String::as_str)
+            .filter(|name| !name.is_empty())
+    }
+
+    /// Сколько раскладок: одна — показывать её незачем.
+    pub fn keyboard_layouts(&self) -> usize {
+        self.layouts.len()
+    }
+
+    /// Над какой поверхностью мышь.
+    pub fn pointer_surface(&self) -> Option<SurfaceId> {
+        self.pointer_on
+    }
+
+    /// У какой поверхности клавиатура.
+    pub fn keyboard_surface(&self) -> Option<SurfaceId> {
+        self.keyboard_on
+    }
+
     /// Открыть поверхность с виджетами `ui`.
     pub fn open(&mut self, spec: Spec, ui: Ui) -> Result<SurfaceId> {
+        if let Spec::Popup(popup) = &spec
+            && !self
+                .views
+                .iter()
+                .any(|v| v.id == popup.parent && !v.closing)
+        {
+            anyhow::bail!("всплывающее: родителя {:?} уже нет", popup.parent);
+        }
+        if let Spec::Popup(popup) = &spec
+            && popup.grab
+        {
+            self.drop_fading_grabs();
+        }
         let id = SurfaceId(self.next_id);
         self.next_id += 1;
         let wl_surface = self.compositor.create_surface(&self.qh);
-        let (surface, width, height) = match spec {
+        let mut popup_of = None;
+        let mut scale = 1;
+        let mut keyboard = None;
+        let (surface, width, height, margin) = match spec {
             Spec::Layer(spec) => {
                 let shell = (self.layer_shell.as_ref())
                     .context("композитор не умеет панели (layer-shell)")?;
                 let output = spec.output.as_ref().and_then(|name| {
-                    let found = self.outputs.outputs().find(|o| {
-                        self.outputs
-                            .info(o)
-                            .and_then(|i| i.name)
-                            .is_some_and(|n| &n == name)
-                    });
+                    let found = self.output_named(name);
                     if found.is_none() {
                         warn!("монитора {name} нет — пусть выберет композитор");
                     }
@@ -695,13 +1073,11 @@ impl Shell {
                 layer.set_exclusive_zone(spec.exclusive);
                 let [top, right, bottom, left] = spec.margin;
                 layer.set_margin(top, right, bottom, left);
-                layer.set_keyboard_interactivity(match spec.keyboard {
-                    KeyboardMode::None => KeyboardInteractivity::None,
-                    KeyboardMode::OnDemand => KeyboardInteractivity::OnDemand,
-                    KeyboardMode::Exclusive => KeyboardInteractivity::Exclusive,
-                });
+                layer.set_keyboard_interactivity(spec.keyboard.interactivity());
                 layer.commit();
-                (Surface::Layer(layer), spec.width, spec.height)
+                let margin = Margin::at(spec.margin);
+                keyboard = Some(spec.keyboard);
+                (Surface::Layer(layer), spec.width, spec.height, Some(margin))
             }
             Spec::Window(spec) => {
                 let xdg =
@@ -713,8 +1089,47 @@ impl Shell {
                 window.set_app_id(spec.app_id);
                 window.set_min_size(Some((160, 80)));
                 window.commit();
-                (Surface::Window(window), spec.width, spec.height)
+                (Surface::Window(window), spec.width, spec.height, None)
             }
+            Spec::Popup(spec) => {
+                let popup = match self.create_popup(wl_surface.clone(), &spec) {
+                    Ok(popup) => popup,
+                    Err(e) => {
+                        wl_surface.destroy();
+                        return Err(e);
+                    }
+                };
+                if spec.grab {
+                    self.grab_keyboard_for(spec.parent);
+                }
+                // Масштаб — как у родителя, пока композитор не скажет свой:
+                // первый кадр сразу чёткий.
+                scale = self
+                    .views
+                    .iter()
+                    .find(|v| v.id == spec.parent)
+                    .map_or(1, |v| v.scale);
+                popup.wl_surface().set_buffer_scale(scale);
+                popup.wl_surface().commit();
+                popup_of = Some(spec);
+                (Surface::Popup(popup), 0, 0, None)
+            }
+            Spec::Lock(spec) => {
+                let Some(lock) = &self.session_lock else {
+                    wl_surface.destroy();
+                    anyhow::bail!("поверхность блокировки: сеанс не запирали");
+                };
+                let Some(output) = self.output_named(&spec.output) else {
+                    wl_surface.destroy();
+                    anyhow::bail!("поверхность блокировки: монитора {} нет", spec.output);
+                };
+                let surface = lock.create_lock_surface(wl_surface, &output, &self.qh);
+                (Surface::Lock(surface), 0, 0, None)
+            }
+        };
+        let (width, height, parent, shadow, grab) = match &popup_of {
+            Some(p) => (p.width, p.height, Some(p.parent), p.shadow as i32, p.grab),
+            None => (width, height, None, 0, false),
         };
         let access = accesskit_unix::Adapter::new(
             Activation(self.access_tx.clone(), id),
@@ -729,22 +1144,174 @@ impl Shell {
             configured: false,
             width,
             height,
-            scale: 1,
+            scale,
             dirty: true,
+            wake: None,
             frame_pending: false,
+            pending_since: Duration::ZERO,
+            unsettled: false,
             region: None,
             last: Vec::new(),
             region_painter: None,
             scratch: Vec::new(),
             access_stale: true,
             access,
+            margin,
+            parent,
+            shadow,
+            grab,
+            closing: false,
+            keyboard,
+            keyboard_lent: false,
+            placed: None,
+            popup: popup_of,
         });
         Ok(id)
     }
 
-    /// Закрыть поверхность. Уже закрытую — ничего.
+    /// Меню с захватом от `parent`: слою внизу цепочки, если он не берёт
+    /// клавиатуру сам, — вся клавиатура, пока меню открыто. По протоколу
+    /// её и так получает меню, но wlroots (sway) оставляет её там, где
+    /// была, а слою без клавиатуры не даёт вовсе.
+    fn grab_keyboard_for(&mut self, parent: SurfaceId) {
+        let mut root = parent;
+        while let Some(up) = self
+            .views
+            .iter()
+            .find(|v| v.id == root)
+            .and_then(|v| v.parent)
+        {
+            root = up;
+        }
+        let Some(view) = self.view_mut(root) else {
+            return;
+        };
+        if let Surface::Layer(layer) = &view.surface
+            && view.keyboard != Some(KeyboardMode::Exclusive)
+            && !view.keyboard_lent
+        {
+            view.keyboard_lent = true;
+            layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+            layer.commit();
+        }
+    }
+
+    /// Гаснущие меню с захватом ещё живы, и для композитора верхние — они.
+    /// Новое меню с захватом от панели было бы «не от верхнего»: ошибка
+    /// протокола, клиента отключают (Smithay). Поэтому гаснущие — сразу.
+    fn drop_fading_grabs(&mut self) {
+        let views = self.views.iter().map(|v| (v.id, v.grab, v.closing));
+        for id in fading_grabs(views) {
+            self.close(id);
+        }
+    }
+
+    /// Меню от слоя закрылись — клавиатура слоя как была. Пока меню гаснет,
+    /// она ещё одолжена: вернуть её раньше — композитор (Alchemist) решит,
+    /// что фокус ушёл, и снимет меню, не дав погаснуть.
+    fn return_keyboard(&mut self) {
+        let lent: Vec<SurfaceId> = (self.views.iter())
+            .filter(|v| v.keyboard_lent)
+            .map(|v| v.id)
+            .collect();
+        for id in lent {
+            let busy = (self.views.iter()).any(|v| v.grab && v.id != id && self.within(v.id, id));
+            if busy {
+                continue;
+            }
+            let Some(view) = self.view_mut(id) else {
+                continue;
+            };
+            view.keyboard_lent = false;
+            if let (Surface::Layer(layer), Some(mode)) = (&view.surface, view.keyboard) {
+                layer.set_keyboard_interactivity(mode.interactivity());
+                layer.commit();
+            }
+        }
+    }
+
+    /// Где поставить всплывающее — для композитора (xdg_positioner).
+    fn positioner(&self, spec: &PopupSpec) -> Result<XdgPositioner> {
+        let xdg =
+            (self.xdg_shell.as_ref()).context("композитор не умеет всплывающие (xdg-shell)")?;
+        let parent = (self.views.iter().find(|v| v.id == spec.parent))
+            .context("всплывающее: родителя уже нет")?;
+        let place = Placement::new(spec, parent.shadow);
+        let positioner = XdgPositioner::new(xdg).context("всплывающее: xdg_positioner")?;
+        positioner.set_size(place.size.0, place.size.1);
+        let (x, y, w, h) = place.rect;
+        positioner.set_anchor_rect(x, y, w, h);
+        positioner.set_anchor(place.anchor);
+        positioner.set_gravity(place.gravity);
+        positioner.set_constraint_adjustment(place.adjust);
+        positioner.set_offset(place.offset.0, place.offset.1);
+        Ok(positioner)
+    }
+
+    /// Тень — не часть меню: к якорю прикладывается содержимое, щелчки по
+    /// полям уходят мимо. Размеры — поверхности, с полями `shadow`.
+    fn fit_popup(&self, popup: &Popup, shadow: i32, width: u32, height: u32) {
+        let s = shadow;
+        let (w, h) = (
+            (width as i32 - 2 * s).max(1),
+            (height as i32 - 2 * s).max(1),
+        );
+        popup.xdg_surface().set_window_geometry(s, s, w, h);
+        if s > 0
+            && let Ok(region) = Region::new(&self.compositor)
+        {
+            region.add(s, s, w, h);
+            popup
+                .wl_surface()
+                .set_input_region(Some(region.wl_region()));
+        }
+    }
+
+    /// Всплывающее от родителя `spec.parent`: место — xdg_positioner,
+    /// родитель — слой (get_popup слоя), окно или другое всплывающее. Ещё
+    /// не показано: первый коммит — у вызывающего.
+    fn create_popup(&self, wl_surface: wl_surface::WlSurface, spec: &PopupSpec) -> Result<Popup> {
+        let xdg =
+            (self.xdg_shell.as_ref()).context("композитор не умеет всплывающие (xdg-shell)")?;
+        let parent = (self.views.iter().find(|v| v.id == spec.parent))
+            .context("всплывающее: родителя уже нет")?;
+        let positioner = self.positioner(spec)?;
+        if matches!(parent.surface, Surface::Lock(_)) {
+            anyhow::bail!("всплывающее от экрана блокировки не бывает");
+        }
+        let parent_xdg = match &parent.surface {
+            Surface::Layer(_) | Surface::Lock(_) => None,
+            Surface::Window(window) => Some(window.xdg_surface()),
+            Surface::Popup(popup) => Some(popup.xdg_surface()),
+        };
+        let popup = Popup::from_surface(parent_xdg, &positioner, &self.qh, wl_surface, xdg)
+            .context("всплывающее")?;
+        if let Surface::Layer(layer) = &parent.surface {
+            layer.get_popup(popup.xdg_popup());
+        }
+        self.fit_popup(&popup, spec.shadow as i32, spec.width, spec.height);
+        if spec.grab {
+            match &self.seat {
+                Some(seat) => popup.xdg_popup().grab(seat, self.input_serial),
+                None => warn!("всплывающее: мыши и клавиатуры нет — без захвата"),
+            }
+        }
+        Ok(popup)
+    }
+
+    /// Закрыть поверхность и всплывающие от неё. Уже закрытую — ничего.
     pub fn close(&mut self, id: SurfaceId) {
+        // Сначала всплывающие от неё, верхние раньше: композитор убирает
+        // их только сверху вниз.
+        let children: Vec<SurfaceId> = (self.views.iter())
+            .filter(|v| v.parent == Some(id))
+            .map(|v| v.id)
+            .collect();
+        for child in children.into_iter().rev() {
+            self.close(child);
+        }
         self.views.retain(|v| v.id != id);
+        self.return_keyboard();
         if self.pointer_on == Some(id) {
             self.pointer_on = None;
         }
@@ -753,9 +1320,102 @@ impl Shell {
         }
     }
 
-    /// Открыта ли ещё поверхность.
+    /// Убрать поверхность анимацией: она гаснет (`Ui::reveal` к нулю, на
+    /// `rise` точек ниже) и закрывается, когда погасла; ввода ей больше
+    /// нет. Всплывающие от неё гаснут вместе с ней. Выключенная анимация
+    /// или поверхность, которую ещё не показали, — закрыть сразу.
+    pub fn dismiss(&mut self, id: SurfaceId, rise: f64, motion: &Motion) {
+        let now = self.now();
+        let length = motion.length();
+        let Some(view) = self.view_mut(id) else {
+            return;
+        };
+        if length.is_zero() || !view.ui.was_committed() {
+            return self.close(id);
+        }
+        if view.closing {
+            return;
+        }
+        view.closing = true;
+        view.ui.reveal(0.0, rise, motion, now);
+        view.dirty = true;
+        let children: Vec<SurfaceId> = (self.views.iter())
+            .filter(|v| v.parent == Some(id))
+            .map(|v| v.id)
+            .collect();
+        for child in children {
+            self.dismiss(child, rise, motion);
+        }
+        if self.pointer_on == Some(id) {
+            self.pointer_on = None;
+        }
+        // Закрыть, когда анимация кончится; кадр на запас.
+        let inserted = self.loop_handle.insert_source(
+            Timer::from_duration(length + Duration::from_millis(16)),
+            move |_, _, shell| {
+                if shell.views.iter().any(|v| v.id == id && v.closing) {
+                    shell.close(id);
+                }
+                TimeoutAction::Drop
+            },
+        );
+        if let Err(e) = inserted {
+            warn!("таймер: {e}");
+            self.close(id);
+        }
+    }
+
+    /// Открыта ли ещё поверхность (и не гаснет перед закрытием).
     pub fn is_open(&self, id: SurfaceId) -> bool {
-        self.views.iter().any(|v| v.id == id)
+        self.views.iter().any(|v| v.id == id && !v.closing)
+    }
+
+    /// Верхнее всплывающее с захватом: ему — клавиатура, что бы ни
+    /// говорил композитор.
+    fn grab_top(&self) -> Option<SurfaceId> {
+        (self.views.iter().rev())
+            .find(|v| v.grab && !v.closing)
+            .map(|v| v.id)
+    }
+
+    /// `id` — это `root` или всплыло от него (через сколько угодно
+    /// родителей).
+    fn within(&self, mut id: SurfaceId, root: SurfaceId) -> bool {
+        loop {
+            if id == root {
+                return true;
+            }
+            match self
+                .views
+                .iter()
+                .find(|v| v.id == id)
+                .and_then(|v| v.parent)
+            {
+                Some(parent) => id = parent,
+                None => return false,
+            }
+        }
+    }
+
+    /// Нажали на свою же поверхность `at` мимо всплывающих с захватом:
+    /// композитор отдаёт такое нажатие нам, а не закрывает их сам. Закрыть
+    /// их, как закрыл бы он: программе — [`Program::closed`] для начала
+    /// каждой цепочки. `true` — было что закрывать, нажатие съедено.
+    fn press_outside_grabs(&mut self, at: SurfaceId) -> bool {
+        let roots: Vec<SurfaceId> = (self.views.iter())
+            .filter(|v| v.grab && !v.closing)
+            .filter(|v| {
+                let parent = v.parent.and_then(|p| self.views.iter().find(|w| w.id == p));
+                !parent.is_some_and(|p| p.grab)
+            })
+            .map(|v| v.id)
+            .filter(|&root| !self.within(at, root))
+            .collect();
+        for &root in &roots {
+            debug!(?root, "нажали мимо всплывающего — закрыть");
+            self.with_program(|program, shell| program.closed(shell, root));
+        }
+        !roots.is_empty()
     }
 
     /// Виджеты поверхности, чтобы поменять: она перерисуется.
@@ -780,7 +1440,7 @@ impl Shell {
     /// круг посреди неподвижного экрана. Композитору отдаётся тоже только
     /// кусок. Пока программа так делает, поверхность держит копию прошлого
     /// кадра; если с тех пор поменялось что-то ещё, кадр рисуется целиком.
-    pub fn redraw_region(&mut self, id: SurfaceId, rect: vello_cpu::kurbo::Rect) {
+    pub fn redraw_region(&mut self, id: SurfaceId, rect: Rect) {
         let Some(view) = self.view_mut(id) else {
             return;
         };
@@ -788,30 +1448,71 @@ impl Shell {
         view.region = Some(view.region.map_or(rect, |r| r.union(rect)));
     }
 
-    /// Новый размер поверхности слоя, в логических точках.
+    /// Новый размер поверхности слоя или всплывающего, в логических точках.
+    /// Всплывающее композитор ставит у его якоря заново
+    /// (`xdg_popup.reposition`); не умеет — оно остаётся, каким было.
     pub fn resize(&mut self, id: SurfaceId, width: u32, height: u32) {
-        let Some(view) = self.view_mut(id) else {
+        let Some(index) = self.views.iter().position(|v| v.id == id) else {
             return;
         };
-        if let Surface::Layer(layer) = &view.surface
-            && (view.width, view.height) != (width, height)
-        {
-            layer.set_size(width, height);
-            layer.commit();
+        let view = &self.views[index];
+        if (view.width, view.height) == (width, height) {
+            return;
+        }
+        match (&view.surface, &view.popup) {
+            (Surface::Layer(layer), _) => {
+                layer.set_size(width, height);
+                layer.commit();
+            }
+            // Пока композитор не поставил его в первый раз — рано.
+            (Surface::Popup(popup), Some(spec)) if view.configured => {
+                let spec = PopupSpec {
+                    width,
+                    height,
+                    ..spec.clone()
+                };
+                match self.positioner(&spec) {
+                    Ok(positioner) => popup.reposition(&positioner, 0),
+                    Err(e) => warn!("{e:#}"),
+                }
+                self.views[index].popup = Some(spec);
+            }
+            _ => {}
         }
     }
 
-    /// Сдвинуть слой от края: отступы сверху, справа, снизу, слева
-    /// (уведомления съезжают, когда соседнее закрылось).
+    /// Сдвинуть слой от края сразу: отступы сверху, справа, снизу, слева.
     pub fn set_margin(&mut self, id: SurfaceId, margin: [i32; 4]) {
         let Some(view) = self.view_mut(id) else {
             return;
         };
         if let Surface::Layer(layer) = &view.surface {
+            view.margin = Some(Margin::at(margin));
             let [top, right, bottom, left] = margin;
             layer.set_margin(top, right, bottom, left);
             layer.commit();
         }
+    }
+
+    /// Сдвинуть слой от края плавно, анимацией `motion` (уведомления
+    /// съезжают, когда соседнее закрылось): отступы меняются с каждым
+    /// кадром, картинка при этом не перерисовывается. Выключенная анимация
+    /// — сразу.
+    pub fn slide_margin(&mut self, id: SurfaceId, margin: [i32; 4], motion: &Motion) {
+        let now = self.now();
+        let Some(view) = self.view_mut(id) else {
+            return;
+        };
+        // Первый шаг — после этого витка цикла (`flush`), дальше — по кадрам.
+        if let Some(m) = &mut view.margin {
+            m.go(margin, motion, now);
+        }
+    }
+
+    /// Где композитор поставил всплывающее `id`: сдвиг от рамки родителя
+    /// (без полей под тень). Отрицательный `x` — перенёс налево.
+    pub fn placed(&self, id: SurfaceId) -> Option<(i32, i32)> {
+        self.views.iter().find(|v| v.id == id)?.placed
     }
 
     /// Логический размер поверхности, какой дал композитор.
@@ -877,9 +1578,82 @@ impl Shell {
                 let ui = &mut view.ui;
                 view.access.update_if_active(|| ui.access_tree(now));
             }
-            if (view.dirty || view.region.is_some()) && !view.frame_pending {
+            if view.wants_frame() && !view.frame_pending {
                 self.draw(i);
             }
+        }
+        self.plan_wakes(now);
+        self.watch_frames(now);
+    }
+
+    /// Поверхность попросила кадр на потом ([`Ui::wake_at`]): полоса
+    /// прокрутки отстояла своё и начинает таять. До того мгновения кадров
+    /// нет — только таймер.
+    fn plan_wakes(&mut self, now: Duration) {
+        for view in &mut self.views {
+            if view.wants_frame() {
+                continue;
+            }
+            let Some(at) = view.ui.wake_at() else {
+                continue;
+            };
+            if view.wake.is_some_and(|planned| planned <= at) {
+                continue;
+            }
+            view.wake = Some(at);
+            let id = view.id;
+            let timer = Timer::from_duration(at.saturating_sub(now));
+            let inserted = self.loop_handle.insert_source(timer, move |_, _, shell| {
+                let now = shell.now();
+                if let Some(view) = shell.views.iter_mut().find(|v| v.id == id) {
+                    view.wake = None;
+                    // Рано (полосу снова тронули) — flush заведёт новый.
+                    view.dirty |= view.ui.wake_at().is_some_and(|at| at <= now);
+                }
+                TimeoutAction::Drop
+            });
+            if let Err(e) = inserted {
+                warn!("таймер: {e}");
+                view.wake = None;
+            }
+        }
+    }
+
+    /// Страховка, чтобы поверхность не застыла полупрозрачной до следующего
+    /// события (мыши, клавиши): если кадр нарисован посреди появления или
+    /// ухода, а композитор дольше [`FRAME_STALL`] молчит, что показал его,
+    /// цикл сам проснётся и дорисует. Прочие анимации ждут композитор
+    /// сколько надо: на погашенном мониторе он кадров не просит, и рисовать
+    /// там незачем. В покое таймера нет.
+    fn watch_frames(&mut self, now: Duration) {
+        let stalled = |v: &View| v.frame_pending && v.unsettled && v.wants_frame();
+        let Some(at) = (self.views.iter())
+            .filter(|v| stalled(v))
+            .map(|v| v.pending_since + FRAME_STALL)
+            .min()
+        else {
+            return;
+        };
+        if self.frame_watch.is_some_and(|planned| planned <= at) {
+            return;
+        }
+        self.frame_watch = Some(at);
+        let timer = Timer::from_duration(at.saturating_sub(now));
+        let inserted = self.loop_handle.insert_source(timer, move |_, _, shell| {
+            shell.frame_watch = None;
+            let now = shell.now();
+            for view in &mut shell.views {
+                if stalled(view) && now.saturating_sub(view.pending_since) >= FRAME_STALL {
+                    debug!(id = ?view.id, "композитор молчит о кадре: рисуем дальше");
+                    view.frame_pending = false;
+                }
+            }
+            // Нарисует flush после этого витка; ещё молчит — новый таймер.
+            TimeoutAction::Drop
+        });
+        if let Err(e) = inserted {
+            warn!("таймер: {e}");
+            self.frame_watch = None;
         }
     }
 
@@ -889,7 +1663,18 @@ impl Shell {
         if !view.configured || view.width == 0 || view.height == 0 {
             return;
         }
-        if !view.dirty && view.region.is_some() {
+        view.slide(now);
+        if !view.dirty && view.region.is_none() {
+            // Едут только отступы: картинка та же, композитору — новые
+            // отступы и просьба сказать, когда показан кадр.
+            let surface = view.surface.wl_surface();
+            surface.frame(&self.qh, FrameCallbackData(surface.clone()));
+            view.surface.commit();
+            view.frame_pending = true;
+            view.pending_since = now;
+            return;
+        }
+        if !view.dirty {
             return self.draw_region(index);
         }
         view.region = None;
@@ -920,6 +1705,16 @@ impl Shell {
             view.last.extend_from_slice(canvas);
         }
         let surface = view.surface.wl_surface();
+        // Поверхность ловит мышь только плашками: их места — вместе с кадром.
+        if let Some(plates) = view.ui.take_input_region()
+            && let Ok(region) = Region::new(&self.compositor)
+        {
+            for r in plates {
+                let (x, y) = (r.x0.round() as i32, r.y0.round() as i32);
+                region.add(x, y, r.width().round() as i32, r.height().round() as i32);
+            }
+            surface.set_input_region(Some(region.wl_region()));
+        }
         surface.damage_buffer(0, 0, w, h);
         surface.frame(&self.qh, FrameCallbackData(surface.clone()));
         if let Err(e) = buffer.attach_to(surface) {
@@ -927,7 +1722,20 @@ impl Shell {
         }
         view.surface.commit();
         view.frame_pending = true;
+        view.pending_since = now;
+        view.unsettled = view.ui.revealing(now);
+        view.ui.committed(self.start.elapsed());
         view.dirty = view.ui.animating(now);
+        // Ширины доехали — у виджетов новые места: диктору новое дерево.
+        view.access_stale |= view.ui.take_moved();
+        // Проверить анимацию появления: `RUST_LOG=mercurius::shell=trace`.
+        trace!(
+            id = ?view.id,
+            at = now.as_millis() as u64,
+            shown = view.ui.revealed(now),
+            took = (self.start.elapsed() - now).as_millis() as u64,
+            "кадр"
+        );
     }
 
     /// Кусок кадра поверх прошлого: см. [`Shell::redraw_region`].
@@ -986,7 +1794,12 @@ impl Shell {
         }
         view.surface.commit();
         view.frame_pending = true;
+        view.pending_since = now;
+        view.unsettled = view.ui.revealing(now);
+        view.ui.committed(self.start.elapsed());
         view.dirty = view.ui.animating(now);
+        // Ширины доехали — у виджетов новые места: диктору новое дерево.
+        view.access_stale |= view.ui.take_moved();
     }
 
     /// Виджеты поверхности что-то сообщили: программе — разобраться,
@@ -1003,11 +1816,16 @@ impl Shell {
         }
     }
 
-    /// Клавиша нажата или повторяется, пока её держат.
+    /// Клавиша нажата или повторяется, пока её держат. Открыто всплывающее
+    /// с захватом — ей ему, даже если композитор оставил клавиатуру у
+    /// родителя.
     fn on_key(&mut self, event: KeyEvent) {
-        let Some(id) = self.keyboard_on else {
+        let Some(id) = self.keyboard_on.map(|on| self.grab_top().unwrap_or(on)) else {
             return;
         };
+        if self.views.iter().any(|v| v.id == id && v.closing) {
+            return;
+        }
         let key = keys::key(&event, &self.mods);
         let mut taken = false;
         self.with_program(|program, shell| taken = program.key(shell, id, &key));
@@ -1127,7 +1945,7 @@ impl CompositorHandler for Shell {
             return;
         };
         self.views[index].frame_pending = false;
-        if self.views[index].dirty || self.views[index].region.is_some() {
+        if self.views[index].wants_frame() {
             self.draw(index);
         }
     }
@@ -1161,8 +1979,15 @@ impl OutputHandler for Shell {
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
         self.with_program(|program, shell| program.outputs_changed(shell));
     }
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
+    fn output_destroyed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        output: wl_output::WlOutput,
+    ) {
+        self.departing = Some(output);
         self.with_program(|program, shell| program.outputs_changed(shell));
+        self.departing = None;
     }
 }
 
@@ -1191,15 +2016,114 @@ impl LayerShellHandler for Shell {
             return;
         };
         let (w, h) = configure.new_size;
-        if w > 0 {
-            view.width = w;
-        }
-        if h > 0 {
-            view.height = h;
-        }
+        let size = (
+            if w > 0 { w } else { view.width },
+            if h > 0 { h } else { view.height },
+        );
+        // Тот же размер — картинка цела. Композитор присылает configure и
+        // на каждый сдвиг отступов: перерисовывать на каждый — лишние
+        // кадры не в такт монитору.
+        let first = !view.configured;
         view.configured = true;
-        view.dirty = true;
-        view.frame_pending = false;
+        if first || size != (view.width, view.height) {
+            (view.width, view.height) = size;
+            view.dirty = true;
+            view.frame_pending = false;
+        }
+    }
+}
+
+impl SessionLockHandler for Shell {
+    fn locked(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
+        debug!("сеанс заперт");
+        self.with_program(|program, shell| program.locked(shell));
+    }
+
+    fn finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
+        debug!("композитор снял или не дал блокировку");
+        // Просьба отработана: держать её дальше нельзя (unlock на ней —
+        // ошибка протокола), поверхности блокировки больше не нужны.
+        if let Some(lock) = self.session_lock.take() {
+            drop(lock);
+        }
+        let views: Vec<SurfaceId> = (self.views.iter())
+            .filter(|v| matches!(v.surface, Surface::Lock(_)))
+            .map(|v| v.id)
+            .collect();
+        for id in views {
+            self.close(id);
+        }
+        self.with_program(|program, shell| program.lock_finished(shell));
+    }
+
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        surface: SessionLockSurface,
+        configure: SessionLockSurfaceConfigure,
+        _: u32,
+    ) {
+        let Some(view) = self
+            .views
+            .iter_mut()
+            .find(|v| v.surface.wl_surface() == surface.wl_surface())
+        else {
+            return;
+        };
+        let size = configure.new_size;
+        let first = !view.configured;
+        view.configured = true;
+        if first || size != (view.width, view.height) {
+            (view.width, view.height) = size;
+            view.dirty = true;
+            view.frame_pending = false;
+        }
+    }
+}
+
+impl PopupHandler for Shell {
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        popup: &Popup,
+        configure: PopupConfigure,
+    ) {
+        let Some(view) = self
+            .views
+            .iter_mut()
+            .find(|v| v.surface.wl_surface() == popup.wl_surface())
+        else {
+            return;
+        };
+        // Композитор говорит размер содержимого — поля под тень сверху.
+        let pad = 2 * view.shadow.max(0) as u32;
+        let size = (
+            u32::try_from(configure.width).map_or(view.width, |w| w + pad),
+            u32::try_from(configure.height).map_or(view.height, |h| h + pad),
+        );
+        let first = !view.configured;
+        view.configured = true;
+        view.placed = Some(configure.position);
+        let resized = size != (view.width, view.height);
+        if first || resized {
+            (view.width, view.height) = size;
+            view.dirty = true;
+            view.frame_pending = false;
+        }
+        if resized {
+            let shadow = view.shadow;
+            self.fit_popup(popup, shadow, size.0, size.1);
+        }
+    }
+
+    fn done(&mut self, _: &Connection, _: &QueueHandle<Self>, popup: &Popup) {
+        let Some(id) = self.view_of(popup.wl_surface()) else {
+            return;
+        };
+        debug!(?id, "композитор убрал всплывающее");
+        self.with_program(|program, shell| program.closed(shell, id));
     }
 }
 
@@ -1251,6 +2175,7 @@ impl SeatHandler for Shell {
         seat: wl_seat::WlSeat,
         capability: Capability,
     ) {
+        self.seat.get_or_insert_with(|| seat.clone());
         if capability == Capability::Pointer && self.pointer.is_none() {
             match self.seats.get_pointer(qh, &seat) {
                 Ok(pointer) => {
@@ -1297,7 +2222,11 @@ impl SeatHandler for Shell {
         if capability == Capability::Keyboard
             && let Some(keyboard) = self.keyboard.take()
         {
-            keyboard.release();
+            // Отпустить — после разбора событий: sctk при этом снимает
+            // таймер повтора клавиш, а calloop посреди разбора событий
+            // Wayland снимать источники не даёт (паника RefCell). Так
+            // бывает, когда уходит виртуальная клавиатура (wtype).
+            self.loop_handle.insert_idle(move |_| keyboard.release());
             let now = self.now();
             if let Some(id) = self.keyboard_on.take()
                 && let Some(view) = self.view_mut(id)
@@ -1323,6 +2252,16 @@ impl PointerHandler for Shell {
             let Some(id) = self.view_of(&event.surface) else {
                 continue;
             };
+            // Гаснущей перед закрытием ввода нет.
+            if self.views.iter().any(|v| v.id == id && v.closing) {
+                continue;
+            }
+            if let PointerEventKind::Press { serial, .. } = event.kind {
+                self.input_serial = serial;
+                if self.press_outside_grabs(id) {
+                    continue;
+                }
+            }
             let at = Point::new(event.position.0, event.position.1);
             let input = match event.kind {
                 PointerEventKind::Enter { serial } => {
@@ -1330,6 +2269,7 @@ impl PointerHandler for Shell {
                         shape.set_shape(serial, Shape::Default);
                     }
                     self.pointer_on = Some(id);
+                    self.with_program(|program, shell| program.pointer_entered(shell, id));
                     Input::Enter(at)
                 }
                 PointerEventKind::Leave { .. } => {
@@ -1357,16 +2297,28 @@ impl PointerHandler for Shell {
                     self.with_program(|program, shell| program.click(shell, id, at, button));
                     continue;
                 }
-                PointerEventKind::Axis { vertical, .. } => {
-                    let steps = if vertical.discrete != 0 {
-                        f64::from(vertical.discrete)
+                PointerEventKind::Axis {
+                    vertical, source, ..
+                } => {
+                    // Колесо — щелчками (новые композиторы шлют их долями
+                    // по 120), тачпад — точками пути.
+                    let wheel = matches!(
+                        source,
+                        Some(wl_pointer::AxisSource::Wheel | wl_pointer::AxisSource::WheelTilt)
+                    );
+                    let scroll = if vertical.value120 != 0 {
+                        Scroll::wheel(f64::from(vertical.value120) / 120.0)
+                    } else if vertical.discrete != 0 {
+                        Scroll::wheel(f64::from(vertical.discrete))
+                    } else if wheel {
+                        Scroll::wheel(vertical.absolute / 15.0)
                     } else {
-                        vertical.absolute / 15.0
+                        Scroll::touch(vertical.absolute)
                     };
-                    if steps == 0.0 {
+                    if scroll.steps == 0.0 {
                         continue;
                     }
-                    Input::Scroll(steps)
+                    Input::Scroll(scroll)
                 }
                 _ => continue,
             };
@@ -1439,6 +2391,7 @@ impl KeyboardHandler for Shell {
         event: KeyEvent,
     ) {
         self.key_serial = serial;
+        self.input_serial = serial;
         self.on_key(event);
     }
 
@@ -1473,9 +2426,28 @@ impl KeyboardHandler for Shell {
         _: u32,
         modifiers: Modifiers,
         _: RawModifiers,
-        _: u32,
+        layout: u32,
     ) {
+        let changed = modifiers.caps_lock != self.mods.caps_lock || layout != self.layout;
         self.mods = modifiers;
+        self.layout = layout;
+        if changed {
+            self.with_program(|program, shell| program.keyboard_changed(shell));
+        }
+    }
+
+    fn update_keymap(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        keymap: Keymap<'_>,
+    ) {
+        let layouts = keys::group_names(&keymap.as_string());
+        if layouts != self.layouts {
+            self.layouts = layouts;
+            self.with_program(|program, shell| program.keyboard_changed(shell));
+        }
     }
 }
 
@@ -1494,3 +2466,107 @@ impl ProvidesRegistryState for Shell {
 
 delegate_registry!(Shell);
 delegate_dispatch2!(Shell);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MS: Duration = Duration::from_millis(1);
+
+    #[test]
+    fn new_menu_drops_only_fading_grabs_topmost_first() {
+        let views = [
+            (SurfaceId(1), false, false), // панель
+            (SurfaceId(2), true, true),   // гаснущее меню
+            (SurfaceId(3), true, true),   // его подменю
+            (SurfaceId(4), true, false),  // живое меню на другой панели
+            (SurfaceId(5), false, true),  // гаснущее без захвата
+        ];
+        assert_eq!(
+            fading_grabs(views.into_iter()),
+            vec![SurfaceId(3), SurfaceId(2)]
+        );
+    }
+
+    #[test]
+    fn margin_slides_frame_by_frame() {
+        let motion = Motion::default();
+        let length = motion.length();
+        let mut m = Margin::at([12, 12, 0, 12]);
+        m.go([12, 12, 0, 12], &motion, Duration::ZERO);
+        assert!(!m.sliding, "уже на месте");
+        m.go([120, 12, 0, 12], &motion, Duration::ZERO);
+        assert!(m.sliding);
+        let [top, ..] = m.step(length / 2).expect("сдвинулся");
+        assert!(top > 12 && top < 120, "на середине — {top}");
+        assert!(m.sliding);
+        assert_eq!(m.step(length), Some([120, 12, 0, 12]));
+        assert!(!m.sliding, "доехал");
+        assert_eq!(m.step(length + 20 * MS), None);
+    }
+
+    fn popup(side: Side, anchor: Rect) -> PopupSpec {
+        PopupSpec {
+            parent: SurfaceId(0),
+            anchor,
+            side,
+            width: 240,
+            height: 140,
+            offset: (0, 6),
+            shadow: 20,
+            grab: true,
+        }
+    }
+
+    #[test]
+    fn menu_under_top_bar_and_over_bottom_bar() {
+        use xdg_positioner::{Anchor as A, ConstraintAdjustment as C, Gravity as G};
+        // Ячейка панели вверху: меню под её серединой, места нет — вверх
+        // или вдоль края, но не за монитор.
+        let cell = Rect::new(1200.4, 3.0, 1260.0, 27.0);
+        let p = Placement::new(&popup(Side::Below, cell), 0);
+        assert_eq!(p.rect, (1200, 3, 60, 24));
+        assert_eq!((p.anchor, p.gravity), (A::Bottom, G::Bottom));
+        assert!(p.adjust.contains(C::SlideX | C::FlipY | C::SlideY));
+        assert_eq!(p.offset, (0, 6));
+        // Размер — без полей под тень.
+        assert_eq!(p.size, (200, 100));
+        // Панель внизу: над ячейкой.
+        let spec = PopupSpec {
+            offset: (0, -6),
+            ..popup(Side::Above, cell)
+        };
+        let p = Placement::new(&spec, 0);
+        assert_eq!((p.anchor, p.gravity), (A::Top, G::Top));
+        assert_eq!(p.offset, (0, -6));
+    }
+
+    #[test]
+    fn submenu_beside_item_counts_from_parent_content() {
+        use xdg_positioner::{Anchor as A, ConstraintAdjustment as C, Gravity as G};
+        // Пункт в меню с полями 20: якорь — от края карточки, не поверхности.
+        let item = Rect::new(20.0, 65.0, 220.0, 95.0);
+        let p = Placement::new(&popup(Side::Right, item), 20);
+        assert_eq!(p.rect, (0, 45, 200, 30));
+        assert_eq!((p.anchor, p.gravity), (A::TopRight, G::BottomRight));
+        // У правого края — налево, у нижнего — вверх.
+        assert!(p.adjust.contains(C::FlipX | C::SlideY));
+        let p = Placement::new(&popup(Side::Left, item), 20);
+        assert_eq!((p.anchor, p.gravity), (A::TopLeft, G::BottomLeft));
+        // Пустой якорь — хотя бы точка: протокол не терпит нулевой.
+        let p = Placement::new(&popup(Side::Right, Rect::new(5.0, 5.0, 5.0, 5.0)), 0);
+        assert_eq!(p.rect, (5, 5, 1, 1));
+    }
+
+    #[test]
+    fn margin_jumps_when_motion_is_off() {
+        let off = Motion {
+            enabled: false,
+            ..Motion::default()
+        };
+        let mut m = Margin::at([12, 12, 0, 12]);
+        m.go([120, 12, 0, 12], &off, Duration::ZERO);
+        assert_eq!(m.step(Duration::ZERO), Some([120, 12, 0, 12]));
+        assert!(!m.sliding);
+    }
+}

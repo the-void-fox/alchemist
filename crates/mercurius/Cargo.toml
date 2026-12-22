@@ -41,6 +41,8 @@ default = [
     "launcher-power",
     "launcher-symbols",
     "launcher-files",
+    "launcher-clipboard",
+    "launcher-emoji",
     "bar",
     "bar-workspaces",
     "bar-title",
@@ -49,12 +51,22 @@ default = [
     "bar-audio",
     "bar-battery",
     "bar-network",
+    "bar-vpn",
     "bar-system",
     "bar-dnd",
     "bar-tray",
+    "bar-media",
+    "bar-bluetooth",
+    "bar-cards",
+    "bar-power-profiles",
     "wallpaper",
     "notify",
+    "notify-center",
     "osd",
+    "settings",
+    "lock",
+    "lock-media",
+    "config-notify",
 ]
 # Лаунчер (mercurius launcher) и его источники.
 launcher = []
@@ -65,6 +77,10 @@ launcher-windows = ["launcher"]
 launcher-power = ["launcher"]
 launcher-symbols = ["launcher"]
 launcher-files = ["launcher"]
+# История буфера обмена (ext-data-control-v1), только у демона.
+launcher-clipboard = ["launcher"]
+# Эмодзи в источнике знаков.
+launcher-emoji = ["launcher-symbols"]
 # Панель (mercurius bar) и её модули.
 bar = []
 bar-workspaces = ["bar"]
@@ -74,17 +90,42 @@ bar-keyboard = ["bar"]
 bar-audio = ["bar"]
 bar-battery = ["bar"]
 bar-network = ["bar"]
+# VPN на панели: WireGuard, Tailscale, Mullvad — по /sys/class/net.
+bar-vpn = ["bar"]
 bar-system = ["bar"]
 # «Не беспокоить» уведомлений на панели.
 bar-dnd = ["bar"]
 # Трей: значки программ по StatusNotifierItem и их меню (dbusmenu).
 bar-tray = ["bar", "dep:zbus"]
+# Плеер: что играет по MPRIS (org.mpris.MediaPlayer2.*), управление.
+bar-media = ["bar", "dep:zbus"]
+# Bluetooth: BlueZ по D-Bus (org.bluez), меню сопряжённых устройств.
+bar-bluetooth = ["bar", "dep:zbus"]
+# Карточки модулей по щелчку: громкость устройств, подключения, время до
+# конца заряда, календарь — у тех модулей, что собраны.
+bar-cards = ["bar"]
+# Режим питания в карточке заряда: power-profiles-daemon по D-Bus.
+bar-power-profiles = ["bar-cards", "bar-battery", "dep:zbus"]
 # Обои (mercurius wallpaper): рисунок, картинка или цвет.
 wallpaper = []
 # Уведомления (mercurius notify): сервер org.freedesktop.Notifications.
 notify = ["dep:zbus"]
+# Центр уведомлений: история пропущенного, «не беспокоить» по расписанию.
+notify-center = ["notify"]
 # Указатель громкости и яркости (mercurius osd); яркость — через logind.
 osd = ["dep:zbus"]
+# Приложение настроек (mercurius settings): выбор из интерфейса — в Соль.
+settings = []
+# Экран блокировки (mercurius lock): ext-session-lock, пароль — через PAM
+# (libpam, служба mercurius-lock).
+lock = []
+# Плеер MPRIS на экране блокировки.
+lock-media = ["lock", "dep:zbus"]
+# Только для живой проверки: подставной пароль «alchemist» вместо PAM. В
+# пакет Nix и в default не входит.
+lock-fake-auth = ["lock"]
+# Уведомление об ошибке в файле настроек (иначе — только журнал).
+config-notify = ["dep:zbus"]
 
 # Значок для проверки трея: cargo run --example tray-item.
 [[example]]
