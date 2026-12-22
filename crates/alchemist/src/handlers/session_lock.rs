@@ -1,10 +1,11 @@
-//! Экран блокировки (ext-session-lock): swaylock, hyprlock, gtklock.
+//! Экран блокировки (ext-session-lock): mercurius lock, swaylock, hyprlock,
+//! gtklock.
 //!
 //! Пока сеанс заблокирован, на мониторах только поверхности блокировщика,
 //! ввод — только им, сочетания не работают (кроме Ctrl+Alt+F1…F12). Упал
 //! блокировщик — сеанс остаётся заблокированным, экраны чёрные: запусти
 //! блокировщик заново, хоть с другой консоли
-//! (`WAYLAND_DISPLAY=wayland-1 swaylock`).
+//! (`WAYLAND_DISPLAY=wayland-1 mercurius lock`).
 
 use std::collections::{HashMap, HashSet};
 

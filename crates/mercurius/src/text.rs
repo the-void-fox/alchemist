@@ -1,6 +1,8 @@
 //! Текст: шрифты системы (fontconfig), вёрстка — Parley.
 
-use parley::{FontContext, FontFamily, FontWeight, Layout, LayoutContext, StyleProperty};
+use parley::{
+    FontContext, FontFamily, FontFeatures, FontWeight, Layout, LayoutContext, StyleProperty,
+};
 
 use crate::theme::{Font, Rgba};
 
@@ -18,6 +20,32 @@ pub enum Face {
     Symbols,
 }
 
+/// Какие цифры брать у шрифта (свойства OpenType). У Cormorant по
+/// умолчанию цифры «старого стиля»: 3, 4, 5, 7 и 9 спускаются под строку —
+/// для часов и чисел крупно нужны прописные.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Figures {
+    /// Как в шрифте.
+    #[default]
+    Font,
+    /// Прописные (`lnum`): все цифры высотой с заглавную, на одной линии.
+    Lining,
+    /// Прописные одной ширины (`lnum`, `tnum`): часы не меняют ширину от
+    /// минуты к минуте.
+    Tabular,
+}
+
+impl Figures {
+    /// Свойства шрифта в записи CSS (`font-feature-settings`).
+    fn features(self) -> Option<&'static str> {
+        match self {
+            Self::Font => None,
+            Self::Lining => Some(r#""lnum""#),
+            Self::Tabular => Some(r#""lnum", "tnum""#),
+        }
+    }
+}
+
 /// Как свёрстать текст. Размер — доля размера шрифта темы: тема крупнее —
 /// крупнее всё.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -30,6 +58,8 @@ pub struct TextStyle {
     pub spacing: f32,
     /// Прописными.
     pub upper: bool,
+    /// Какие цифры.
+    pub figures: Figures,
 }
 
 impl TextStyle {
@@ -40,6 +70,7 @@ impl TextStyle {
         weight: 400.0,
         spacing: 0.0,
         upper: false,
+        figures: Figures::Font,
     };
     /// Метка над чем-то: мелко, моноширинным, прописными, вразрядку.
     pub const LABEL: Self = Self {
@@ -48,6 +79,7 @@ impl TextStyle {
         weight: 400.0,
         spacing: 0.17,
         upper: true,
+        figures: Figures::Font,
     };
     /// Метка-ярлык: мелкий моноширинный.
     pub const TAG: Self = Self {
@@ -56,6 +88,7 @@ impl TextStyle {
         weight: 400.0,
         spacing: 0.0,
         upper: false,
+        figures: Figures::Font,
     };
     /// Моноширинный: числа, часы, команды.
     pub const MONO: Self = Self {
@@ -64,6 +97,7 @@ impl TextStyle {
         weight: 400.0,
         spacing: 0.0,
         upper: false,
+        figures: Figures::Font,
     };
     /// Заголовок с засечками.
     pub const DISPLAY: Self = Self {
@@ -72,6 +106,7 @@ impl TextStyle {
         weight: 400.0,
         spacing: -0.01,
         upper: false,
+        figures: Figures::Font,
     };
     /// Знак (алхимия и прочее).
     pub const SYMBOL: Self = Self {
@@ -80,6 +115,7 @@ impl TextStyle {
         weight: 400.0,
         spacing: 0.0,
         upper: false,
+        figures: Figures::Font,
     };
 
     pub fn scale(mut self, scale: f32) -> Self {
@@ -95,6 +131,12 @@ impl TextStyle {
 
     pub fn weight(mut self, weight: f32) -> Self {
         self.weight = weight;
+        self
+    }
+
+    /// Какие цифры (часы — [`Figures::Tabular`]).
+    pub fn figures(mut self, figures: Figures) -> Self {
+        self.figures = figures;
         self
     }
 
@@ -172,6 +214,9 @@ impl Fonts {
         builder.push_default(StyleProperty::FontWeight(FontWeight::new(style.weight)));
         if style.spacing != 0.0 {
             builder.push_default(StyleProperty::LetterSpacing(style.spacing * size));
+        }
+        if let Some(features) = style.figures.features() {
+            builder.push_default(StyleProperty::FontFeatures(FontFeatures::from(features)));
         }
         builder.push_default(StyleProperty::Brush(color));
         let mut layout = builder.build(text);
@@ -347,4 +392,22 @@ pub fn glyph_outlines(layout: &Layout<Rgba>) -> vello_cpu::kurbo::BezPath {
         }
     }
     path
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn figures_are_valid_css() {
+        for (figures, n) in [(Figures::Lining, 1), (Figures::Tabular, 2)] {
+            let source = figures.features().unwrap();
+            let parsed: Vec<_> = parley::FontFeature::parse_css_list(source)
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(parsed.len(), n, "{source}");
+        }
+        assert_eq!(Figures::Font.features(), None);
+        assert_eq!(TextStyle::DISPLAY.figures, Figures::Font);
+    }
 }

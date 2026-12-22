@@ -244,7 +244,10 @@
           assert launcher.settings == { };
           assert lib.hasPrefix "flake.nix:" locks.bar.position;
           assert !(locks.bar ? height || locks ? wallpaper || locks ? launcher);
-          assert builtins.all (role: builtins.elem role sections) [ "bar" "launcher" "wallpaper" "notify" "osd" ];
+          assert builtins.all (role: builtins.elem role sections) [ "bar" "launcher" "wallpaper" "notify" "osd" "lock" ];
+          # Сеанс Alchemist запирает mercurius lock: без службы PAM он не запрёт.
+          assert cfg.custom.mercurius.lock.enable;
+          assert cfg.security.pam.services ? mercurius-lock;
           assert !bad.success;
           assert cfg.environment.sessionVariables.SAL_DIR == "/etc/nixos/sal";
           assert alchemist.animations.open.duration == 50;
@@ -260,10 +263,11 @@
 
       devShells.${system} = {
         # Alchemist и Mercurius: библиотеки для сборки и те, что открываются
-        # на ходу. fontconfig — поиск шрифтов для текста Mercurius.
+        # на ходу. fontconfig — поиск шрифтов для текста Mercurius, pam —
+        # пароль экрана блокировки (mercurius lock).
         alchemist = pkgs.mkShell {
           nativeBuildInputs = [ pkgs.pkg-config ];
-          buildInputs = with pkgs; [ fontconfig libgbm libinput libxkbcommon seatd udev ];
+          buildInputs = with pkgs; [ fontconfig libgbm libinput libxkbcommon pam seatd udev ];
           LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [ pkgs.libGL pkgs.libxkbcommon pkgs.wayland ];
         };
 

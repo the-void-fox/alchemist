@@ -17,6 +17,12 @@
 //! двигает от края монитора. С захватом ввода клавиатура у верхнего из них,
 //! а щелчок мимо закрывает всю цепочку — программа узнаёт об этом в
 //! [`Program::closed`].
+//!
+//! Экран блокировки (ext-session-lock): программа просит запереть сеанс
+//! ([`Shell::lock_session`]), композитор прячет всё и отвечает
+//! [`Program::locked`]; поверхности блокировки ([`LockSpec`]) — по одной на
+//! монитор, клавиатура и мышь — только им. Отпирает только
+//! [`Shell::unlock_session`]: программа упала — сеанс остаётся запертым.
 
 mod dnd;
 mod keys;
@@ -56,10 +62,14 @@ use smithay_client_toolkit::{
     registry_handlers,
     seat::{
         Capability, SeatHandler, SeatState,
-        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers},
+        keyboard::{KeyEvent, KeyboardHandler, Keymap, Keysym, Modifiers, RawModifiers},
         pointer::{
             PointerEvent, PointerEventKind, PointerHandler, cursor_shape::CursorShapeManager,
         },
+    },
+    session_lock::{
+        SessionLock, SessionLockHandler, SessionLockState, SessionLockSurface,
+        SessionLockSurfaceConfigure,
     },
     shell::{
         WaylandSurface,
@@ -85,6 +95,8 @@ use crate::{
     ui::Ui,
     widget::{Input, Key, Response},
 };
+
+pub use keys::short_layout;
 
 const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
@@ -315,12 +327,22 @@ pub struct PopupSpec {
     pub grab: bool,
 }
 
-/// Что открыть: слой, окно или всплывающее.
+/// Поверхность блокировки на мониторе: только когда сеанс заперт или
+/// запирается ([`Shell::lock_session`]). Размер — весь монитор, его задаёт
+/// композитор.
+#[derive(Clone, Debug)]
+pub struct LockSpec {
+    /// Монитор по имени (DP-1).
+    pub output: String,
+}
+
+/// Что открыть: слой, окно, всплывающее или поверхность блокировки.
 #[derive(Clone, Debug)]
 pub enum Spec {
     Layer(LayerSpec),
     Window(WindowSpec),
     Popup(PopupSpec),
+    Lock(LockSpec),
 }
 
 /// Как сказать композитору, где поставить всплывающее: всё для
@@ -432,6 +454,22 @@ pub trait Program: 'static {
 
     /// Файл, за которым просили следить ([`Shell::watch`]), поменялся.
     fn watched(&mut self, _shell: &mut Shell, _token: u64) {}
+
+    /// Сеанс заперт ([`Shell::lock_session`]): композитор спрятал окна.
+    fn locked(&mut self, _shell: &mut Shell) {}
+
+    /// Композитор отказал запереть сеанс (заперт другим блокировщиком) или
+    /// снял блокировку сам. Поверхностей блокировки больше нет.
+    fn lock_finished(&mut self, shell: &mut Shell) {
+        shell.exit();
+    }
+
+    /// Мышь пришла на поверхность (с другого монитора, после запуска).
+    fn pointer_entered(&mut self, _shell: &mut Shell, _surface: SurfaceId) {}
+
+    /// Сменилась раскладка или Caps Lock: [`Shell::keyboard_layout`],
+    /// [`Shell::caps_lock`].
+    fn keyboard_changed(&mut self, _shell: &mut Shell) {}
 }
 
 /// Кнопка мыши — для [`Program::click`].
@@ -444,11 +482,12 @@ pub enum Button {
 /// Отправить программе сообщение из другого потока.
 pub type Sender = channel::Sender<Box<dyn Any + Send>>;
 
-/// На чём рисуем: панель, окно или всплывающее.
+/// На чём рисуем: панель, окно, всплывающее или экран блокировки.
 enum Surface {
     Layer(LayerSurface),
     Window(Window),
     Popup(Popup),
+    Lock(SessionLockSurface),
 }
 
 impl Surface {
@@ -457,6 +496,7 @@ impl Surface {
             Surface::Layer(layer) => layer.wl_surface(),
             Surface::Window(window) => window.wl_surface(),
             Surface::Popup(popup) => popup.wl_surface(),
+            Surface::Lock(lock) => lock.wl_surface(),
         }
     }
 
@@ -639,6 +679,12 @@ pub struct Shell {
     exit: bool,
     /// Когда проснётся страховка кадров ([`Shell::watch_frames`]).
     frame_watch: Option<Duration>,
+    /// Блокировка сеанса (ext-session-lock): протокол и наша просьба.
+    session_locks: SessionLockState,
+    session_lock: Option<SessionLock>,
+    /// Имена раскладок из описания клавиатуры и какая сейчас.
+    layouts: Vec<String>,
+    layout: u32,
 }
 
 /// Сколько ждать от композитора знака, что кадр показан, если кадр
@@ -740,12 +786,20 @@ pub fn run(program: impl Program, theme: Theme, source: Option<ThemeSource>) -> 
         program: Some(Box::new(program)),
         exit: false,
         frame_watch: None,
+        session_locks: SessionLockState::new(&globals, &qh),
+        session_lock: None,
+        layouts: Vec::new(),
+        layout: 0,
     };
 
     shell.with_program(|program, shell| program.start(shell));
     while !shell.exit {
         event_loop.dispatch(None, &mut shell)?;
         shell.flush();
+    }
+    // Последние просьбы (отпереть сеанс) — композитору до выхода.
+    if let Err(e) = conn.flush() {
+        warn!("Wayland: {e}");
     }
     Ok(())
 }
@@ -883,6 +937,69 @@ impl Shell {
         self.copy(text);
     }
 
+    /// Попросить композитор запереть сеанс: он спрячет окна и ответит
+    /// [`Program::locked`] или, если не дал, [`Program::lock_finished`].
+    /// Поверхности блокировки можно открывать сразу ([`Spec::Lock`]).
+    pub fn lock_session(&mut self) -> Result<()> {
+        if self.session_lock.is_some() {
+            return Ok(());
+        }
+        let lock = (self.session_locks.lock(&self.qh))
+            .context("композитор не умеет блокировку сеанса (ext-session-lock)")?;
+        self.session_lock = Some(lock);
+        Ok(())
+    }
+
+    /// Сеанс заперт нами: композитор подтвердил.
+    pub fn session_locked(&self) -> bool {
+        self.session_lock
+            .as_ref()
+            .is_some_and(SessionLock::is_locked)
+    }
+
+    /// Отпереть сеанс (пароль проверен) и закрыть поверхности блокировки.
+    pub fn unlock_session(&mut self) {
+        let Some(lock) = self.session_lock.take() else {
+            return;
+        };
+        lock.unlock();
+        let views: Vec<SurfaceId> = (self.views.iter())
+            .filter(|v| matches!(v.surface, Surface::Lock(_)))
+            .map(|v| v.id)
+            .collect();
+        for id in views {
+            self.close(id);
+        }
+    }
+
+    /// Включён ли Caps Lock.
+    pub fn caps_lock(&self) -> bool {
+        self.mods.caps_lock
+    }
+
+    /// Имя нынешней раскладки, как в описании клавиатуры («English (US)»).
+    /// `None` — клавиатуры нет или раскладка одна без имени.
+    pub fn keyboard_layout(&self) -> Option<&str> {
+        (self.layouts.get(self.layout as usize))
+            .map(String::as_str)
+            .filter(|name| !name.is_empty())
+    }
+
+    /// Сколько раскладок: одна — показывать её незачем.
+    pub fn keyboard_layouts(&self) -> usize {
+        self.layouts.len()
+    }
+
+    /// Над какой поверхностью мышь.
+    pub fn pointer_surface(&self) -> Option<SurfaceId> {
+        self.pointer_on
+    }
+
+    /// У какой поверхности клавиатура.
+    pub fn keyboard_surface(&self) -> Option<SurfaceId> {
+        self.keyboard_on
+    }
+
     /// Открыть поверхность с виджетами `ui`.
     pub fn open(&mut self, spec: Spec, ui: Ui) -> Result<SurfaceId> {
         if let Spec::Popup(popup) = &spec
@@ -978,6 +1095,23 @@ impl Shell {
                 popup.wl_surface().commit();
                 popup_of = Some(spec);
                 (Surface::Popup(popup), 0, 0, None)
+            }
+            Spec::Lock(spec) => {
+                let Some(lock) = &self.session_lock else {
+                    wl_surface.destroy();
+                    anyhow::bail!("поверхность блокировки: сеанс не запирали");
+                };
+                let output = self.outputs.outputs().find(|o| {
+                    (self.outputs.info(o))
+                        .and_then(|i| i.name)
+                        .is_some_and(|n| n == spec.output)
+                });
+                let Some(output) = output else {
+                    wl_surface.destroy();
+                    anyhow::bail!("поверхность блокировки: монитора {} нет", spec.output);
+                };
+                let surface = lock.create_lock_surface(wl_surface, &output, &self.qh);
+                (Surface::Lock(surface), 0, 0, None)
             }
         };
         let (width, height, parent, shadow, grab) = match &popup_of {
@@ -1128,8 +1262,11 @@ impl Shell {
         let parent = (self.views.iter().find(|v| v.id == spec.parent))
             .context("всплывающее: родителя уже нет")?;
         let positioner = self.positioner(spec)?;
+        if matches!(parent.surface, Surface::Lock(_)) {
+            anyhow::bail!("всплывающее от экрана блокировки не бывает");
+        }
         let parent_xdg = match &parent.surface {
-            Surface::Layer(_) => None,
+            Surface::Layer(_) | Surface::Lock(_) => None,
             Surface::Window(window) => Some(window.xdg_surface()),
             Surface::Popup(popup) => Some(popup.xdg_surface()),
         };
@@ -1841,6 +1978,55 @@ impl LayerShellHandler for Shell {
     }
 }
 
+impl SessionLockHandler for Shell {
+    fn locked(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
+        debug!("сеанс заперт");
+        self.with_program(|program, shell| program.locked(shell));
+    }
+
+    fn finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
+        debug!("композитор снял или не дал блокировку");
+        // Просьба отработана: держать её дальше нельзя (unlock на ней —
+        // ошибка протокола), поверхности блокировки больше не нужны.
+        if let Some(lock) = self.session_lock.take() {
+            drop(lock);
+        }
+        let views: Vec<SurfaceId> = (self.views.iter())
+            .filter(|v| matches!(v.surface, Surface::Lock(_)))
+            .map(|v| v.id)
+            .collect();
+        for id in views {
+            self.close(id);
+        }
+        self.with_program(|program, shell| program.lock_finished(shell));
+    }
+
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        surface: SessionLockSurface,
+        configure: SessionLockSurfaceConfigure,
+        _: u32,
+    ) {
+        let Some(view) = self
+            .views
+            .iter_mut()
+            .find(|v| v.surface.wl_surface() == surface.wl_surface())
+        else {
+            return;
+        };
+        let size = configure.new_size;
+        let first = !view.configured;
+        view.configured = true;
+        if first || size != (view.width, view.height) {
+            (view.width, view.height) = size;
+            view.dirty = true;
+            view.frame_pending = false;
+        }
+    }
+}
+
 impl PopupHandler for Shell {
     fn configure(
         &mut self,
@@ -2024,6 +2210,7 @@ impl PointerHandler for Shell {
                         shape.set_shape(serial, Shape::Default);
                     }
                     self.pointer_on = Some(id);
+                    self.with_program(|program, shell| program.pointer_entered(shell, id));
                     Input::Enter(at)
                 }
                 PointerEventKind::Leave { .. } => {
@@ -2168,9 +2355,28 @@ impl KeyboardHandler for Shell {
         _: u32,
         modifiers: Modifiers,
         _: RawModifiers,
-        _: u32,
+        layout: u32,
     ) {
+        let changed = modifiers.caps_lock != self.mods.caps_lock || layout != self.layout;
         self.mods = modifiers;
+        self.layout = layout;
+        if changed {
+            self.with_program(|program, shell| program.keyboard_changed(shell));
+        }
+    }
+
+    fn update_keymap(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        keymap: Keymap<'_>,
+    ) {
+        let layouts = keys::group_names(&keymap.as_string());
+        if layouts != self.layouts {
+            self.layouts = layouts;
+            self.with_program(|program, shell| program.keyboard_changed(shell));
+        }
     }
 }
 

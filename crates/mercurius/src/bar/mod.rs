@@ -36,8 +36,6 @@ mod bluetooth;
 mod cards;
 mod cell;
 mod line;
-#[cfg(feature = "bar-media")]
-mod media;
 #[cfg(any(feature = "bar-tray", feature = "bar-bluetooth", feature = "bar-media"))]
 mod menu;
 mod rule;
@@ -55,7 +53,9 @@ use anyhow::{Result, bail};
 use mercurius::{
     config::Layers,
     layout::{Align, Group},
-    shell::{Button, LayerSpec, PopupSpec, Program, Shell, Side, Spec, SurfaceId, run},
+    shell::{
+        Button, LayerSpec, PopupSpec, Program, Shell, Side, Spec, SurfaceId, run, short_layout,
+    },
     theme::ThemeSource,
     ui::{Frame, Ui},
     widget::Response,
@@ -71,6 +71,8 @@ use self::{
     rule::Rule,
     sys::{Polled, Snapshot},
 };
+#[cfg(feature = "bar-media")]
+use crate::media;
 use crate::{
     alchemist::{self, Event},
     clock,
@@ -934,7 +936,7 @@ impl Bar {
                         };
                         changed |= cell.set_glyph(Some(glyph));
                         let ink = if now.playing { Ink::Muted } else { Ink::Faint };
-                        changed |= cell.set(media::text(now, c.media.max_width), ink);
+                        changed |= cell.set(media_text(now, c.media.max_width), ink);
                     }
                     None => {
                         changed |= cell.set_glyph(None);
@@ -1084,35 +1086,16 @@ fn focus_workspace(monitor: &str, number: usize) {
     }
 }
 
-/// «English (US)» → EN, «Russian» → RU; свои имена — из настроек.
-fn short_layout(name: &str, names: &HashMap<String, String>) -> String {
-    if let Some(short) = names.get(name) {
-        return short.clone();
-    }
-    let known = [
-        ("English", "EN"),
-        ("Russian", "RU"),
-        ("Ukrainian", "UA"),
-        ("Belarusian", "BY"),
-        ("Kazakh", "KZ"),
-        ("German", "DE"),
-        ("French", "FR"),
-        ("Spanish", "ES"),
-        ("Italian", "IT"),
-        ("Polish", "PL"),
-        ("Czech", "CZ"),
-        ("Japanese", "JA"),
-        ("Georgian", "KA"),
-        ("Armenian", "HY"),
-    ];
-    if let Some((_, short)) = known.iter().find(|(full, _)| name.starts_with(full)) {
-        return (*short).into();
-    }
-    name.chars()
-        .filter(|c| c.is_alphabetic())
-        .take(2)
-        .flat_map(char::to_uppercase)
-        .collect()
+/// Плеер на панели: «исполнитель — название», длиннее `max` символов — с
+/// «…» (0 — не обрезать).
+#[cfg(feature = "bar-media")]
+fn media_text(now: &media::Now, max: usize) -> String {
+    let full = match (now.artist.trim(), now.title.trim()) {
+        ("", title) => title.to_string(),
+        (artist, "") => artist.to_string(),
+        (artist, title) => format!("{artist} — {title}"),
+    };
+    shorten(&full, max)
 }
 
 /// Не длиннее `max` символов, обрезанное — с «…»; 0 — как есть.
@@ -1203,7 +1186,7 @@ impl Bar {
     fn media_menu(&mut self, shell: &mut Shell, surface: SurfaceId, cell: Rect) {
         let entries: Vec<menu::Entry> = (self.media.players.iter().enumerate())
             .map(|(i, p)| {
-                let playing = media::text(&p.now, 32);
+                let playing = media_text(&p.now, 32);
                 let label = if playing.is_empty() {
                     p.label.clone()
                 } else {
@@ -2256,6 +2239,26 @@ mod tests {
         assert_eq!(shorten("заголовок", 0), "заголовок");
         assert_eq!(shorten("заголовок", 9), "заголовок");
         assert_eq!(shorten("новый заголовок", 7), "новый…");
+    }
+
+    #[cfg(feature = "bar-media")]
+    #[test]
+    fn media_text_joins_and_cuts() {
+        let now = |title: &str, artist: &str| media::Now {
+            title: title.into(),
+            artist: artist.into(),
+            playing: true,
+            ..media::Now::default()
+        };
+        assert_eq!(media_text(&now("Песня", "Группа"), 0), "Группа — Песня");
+        assert_eq!(media_text(&now("Песня", ""), 0), "Песня");
+        assert_eq!(media_text(&now("", "Группа"), 0), "Группа");
+        assert_eq!(media_text(&now("", ""), 10), "");
+        // Влезает ровно — не режем.
+        assert_eq!(media_text(&now("abcdefghij", ""), 10), "abcdefghij");
+        assert_eq!(media_text(&now("abcdefghijk", ""), 10), "abcdefghi…");
+        // Считаем символы, а не байты; пробел перед «…» не оставляем.
+        assert_eq!(media_text(&now("Привет мир большой", ""), 8), "Привет…");
     }
 
     #[test]
