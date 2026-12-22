@@ -45,6 +45,35 @@
 В ядре остаются: протоколы и их права (`[permissions]`), вывод и ввод,
 столы и их смена (next, prev, back), правила, IPC, сочетания, конфиг.
 
+### Выключается всё: чего пока нельзя не собрать
+
+Разбор от 2026-12-22. Протоколы, без которых программы не работают
+(xdg-shell, wl_seat, dmabuf), не считаются. Ключ выключает возможность, но
+её код остаётся в бинаре — тоже находка: нужна ещё cargo-фича.
+
+| Крейт | Что | Сейчас | Нужно |
+|---|---|---|---|
+| alchemist | Снимок экрана (wlr-screencopy) — любой программе сеанса | всегда | фича `screencopy` и список разрешённых в `[permissions]` (в коде TODO) |
+| alchemist | ext-session-lock | всегда | фича `session-lock` |
+| alchemist | ext-idle-notify и idle-inhibit | всегда (плагин `idle` отдельно) | фича `idle-protocol` |
+| alchemist | wp_presentation | всегда | фича `presentation` |
+| alchemist | linux-drm-syncobj | ключ `[render] explicit-sync` | фича `syncobj` |
+| alchemist | viewporter, xdg-activation, cursor-shape | всегда | по фиче на каждый |
+| alchemist | relative-pointer и pointer-constraints | всегда | фича `pointer-extras` |
+| alchemist | primary-selection | всегда | фича `primary-selection` |
+| alchemist | data-control (менеджеры буфера) | ключ `[permissions] clipboard`, глобал есть всегда | фича `data-control` |
+| alchemist | keyboard-shortcuts-inhibit | ключ `[permissions] inhibit-shortcuts` | фича `shortcuts-inhibit` |
+| alchemist | Анимации | ключ `[animations.default] enabled` | плагин (строка выше) или фича `animations` |
+| alchemist | Слежка за конфигом | всегда | ключ `[config] watch` |
+| alchemist | IPC-сокет `alchemist msg` | всегда | фича `ipc` (без неё `alchemist msg` и Mercurius-панель без столов) |
+| alchemist | Цель systemd `alchemist-session.target` | всегда | ключ `[session] systemd` (порталам нужна, по умолчанию да) |
+| alchemist | Полоски вкладок (`tabs.rs`) | рисуются, если макет просит | фича `tabs` |
+| mercurius | История запусков лаунчера | ключ `history` | фича `launcher-history` |
+| mercurius | «Не беспокоить» (`dnd.rs`) | собирается всегда | под фичи `bar-dnd` и `notify` |
+| mercurius | AccessKit | всегда | фича `accessibility` |
+| mercurius | SVG-значки (usvg) | всегда | фича `svg-icons` |
+| mercurius | Рисованные обои «знак» | ключ `kind` | фича `wallpaper-art`, картинка — без неё |
+
 ## 1. Окна и макеты
 
 | Что | Где есть | У нас |
