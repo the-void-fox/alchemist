@@ -21,6 +21,8 @@ pub struct Slider {
     hover: Tween,
     dragging: bool,
     width: f64,
+    /// Чёрточка «как в конфиге», от 0 до 1.
+    mark: Option<f64>,
 }
 
 impl Slider {
@@ -34,7 +36,35 @@ impl Slider {
             hover: Tween::new(0.0),
             dragging: false,
             width: 160.0,
+            mark: None,
         }
+    }
+
+    /// Чёрточка на дорожке — где значение в конфиге.
+    pub fn mark(mut self, at: f64) -> Self {
+        self.mark = Some(at.clamp(0.0, 1.0));
+        self
+    }
+
+    /// Ширина дорожки по умолчанию.
+    pub fn width(mut self, width: f64) -> Self {
+        self.width = width;
+        self
+    }
+
+    /// Поставить значение из программы (без ответа `Changed`), сразу. Пока
+    /// ползунок тянут, не трогает.
+    pub fn set_value(&mut self, value: f64) {
+        let value = value.clamp(0.0, 1.0);
+        if !self.dragging && value != self.value {
+            self.value = value;
+            self.shown = Tween::new(value);
+        }
+    }
+
+    /// Чёрточка — на новом месте.
+    pub fn set_mark(&mut self, at: Option<f64>) {
+        self.mark = at.map(|at| at.clamp(0.0, 1.0));
     }
 
     pub fn value(&self) -> f64 {
@@ -98,6 +128,11 @@ impl Widget for Slider {
             mid + track / 2.0,
         );
         painter.fill(line, track / 2.0, c.surface_hover);
+        if let Some(at) = self.mark {
+            let x = line.x0 + line.width() * at;
+            let tick = Rect::new(x - 0.5, mid - r * 0.6, x + 0.5, mid + r * 0.6);
+            painter.fill(tick, 0.0, c.text_muted);
+        }
         let x = line.x0 + line.width() * self.shown.value(cx.now).clamp(0.0, 1.0);
         painter.fill(
             Rect::new(line.x0, line.y0, x, line.y1),

@@ -48,6 +48,15 @@ impl Stage {
         }
     }
 
+    /// Палитра стадии целиком — показать её в карточке выбора, не меняя
+    /// тему.
+    pub fn palette(self) -> Colors {
+        let table = base(self).expect("встроенная палитра разбирается всегда");
+        Theme::from_table(table)
+            .expect("встроенная тема разбирается всегда")
+            .colors
+    }
+
     fn colors(self) -> Option<&'static str> {
         match self {
             Self::Nigredo => None,
@@ -197,6 +206,13 @@ impl ThemeSource {
             user: explicit.or_else(user_theme),
             sal,
         }
+    }
+
+    /// Те же слои, но без Соли: тема «как в конфиге» — с чем сравнивают выбор
+    /// из интерфейса (ползунок с чёрточкой, «в конфиге 13»).
+    pub fn without_sal(mut self) -> Self {
+        self.sal = None;
+        self
     }
 
     /// Тема из всех слоёв.

@@ -45,6 +45,7 @@ pub struct Group {
     width: Option<f64>,
     height: Option<f64>,
     pub(crate) card: bool,
+    shrinkable: bool,
     plate: bool,
     pub(crate) outline: bool,
     pub(crate) items: Vec<Item>,
@@ -74,6 +75,7 @@ impl Group {
             width: None,
             height: None,
             card: false,
+            shrinkable: false,
             plate: false,
             outline: false,
             items: Vec::new(),
@@ -120,6 +122,14 @@ impl Group {
     /// зато ничто не ляжет друг на друга.
     pub fn share(mut self) -> Self {
         self.share = true;
+        self
+    }
+
+    /// Группа может стать уже своего содержимого (по умолчанию — нет):
+    /// те, кто внутри, сжимаются сами ([`Grow::shrink`]) или обрезаются. Для
+    /// окон, содержимое которых должно влезать при любой ширине.
+    pub fn shrinkable(mut self) -> Self {
+        self.shrinkable = true;
         self
     }
 
@@ -333,7 +343,7 @@ impl Build<'_> {
                     let (w, h) = self.sizes[i];
                     let size = (w.min(self.cap.0), h.min(self.cap.1));
                     let mut style = leaf(size, self.grows[i], group.dir);
-                    if self.grows[i].shrink && group.dir == Dir::Row {
+                    if self.grows[i].shrink {
                         style.size.width = Dimension::auto();
                         style.flex_shrink = 1.0;
                         let own = (size.0 as f32, size.1 as f32);
@@ -390,6 +400,14 @@ impl Build<'_> {
                 right: pad_x,
                 top: pad_y,
                 bottom: pad_y,
+            },
+            min_size: Size {
+                width: if group.shrinkable {
+                    LengthPercentageAuto::length(0.0)
+                } else {
+                    LengthPercentageAuto::auto()
+                },
+                height: LengthPercentageAuto::auto(),
             },
             flex_grow: if group.grow || group.share { 1.0 } else { 0.0 },
             flex_basis: if group.share {

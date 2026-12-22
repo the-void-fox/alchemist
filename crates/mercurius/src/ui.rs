@@ -96,6 +96,9 @@ pub struct Ui {
     input_sent: Option<Vec<Rect>>,
     /// Затемнение всей поверхности цветом `scrim`: плашка посреди неё.
     scrim: bool,
+    /// Виджеты, что пережили [`Ui::rebuild`], — ждут своего
+    /// [`Ui::push_kept`].
+    kept: Vec<Box<dyn Widget>>,
 }
 
 /// Подложка во всю поверхность: под плашками и виджетами, мышь не ловит
@@ -164,6 +167,7 @@ impl Ui {
             plates_only: false,
             input_sent: None,
             scrim: false,
+            kept: Vec::new(),
         }
     }
 
@@ -310,6 +314,86 @@ impl Ui {
         self.groups[0].items = items;
         self.stale = true;
         self
+    }
+
+    /// Собрать содержимое заново: окно с разделами и поиском меняет целые
+    /// страницы. Корень и тема остаются. Виджеты с именами из `keep`
+    /// переживают пересборку (поле поиска не теряет текст и фокус, ползунок
+    /// не теряет захват мыши) — их возвращает [`Ui::push_kept`]. Что под
+    /// мышью, нажато и в фокусе, находится по имени.
+    pub fn rebuild(&mut self, keep: &[&str], now: Duration, build: impl FnOnce(&mut Self)) {
+        let id_of = |ui: &Self, at: Option<usize>| {
+            at.and_then(|i| ui.widgets.get(i))
+                .map(|w| w.id().to_owned())
+        };
+        let (hover, pressed) = (id_of(self, self.hover), id_of(self, self.pressed));
+        let (focus, focused) = (id_of(self, self.focus), id_of(self, self.focused));
+        let drop_over = id_of(self, self.drop_over);
+        let (kept, dropped): (Vec<_>, Vec<_>) = std::mem::take(&mut self.widgets)
+            .into_iter()
+            .partition(|w| keep.contains(&w.id()));
+        drop(dropped);
+        self.kept = kept;
+        self.rects.clear();
+        self.widths.clear();
+        self.resizing.clear();
+        self.rings.clear();
+        self.sizing = false;
+        self.groups.truncate(1);
+        self.groups[0].items.clear();
+        self.group_rects.clear();
+        self.separators.clear();
+        self.open = vec![0];
+        self.hover = None;
+        self.pressed = None;
+        self.focus = None;
+        self.focused = None;
+        self.drop_over = None;
+        self.paste_target = None;
+        self.input_sent = None;
+        self.stale = true;
+        build(self);
+        // Не взятые обратно — не нужны.
+        self.kept.clear();
+        let find = |ui: &Self, id: Option<String>| {
+            let id = id?;
+            ui.widgets.iter().position(|w| w.id() == id)
+        };
+        self.hover = find(self, hover);
+        self.pressed = find(self, pressed);
+        self.drop_over = find(self, drop_over);
+        self.focus = find(self, focus.clone());
+        // Тот, кто и был в фокусе, остался тем же виджетом — ему не надо
+        // говорить об этом заново.
+        if let Some(id) = &focused
+            && keep.contains(&id.as_str())
+            && Some(id) == focus.as_ref()
+        {
+            self.focused = self.focus;
+        }
+        self.refocus(now);
+    }
+
+    /// После [`Ui::rebuild`]: поставить в текущую группу уцелевший виджет
+    /// `widget.id()`, а если такого не было — новый `widget`.
+    pub fn push_kept(&mut self, widget: impl Widget) -> &mut Self {
+        match self.kept.iter().position(|w| w.id() == widget.id()) {
+            Some(i) => {
+                let old = self.kept.remove(i);
+                self.add(Item::Widget(self.widgets.len()));
+                self.widgets.push(old);
+                self.rings.push(Tween::new(0.0));
+                self.widths.push(None);
+                self.resizing.push(false);
+                self
+            }
+            None => self.push(widget),
+        }
+    }
+
+    /// Имя виджета, у которого фокус клавиатуры.
+    pub fn focused_id(&self) -> Option<&str> {
+        Some(self.widgets.get(self.focus?)?.id())
     }
 
     fn add(&mut self, item: Item) {
