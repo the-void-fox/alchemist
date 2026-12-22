@@ -114,11 +114,12 @@ input = false
 # программ, запущенных после.
 [permissions]
 # Буфер обмена без фокуса (data-control): менеджеры истории — cliphist через
-# «wl-paste --watch cliphist store», wl-copy и wl-paste. Обычные программы
+# «wl-paste --watch cliphist store», wl-copy и wl-paste, история в лаунчере
+# Mercurius (не нужна — уберите mercurius из списка). Обычные программы
 # читают буфер, только пока их окно в фокусе. true — всем, false — никому,
 # список — только программам с такими именами исполняемых файлов. Отказ
 # виден в журнале (RUST_LOG=debug): «буфер обмена без фокуса не дан».
-clipboard = ["wl-copy", "wl-paste"]
+clipboard = ["wl-copy", "wl-paste", "mercurius"]
 # Забрать сочетания себе, пока окно в фокусе (keyboard-shortcuts-inhibit):
 # виртуальные машины, удалённый рабочий стол. Вернуть их — shortcuts-inhibit
 # (Mod+Shift+Escape); Ctrl+Alt+F1…F12 и сочетания с allow-inhibit = false

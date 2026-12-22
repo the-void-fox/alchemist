@@ -39,7 +39,8 @@ impl Access {
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct PermissionsConfig {
     /// Читать и менять буфер обмена без окна в фокусе: менеджеры истории
-    /// (cliphist через `wl-paste --watch`), wl-copy и wl-paste.
+    /// (cliphist через `wl-paste --watch`, лаунчер Mercurius), wl-copy и
+    /// wl-paste.
     pub clipboard: Access,
     /// Забрать сочетания себе, пока окно в фокусе: виртуальные машины,
     /// удалённый рабочий стол. Сочетания с `allow-inhibit = false` и
@@ -50,7 +51,11 @@ pub struct PermissionsConfig {
 impl Default for PermissionsConfig {
     fn default() -> Self {
         Self {
-            clipboard: Access::Only(vec!["wl-copy".into(), "wl-paste".into()]),
+            clipboard: Access::Only(vec![
+                "wl-copy".into(),
+                "wl-paste".into(),
+                "mercurius".into(),
+            ]),
             inhibit_shortcuts: Access::All(true),
         }
     }
@@ -133,6 +138,17 @@ mod tests {
         assert_eq!(normalize("wl-paste"), "wl-paste");
         assert_eq!(normalize("foot (deleted)"), "foot");
         assert_eq!(normalize(".hidden"), ".hidden");
+    }
+
+    /// История буфера в лаунчере работает сразу, но её можно запретить.
+    #[test]
+    fn mercurius_reads_the_clipboard_unless_told_otherwise() {
+        let default: PermissionsConfig = toml::from_str("").unwrap();
+        assert!(default.clipboard.allows(Some("mercurius")));
+        assert!(!default.clipboard.allows(Some("firefox")));
+        let without: PermissionsConfig =
+            toml::from_str("clipboard = [\"wl-copy\", \"wl-paste\"]").unwrap();
+        assert!(!without.clipboard.allows(Some("mercurius")));
     }
 
     #[test]

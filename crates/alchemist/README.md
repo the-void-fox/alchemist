@@ -164,8 +164,8 @@ Wayland-композитор на Rust ([Smithay](https://github.com/Smithay/smi
 - **Вставка средней кнопкой** (primary selection), wp_viewporter.
 - **Буфер обмена для менеджеров истории** (data-control, wlr и ext):
   cliphist через `wl-paste --watch`, wl-copy и wl-paste без окна. Кому
-  можно — `[permissions] clipboard`: по умолчанию только wl-copy и
-  wl-paste, по имени исполняемого файла. Это предохранитель, а не замок:
+  можно — `[permissions] clipboard`: по умолчанию только wl-copy, wl-paste
+  и mercurius (история в лаунчере), по имени исполняемого файла. Это предохранитель, а не замок:
   обычная программа по-прежнему может открыть окно, получить фокус и
   прочитать буфер, как везде в Wayland.
 - **Курсоры по имени** из темы: текст, рука, растягивание (cursor-shape).
