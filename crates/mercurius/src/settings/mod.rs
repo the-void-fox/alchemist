@@ -265,10 +265,12 @@ impl Settings {
         // Список шрифтов считается до сборки: он меняет кэш.
         let list = open.map(|(id, kind)| (id, self.font_options(kind)));
         let this = &*self;
-        ui.group(
-            Group::column().card().width(340.0).padding(24.0).gap(10.0),
-            |ui| this.sidebar(ui, &snap),
-        );
+        // Всё окно — лист цвета `card` (Ui::sheet), колонку от разделов
+        // отделяет черта, как в макете.
+        ui.group(Group::column().width(340.0).padding(24.0).gap(10.0), |ui| {
+            this.sidebar(ui, &snap)
+        });
+        ui.separator();
         ui.group(
             Group::column().grow().shrinkable().padding(40.0).gap(28.0),
             |ui| {
@@ -940,15 +942,20 @@ impl Settings {
             }
             Ok(text) => {
                 ui.push(Label::new("freeze:hint", "Вставьте это в configuration.nix:").muted());
-                ui.group(Group::column().card().gap(2.0).padding(16.0), |ui| {
-                    for (i, line) in text.lines().take(40).enumerate() {
-                        let line = if line.is_empty() { " " } else { line };
-                        ui.push(Label::new(&format!("freeze:{i}"), line).style(TextStyle::MONO));
-                    }
-                    if text.lines().count() > 40 {
-                        ui.push(Label::new("freeze:more", "…").muted());
-                    }
-                });
+                ui.group(
+                    Group::column().card().outline().gap(2.0).padding(16.0),
+                    |ui| {
+                        for (i, line) in text.lines().take(40).enumerate() {
+                            let line = if line.is_empty() { " " } else { line };
+                            ui.push(
+                                Label::new(&format!("freeze:{i}"), line).style(TextStyle::MONO),
+                            );
+                        }
+                        if text.lines().count() > 40 {
+                            ui.push(Label::new("freeze:more", "…").muted());
+                        }
+                    },
+                );
             }
             Err(e) => {
                 ui.push(Label::new("freeze:error", &format!("Не получилось: {e}")).muted());
@@ -1099,6 +1106,7 @@ impl Settings {
 impl Program for Settings {
     fn start(&mut self, shell: &mut Shell) {
         let mut ui = Ui::new(shell.theme().clone(), "Настройки")
+            .sheet()
             .root(Group::row().gap(0.0).padding(0.0).align(Align::Stretch));
         self.populate(&mut ui);
         let spec = Spec::Window(WindowSpec {

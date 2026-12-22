@@ -88,6 +88,8 @@ pub struct Ui {
     frame: Frame,
     /// Без заливки фона: то, что не нарисовали виджеты, прозрачно.
     transparent: bool,
+    /// Залить цветом `card`: окно-лист ([`Ui::sheet`]).
+    sheet: bool,
     /// Рисуется под плашками и виджетами.
     backdrop: Option<Box<dyn Backdrop>>,
     /// Ловить мышь только плашками ([`Ui::input_on_plates`]) и какие
@@ -163,6 +165,7 @@ impl Ui {
             rise: 0.0,
             frame: Frame::None,
             transparent: false,
+            sheet: false,
             backdrop: None,
             plates_only: false,
             input_sent: None,
@@ -207,6 +210,13 @@ impl Ui {
     /// (меню поверх экрана: щелчок мимо карточки — закрыть).
     pub fn transparent(mut self) -> Self {
         self.transparent = true;
+        self
+    }
+
+    /// Окно программы — лист поверх обоев: залить цветом `card`, а не
+    /// `background`, иначе окно сливается с обоями (настройки).
+    pub fn sheet(mut self) -> Self {
+        self.sheet = true;
         self
     }
 
@@ -555,8 +565,9 @@ impl Ui {
     fn paint_all(&mut self, painter: &mut Painter, now: Duration) {
         let (w, h) = self.size;
         if !self.transparent {
-            let background = self.theme.colors.background;
-            painter.fill(Rect::new(0.0, 0.0, w, h), 0.0, background);
+            let c = &self.theme.colors;
+            let fill = if self.sheet { c.card } else { c.background };
+            painter.fill(Rect::new(0.0, 0.0, w, h), 0.0, fill);
         }
         if let Some(mut backdrop) = self.backdrop.take() {
             let (mut cx, _) = self.cx(now);
