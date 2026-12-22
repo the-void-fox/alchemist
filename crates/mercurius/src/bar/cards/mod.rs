@@ -15,6 +15,8 @@ mod battery;
 mod calendar;
 #[cfg(feature = "bar-network")]
 mod network;
+#[cfg(feature = "bar-network")]
+mod nl80211;
 mod parts;
 #[cfg(feature = "bar-power-profiles")]
 mod power;

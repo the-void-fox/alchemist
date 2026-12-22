@@ -54,15 +54,11 @@
 | Крейт | Что | Сейчас | Нужно |
 |---|---|---|---|
 | alchemist | Снимок экрана (wlr-screencopy) — любой программе сеанса | всегда | фича `screencopy` и список разрешённых в `[permissions]` (в коде TODO) |
-| alchemist | ext-session-lock | всегда | фича `session-lock` |
-| alchemist | ext-idle-notify и idle-inhibit | всегда (плагин `idle` отдельно) | фича `idle-protocol` |
 | alchemist | wp_presentation | всегда | фича `presentation` |
 | alchemist | linux-drm-syncobj | ключ `[render] explicit-sync` | фича `syncobj` |
-| alchemist | viewporter, xdg-activation, cursor-shape | всегда | по фиче на каждый |
+| alchemist | cursor-shape | всегда | фича `cursor-shape` |
 | alchemist | relative-pointer и pointer-constraints | всегда | фича `pointer-extras` |
-| alchemist | primary-selection | всегда | фича `primary-selection` |
 | alchemist | data-control (менеджеры буфера) | ключ `[permissions] clipboard`, глобал есть всегда | фича `data-control` |
-| alchemist | keyboard-shortcuts-inhibit | ключ `[permissions] inhibit-shortcuts` | фича `shortcuts-inhibit` |
 | alchemist | Анимации | ключ `[animations.default] enabled` | плагин (строка выше) или фича `animations` |
 | alchemist | Слежка за конфигом | всегда | ключ `[config] watch` |
 | alchemist | IPC-сокет `alchemist msg` | всегда | фича `ipc` (без неё `alchemist msg` и Mercurius-панель без столов) |
@@ -308,7 +304,7 @@
 
 | Что | Где есть | У нас |
 |---|---|---|
-| Приложение настроек: звук, сеть, Bluetooth, мониторы, клавиши, мышь, панели, обои и стиль, анимации, язык, питание, службы, обновления | S R | ½ (карточка «Вид» в галерее Mercurius; макет согласован: разделы со знаками, ◆ — в Соли, ⊣ — закреплено в Nix, ↺ — как в конфиге) |
+| Приложение настроек: звук, сеть, Bluetooth, мониторы, клавиши, мышь, панели, обои и стиль, анимации, язык, питание, службы, обновления | S R | ½ (`mercurius settings`: вид, обои, панель, анимации, уведомления, лаунчер, плагины; ◆ — в Соли, ⊣ — закреплено в Nix, ↺ — как в конфиге; системных разделов нет) |
 | Плагины Alchemist из интерфейса: что собрано, включить и выключить | — | ✓ (раздел «Плагины»: `alchemist msg plugins`, применяется на ходу) |
 | Каждая часть каждой программы правится из интерфейса: у обоев — место знака и подписи, текст подписи и метки, функция зерна, части круга (встроенные и свои); у панели — модули, их настройки и отступы | — | — |
 | Выбор из интерфейса переносится в configuration.nix | — | ✓ (`sal freeze`, по опциям ролей; отступ под место вставки — в планах) |

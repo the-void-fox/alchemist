@@ -11,6 +11,7 @@
 //! {"focus-workspace": {"monitor": "DP-3", "number": 2}}
 //! "keyboard"  раскладки клавиатуры и какая включена
 //! "plugins"   плагины: собран ли, включён ли, что делает
+//! "animations" слои анимаций: что в коде, в конфиге и что вышло
 //! "events"    поток: сразу всё состояние, дальше — что изменилось
 //! {"pointer": {"move": {"x": 100, "y": 20}}}   {"pointer": {"click": "left"}}
 //! {"key": ["ctrl+v", "Return"]}   {"type": "hello"}
@@ -46,7 +47,12 @@ use smithay::reexports::calloop::{
 };
 use tracing::{debug, info, warn};
 
-use crate::{binds, state::Alchemist, workspace::Cover};
+use crate::{
+    animation::{self, AnimationConfig, Curve, MotionConfig, Slide},
+    binds,
+    state::Alchemist,
+    workspace::Cover,
+};
 
 /// Переменная окружения с путём к сокету.
 pub const SOCKET_VAR: &str = "ALCHEMIST_SOCKET";
@@ -75,6 +81,8 @@ pub enum Request {
     Keyboard,
     /// Плагины: собранные и нет, какие включены в `plugins`.
     Plugins,
+    /// Виды анимаций и их слои.
+    Animations,
     Events,
     /// Мышь, как от устройства: для автоматических проверок. Только с
     /// `[ipc] input = true`.
@@ -162,6 +170,31 @@ pub struct PluginState {
     pub extension: bool,
     /// Действия для `[binds]`.
     pub actions: Vec<String>,
+}
+
+/// Анимации для `alchemist msg animations` и раздела «Анимации» в
+/// настройках.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct AnimationStates {
+    /// Куда уезжает стол: сейчас и без Соли.
+    pub workspace_slide: Slide,
+    pub config_slide: Slide,
+    /// `default`, за ним — виды.
+    pub layers: Vec<AnimationLayer>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AnimationLayer {
+    /// Имя слоя в `[animations]`.
+    pub name: String,
+    pub about: String,
+    /// Что в коде, пока слои молчат.
+    pub base: MotionConfig,
+    /// Этот слой в файлах конфига, без Соли: только то, что задано.
+    pub config: MotionConfig,
+    /// Что вышло из всех слоёв.
+    pub now: MotionConfig,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -489,6 +522,7 @@ impl Alchemist {
             Request::Mode => serde_json::to_value(&self.mode)?,
             Request::Keyboard => serde_json::to_value(self.keyboard_state())?,
             Request::Plugins => serde_json::to_value(self.plugin_states())?,
+            Request::Animations => serde_json::to_value(self.animation_states())?,
             Request::Events => bail!("events — только первым запросом в соединении"),
             #[cfg(not(feature = "script-input"))]
             Request::Pointer(_) | Request::Key(_) | Request::Hold { .. } | Request::Type(_) => {
@@ -589,6 +623,20 @@ impl Alchemist {
                 actions: Vec::new(),
             });
         built.chain(missing).collect()
+    }
+
+    fn animation_states(&self) -> AnimationStates {
+        let now = &self.animator.config;
+        // Файл с ошибкой не применён: за конфиг — то, что работает.
+        let files = match self.config_source.load_files() {
+            Ok((config, _)) => config.animations,
+            Err(_) => now.clone(),
+        };
+        AnimationStates {
+            workspace_slide: now.workspace_slide,
+            config_slide: files.workspace_slide,
+            layers: animation_layers(now, &files),
+        }
     }
 
     fn keyboard_state(&mut self) -> KeyboardState {
@@ -705,6 +753,7 @@ alchemist msg [--json] ЗАПРОС — спросить запущенный Al
   mode                                      режим клавиш: обычный или из [modes]
   keyboard                                  раскладки клавиатуры и какая включена
   plugins                                   плагины: собран ли, включён ли
+  animations                                анимации: длительность и кривая
   events                                    поток событий, строками JSON
   pointer move X Y | pointer scroll ШАГИ    мышь, как от устройства; только с
   pointer press|release|click [КНОПКА]      [ipc] input = true; КНОПКА —
@@ -716,6 +765,44 @@ alchemist msg [--json] ЗАПРОС — спросить запущенный Al
 --json — ответ как есть, для скриптов (jq). Сокет — из $ALCHEMIST_SOCKET.";
 
 /// Строка плагина для человека: имя, включён ли, что даёт и что делает.
+fn animation_layers(now: &AnimationConfig, files: &AnimationConfig) -> Vec<AnimationLayer> {
+    ["default"]
+        .into_iter()
+        .chain(animation::KINDS)
+        .map(|name| AnimationLayer {
+            name: name.into(),
+            about: animation::about(name).into(),
+            base: animation::base(name).into(),
+            config: files.layers.get(name).cloned().unwrap_or_default(),
+            now: now.motion(name, None).into(),
+        })
+        .collect()
+}
+
+/// «open       280 мс  ease-out-cubic  окно появляется».
+fn animation_line(layer: &AnimationLayer) -> String {
+    let now = &layer.now;
+    // У «общего» своей длительности нет, пока её не задали.
+    let ms = match (now.enabled, now.duration) {
+        (Some(false), _) => "выкл".into(),
+        _ if layer.name == "default" && layer.config.duration.is_none() => "—".into(),
+        (_, ms) => format!("{} мс", ms.unwrap_or_default()),
+    };
+    let curve = match now.curve {
+        Some(Curve::Bezier(points)) => format!("{points:?}"),
+        Some(named) => serde_json::to_value(named)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_default(),
+        None => String::new(),
+    };
+    let mut line = format!("{:<9}  {ms:>7}  {curve:<18}  {}", layer.name, layer.about);
+    if let Some(slowdown) = now.slowdown.filter(|s| *s != 1.0) {
+        line.push_str(&format!("  ×{slowdown}"));
+    }
+    line
+}
+
 fn plugin_line(p: &PluginState, width: usize) -> String {
     let state = match (p.built, p.enabled) {
         (false, _) => "не собран",
@@ -792,6 +879,7 @@ fn ask(args: &[String]) -> Result<()> {
         ["mode"] => Request::Mode,
         ["keyboard"] => Request::Keyboard,
         ["plugins"] => Request::Plugins,
+        ["animations"] => Request::Animations,
         ["events"] => Request::Events,
         ["action", action @ ..] if !action.is_empty() => Request::Action(action.join(" ")),
         ["focus-window", id] => Request::FocusWindow(id.parse().context("ID — число")?),
@@ -857,6 +945,11 @@ fn ask(args: &[String]) -> Result<()> {
             let width = plugins.iter().map(|p| p.name.chars().count()).max();
             for p in plugins {
                 writeln!(stdout, "{}", plugin_line(&p, width.unwrap_or(0)))?;
+            }
+        }
+        Request::Animations => {
+            for layer in serde_json::from_value::<AnimationStates>(value)?.layers {
+                writeln!(stdout, "{}", animation_line(&layer))?;
             }
         }
         Request::Keyboard => {
@@ -962,6 +1055,33 @@ mod tests {
         assert!(serde_json::from_str::<Request>("\"window\"").is_err());
         let r: Request = serde_json::from_str("\"plugins\"").unwrap();
         assert!(matches!(r, Request::Plugins));
+    }
+
+    #[test]
+    fn animation_layers_tell_config_from_choice() {
+        let files: AnimationConfig =
+            toml::from_str("[open]\nduration = 280\n[default]\ncurve = \"linear\"\n").unwrap();
+        let mut now = files.clone();
+        now.layers.get_mut("open").unwrap().duration = Some(340);
+        let layers = animation_layers(&now, &files);
+        assert_eq!(layers.len(), 1 + animation::KINDS.len());
+        let open = layers.iter().find(|l| l.name == "open").unwrap();
+        assert_eq!(open.config.duration, Some(280), "в конфиге");
+        assert_eq!(open.config.curve, None, "своей кривой нет");
+        assert_eq!(open.now.duration, Some(340), "вышло");
+        assert_eq!(open.now.curve, Some(Curve::Named(animation::Named::Linear)));
+        assert_eq!(
+            animation_line(open),
+            "open        340 мс  linear              окно появляется"
+        );
+        assert!(animation_line(&layers[0]).contains(" — "));
+        // Незаданного в ответе нет, а разбирается он обратно тем же.
+        let json = serde_json::to_value(open).unwrap();
+        assert_eq!(json["config"], serde_json::json!({"duration": 280}));
+        assert_eq!(
+            serde_json::from_value::<AnimationLayer>(json).unwrap(),
+            *open
+        );
     }
 
     #[test]

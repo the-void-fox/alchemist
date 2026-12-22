@@ -29,6 +29,14 @@
   # в обычной сборке его нет: меньше кода, которым можно нажимать за вас.
   withX11 ? true,
   withScriptInput ? false,
+  # Протоколы Wayland в ядре (cargo-фичи с теми же именами). withSessionLock =
+  # false — экран блокировки (mercurius lock, swaylock) не работает вовсе.
+  withSessionLock ? true,
+  withIdleProtocol ? true,
+  withViewporter ? true,
+  withXdgActivation ? true,
+  withPrimarySelection ? true,
+  withShortcutsInhibit ? true,
 }:
 
 rustPlatform.buildRustPackage {
@@ -52,7 +60,15 @@ rustPlatform.buildRustPackage {
   ];
   buildNoDefaultFeatures = true;
   buildFeatures =
-    plugins ++ lib.optional withX11 "x11" ++ lib.optional withScriptInput "script-input";
+    plugins
+    ++ lib.optional withX11 "x11"
+    ++ lib.optional withScriptInput "script-input"
+    ++ lib.optional withSessionLock "session-lock"
+    ++ lib.optional withIdleProtocol "idle-protocol"
+    ++ lib.optional withViewporter "viewporter"
+    ++ lib.optional withXdgActivation "xdg-activation"
+    ++ lib.optional withPrimarySelection "primary-selection"
+    ++ lib.optional withShortcutsInhibit "shortcuts-inhibit";
 
   # Тесты — у всего рабочего пространства и всех плагинов, сколько бы их ни
   # вошло в бинарь. Mercurius — отдельный пакет со своими тестами.

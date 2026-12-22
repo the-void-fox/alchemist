@@ -1,6 +1,6 @@
 //! Бездействие — механизм: когда человек в последний раз что-то делал,
-//! погашены ли мониторы до первого ввода, ext-idle-notify для внешнего
-//! swayidle. Когда блокировать и гасить, решает плагин idle.
+//! погашены ли мониторы до первого ввода. Когда блокировать и гасить, решает
+//! плагин idle; протоколы для программ — handlers/idle_protocol.rs.
 
 use std::time::Instant;
 
@@ -9,8 +9,7 @@ use crate::state::Alchemist;
 impl Alchemist {
     /// Ввод от человека: время бездействия — с нуля, мониторы — включить.
     pub fn activity(&mut self) {
-        let seat = self.seat.clone();
-        self.idle_notifier_state.notify_activity(&seat);
+        self.notify_activity();
         self.last_input = Instant::now();
         let woke = self.screen_off;
         if woke {

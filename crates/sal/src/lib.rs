@@ -20,6 +20,14 @@ pub fn to_nix(value: &Value) -> Result<String> {
     nix::render(value, "").map_err(Error::Value)
 }
 
+/// Сдвиг текста вправо на `spaces` пробелов: так строки из `freeze`
+/// вставляются в `configuration.nix` на нужную глубину. Пустые строки не
+/// трогаются, при 0 текст не меняется. Строки Nix с переводом внутри
+/// печатаются с `\n` в кавычках, поэтому сдвиг не меняет значения.
+pub fn indent(text: &str, spaces: usize) -> String {
+    nix::indent(text, spaces)
+}
+
 /// Значение в TOML. `null` в TOML нет: такой ключ просто не задан.
 pub fn to_toml(value: &Value) -> Option<toml::Value> {
     Some(match value {

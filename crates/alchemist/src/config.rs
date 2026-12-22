@@ -328,6 +328,27 @@ impl Source {
     /// что поменялось. Ошибка в файле — ошибка; Соль с ошибкой
     /// пропускается: её пишут программы, и запуск от неё зависеть не должен.
     pub fn load(&self) -> Result<(Config, toml::Table)> {
+        let (mut config, mut table) = self.load_files()?;
+        if let Some(values) = &self.sal {
+            let name = values.path().display().to_string();
+            match values.toml() {
+                Ok(Some(over)) => {
+                    let mut next = table.clone();
+                    merge_keys(&mut next, over);
+                    match parse(next.clone()) {
+                        Ok(with) => (table, config) = (next, with),
+                        Err(e) => warn!("конфиг: {name} пропущен: {e:#}"),
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => warn!("конфиг: {name} пропущен: {e}"),
+            }
+        }
+        Ok((config, table))
+    }
+
+    /// То же без Соли — то, к чему вернёт «как в конфиге».
+    pub fn load_files(&self) -> Result<(Config, toml::Table)> {
         let mut table: toml::Table = DEFAULT.parse().context("встроенный конфиг")?;
         let mut config = parse(table.clone()).context("ошибка во встроенном конфиге")?;
         for path in self.system.iter().chain(&self.user) {
@@ -345,21 +366,6 @@ impl Source {
                 table.insert(key, value);
             }
             config = parse(table.clone()).with_context(error)?;
-        }
-        if let Some(values) = &self.sal {
-            let name = values.path().display().to_string();
-            match values.toml() {
-                Ok(Some(over)) => {
-                    let mut next = table.clone();
-                    merge_keys(&mut next, over);
-                    match parse(next.clone()) {
-                        Ok(with) => (table, config) = (next, with),
-                        Err(e) => warn!("конфиг: {name} пропущен: {e:#}"),
-                    }
-                }
-                Ok(None) => {}
-                Err(e) => warn!("конфиг: {name} пропущен: {e}"),
-            }
         }
         Ok((config, table))
     }
