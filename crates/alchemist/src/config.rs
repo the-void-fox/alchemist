@@ -18,7 +18,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
 
 use crate::{
@@ -122,7 +122,7 @@ impl Default for RenderConfig {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct InputConfig {
     pub modifier: Modifier,
@@ -139,7 +139,7 @@ pub struct InputConfig {
 }
 
 /// Настройки libinput для мышей или тачпадов. Чего нет — как решил libinput.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct PointerConfig {
     pub accel_profile: Option<AccelProfile>,
@@ -155,7 +155,7 @@ pub struct PointerConfig {
     pub disable_while_typing: Option<bool>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum AccelProfile {
     /// Чем быстрее движение, тем дальше курсор.
@@ -271,7 +271,7 @@ impl fmt::Display for ModeSpec {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Modifier {
     #[default]

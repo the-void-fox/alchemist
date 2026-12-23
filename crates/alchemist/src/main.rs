@@ -11,6 +11,7 @@ mod grabs;
 mod handlers;
 mod idle;
 mod input;
+mod input_knobs;
 mod ipc;
 mod monitors;
 mod permissions;

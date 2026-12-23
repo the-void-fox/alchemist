@@ -6,6 +6,9 @@
 //! Так же описывают себя модули NixOS (`sal.system` в `modules/system/sal`):
 //! их ручки — в `/etc/sal/system.json`, выбор — в Соли `system`, ключ там —
 //! путь опции под `custom`.
+//!
+//! И ядро Alchemist: ручки `[input]` из `alchemist msg input`, в Соли —
+//! `input.<ключ>`.
 
 use mercurius::{
     layout::Group,
@@ -31,6 +34,8 @@ pub const PREFIX: &str = "knob:";
 pub const FOLD: &str = "fold:";
 /// Вместо имени плагина — у ручек NixOS: у плагина такого имени не бывает.
 const SYSTEM: &str = "@system";
+/// У ручек `[input]` «плагин» — сама таблица: так ключ Соли выходит верным.
+const INPUT: &str = "input";
 
 /// Ручки модулей NixOS; `None` — система собрана без них.
 pub fn system() -> Option<Vec<KnobInfo>> {
@@ -334,10 +339,42 @@ impl Settings {
         let plugins = (plugins.iter())
             .filter(|p| p.enabled)
             .map(|p| (p.name.as_str(), p.name.as_str(), p.knobs.as_slice()));
-        (system.into_iter().chain(plugins))
+        let input =
+            (self.input_knobs.as_ref().ok()).map(|k| ("Клавиши и мышь", INPUT, k.as_slice()));
+        (system.into_iter().chain(input).chain(plugins))
             .map(|(title, owner, knobs)| (title, owner, matching(knobs, &self.query)))
             .filter(|(_, _, knobs)| !knobs.is_empty())
             .collect()
+    }
+
+    /// Раздел «Клавиши и мышь».
+    pub(super) fn input_view(&self, ui: &mut Ui, snap: &Snapshot) {
+        ui.group(Group::row().shrinkable().gap(16.0), |ui| {
+            ui.spacer();
+            ui.push(Button::new("plugins:refresh", "Обновить").label_style());
+        });
+        let (title, why) = match (&self.plugins, &self.input_knobs) {
+            (Plugins::Idle | Plugins::Loading, _) => ("Спрашиваю Alchemist…", ""),
+            (Plugins::Down(why), _) | (Plugins::Ready(_), Err(why)) => {
+                ("Alchemist не отвечает", why.as_str())
+            }
+            (Plugins::Ready(_), Ok(knobs)) => {
+                let inside = Group::column().shrinkable().gap(0.0);
+                ui.group(inside, |ui| self.knobs_view(ui, snap, INPUT, knobs));
+                return;
+            }
+        };
+        ui.push(Label::new("input:wait", title).faint());
+        if !why.is_empty() {
+            let why = Label::new("input:why", why).style(TextStyle::LABEL);
+            ui.push(why.faint().shrink());
+        }
+    }
+
+    /// Всё, что выбрано в «Клавишах и мыши», — как в конфиге.
+    pub(super) fn forget_input(&mut self) {
+        self.knob_last = None;
+        self.forget_in(Store::Alchemist, INPUT);
     }
 
     /// Строки ручек плагина под его выключателем.
@@ -443,6 +480,7 @@ impl Settings {
         };
         let knobs = match (&self.plugins, plugin) {
             (_, SYSTEM) => self.system_knobs.as_deref(),
+            (_, INPUT) => self.input_knobs.as_deref().ok(),
             (Plugins::Ready(list), _) => {
                 (list.iter().find(|p| p.name == plugin)).map(|p| p.knobs.as_slice())
             }
@@ -456,6 +494,17 @@ impl Settings {
         let flags = matches!(knob.kind, Kind::Flags(_));
         let value = match (&knob.kind, response) {
             (_, Response::Clicked) if id.ends_with(":forget") => None,
+            // Выбор с «само» впереди: см. [`knob_control`].
+            (Kind::Toggle | Kind::Choice(_), Response::Selected(0)) if knob.base().is_none() => {
+                None
+            }
+            (Kind::Toggle, Response::Selected(i)) => Some(json!(i == 1)),
+            (Kind::Choice(options), Response::Selected(i)) if knob.base().is_none() => {
+                match options.get(i - 1) {
+                    Some((_, value)) => Some(json!(value)),
+                    None => return false,
+                }
+            }
             (Kind::Toggle, Response::Toggled(on)) => Some(json!(on)),
             (Kind::Choice(options), Response::Selected(i)) => match options.get(i) {
                 Some((_, value)) => Some(json!(value)),
@@ -552,7 +601,35 @@ fn flag_rows(ui: &mut Ui, id: &str, knob: &KnobInfo, now: Option<&Value>) {
 /// Выбор справа. Значение могло прийти и не из этого окна, поэтому
 /// переживший пересборку виджет получает его заново.
 fn knob_control(ui: &mut Ui, id: &str, knob: &KnobInfo, now: Option<&Value>, salted: bool) {
+    // Значения нет ни в конфиге, ни по умолчанию: решает тот, кто применяет
+    // (libinput). «Выключено» или первый вариант были бы неправдой.
+    let unset = knob.base().is_none();
     match &knob.kind {
+        Kind::Toggle | Kind::Choice(_) if unset => {
+            let (labels, at): (Vec<&str>, usize) = match &knob.kind {
+                Kind::Choice(options) => {
+                    let at = options
+                        .iter()
+                        .position(|(_, v)| now.is_some_and(|n| n == v.as_str()));
+                    let labels = options.iter().map(|(label, _)| label.as_str());
+                    (
+                        std::iter::once("само").chain(labels).collect(),
+                        at.map_or(0, |i| i + 1),
+                    )
+                }
+                _ => {
+                    let at = now.and_then(Value::as_bool);
+                    (
+                        vec!["само", "вкл", "выкл"],
+                        at.map_or(0, |on| if on { 1 } else { 2 }),
+                    )
+                }
+            };
+            // Своё имя: у выбора без «само» другое число вариантов.
+            let id = format!("{id}:auto");
+            ui.push_kept(Choice::new(&id, &knob.name, &labels, at).quiet());
+            super::animations::set_choice(ui, &id, at);
+        }
         // Выключатели — под строкой: [`flag_rows`].
         Kind::Flags(_) => {}
         Kind::Toggle => {
@@ -571,7 +648,12 @@ fn knob_control(ui: &mut Ui, id: &str, knob: &KnobInfo, now: Option<&Value>, sal
         Kind::Number { min, max, unit, .. } => {
             let at = |n: f64| ((n - min) / (max - min)).clamp(0.0, 1.0);
             let number = |v: Option<&Value>| v.and_then(Value::as_f64);
-            let value = number(now).unwrap_or(*min);
+            // Ползунок без значения стоит посередине и подписан «само».
+            let value = number(now).unwrap_or((min + max) / 2.0);
+            let label = match now {
+                Some(_) => with_unit(value, unit),
+                None => "само".into(),
+            };
             ui.row(|ui| {
                 let width = CONTROL_W - 110.0;
                 ui.push_kept(Slider::new(id, &knob.name, at(value)).width(width));
@@ -580,7 +662,7 @@ fn knob_control(ui: &mut Ui, id: &str, knob: &KnobInfo, now: Option<&Value>, sal
                     slider.set_mark(salted.then(|| number(knob.base())).flatten().map(at));
                 }
                 ui.push(
-                    Label::new(&format!("{id}:value"), &with_unit(value, unit))
+                    Label::new(&format!("{id}:value"), &label)
                         .style(TextStyle::MONO)
                         .strong()
                         .reserve("0000 мс"),

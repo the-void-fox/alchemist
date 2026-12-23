@@ -764,7 +764,7 @@ pub fn rows(section: Section) -> &'static [Row] {
         Section::Bar => BAR,
         Section::Notify => NOTIFY,
         Section::Launcher => LAUNCHER,
-        Section::Animations | Section::Plugins | Section::System => &[],
+        Section::Animations | Section::Plugins | Section::Input | Section::System => &[],
     }
 }
 

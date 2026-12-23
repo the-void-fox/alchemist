@@ -11,6 +11,7 @@
 //! {"focus-workspace": {"monitor": "DP-3", "number": 2}}
 //! "keyboard"  раскладки клавиатуры и какая включена
 //! "plugins"   плагины: собран ли, включён ли, что делает
+//! "input"     ручки `[input]`, тем же видом, что у плагинов
 //! "animations" слои анимаций: что в коде, в конфиге и что вышло
 //! "events"    поток: сразу всё состояние, дальше — что изменилось
 //! {"pointer": {"move": {"x": 100, "y": 20}}}   {"pointer": {"click": "left"}}
@@ -37,7 +38,7 @@ use std::{
     },
 };
 
-use alchemist_api::{Plugin, Settings, WindowId};
+use alchemist_api::{Knob, Plugin, Settings, WindowId};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -81,6 +82,8 @@ pub enum Request {
     Keyboard,
     /// Плагины: собранные и нет, какие включены в `plugins`.
     Plugins,
+    /// Ручки таблицы `[input]`.
+    Input,
     /// Виды анимаций и их слои.
     Animations,
     Events,
@@ -526,6 +529,7 @@ impl Alchemist {
             Request::Mode => serde_json::to_value(&self.mode)?,
             Request::Keyboard => serde_json::to_value(self.keyboard_state())?,
             Request::Plugins => serde_json::to_value(self.plugin_states())?,
+            Request::Input => serde_json::to_value(self.input_states())?,
             Request::Animations => serde_json::to_value(self.animation_states())?,
             Request::Events => bail!("events — только первым запросом в соединении"),
             #[cfg(not(feature = "script-input"))]
@@ -631,6 +635,17 @@ impl Alchemist {
                 knobs: Vec::new(),
             });
         built.chain(missing).collect()
+    }
+
+    /// `config` — `[input]` из файлов конфига, без Соли.
+    fn input_states(&self) -> Vec<Value> {
+        let files = self.config_source.load_files().ok();
+        let config = files.map(|(config, _)| Settings::of(&config.input));
+        knob_values(
+            crate::input_knobs::KNOBS,
+            &crate::input_knobs::defaults(),
+            &config.unwrap_or_default(),
+        )
     }
 
     fn animation_states(&self) -> AnimationStates {
@@ -761,6 +776,7 @@ alchemist msg [--json] ЗАПРОС — спросить запущенный Al
   mode                                      режим клавиш: обычный или из [modes]
   keyboard                                  раскладки клавиатуры и какая включена
   plugins                                   плагины: собран ли, включён ли
+  input                                     [input]: что задано в конфиге
   animations                                анимации: длительность и кривая
   events                                    поток событий, строками JSON
   pointer move X Y | pointer scroll ШАГИ    мышь, как от устройства; только с
@@ -814,13 +830,16 @@ fn animation_line(layer: &AnimationLayer) -> String {
 
 /// Ручки плагина для настроек; `config` — его таблица в файлах.
 fn knob_states(plugin: &Plugin, config: Option<&toml::Value>) -> Vec<Value> {
-    let defaults = plugin.defaults();
     let config = config.and_then(|c| c.as_table()).cloned();
     let config = Settings::new(config.unwrap_or_default());
-    (plugin.knobs().iter())
+    knob_values(plugin.knobs(), &plugin.defaults(), &config)
+}
+
+fn knob_values(knobs: &[Knob], defaults: &Settings, config: &Settings) -> Vec<Value> {
+    (knobs.iter())
         .map(|knob| {
             let mut state = json!(knob);
-            for (name, table) in [("default", &defaults), ("config", &config)] {
+            for (name, table) in [("default", defaults), ("config", config)] {
                 if let Some(value) = knob.read(table) {
                     state[name] = json!(value);
                 }
@@ -906,6 +925,7 @@ fn ask(args: &[String]) -> Result<()> {
         ["mode"] => Request::Mode,
         ["keyboard"] => Request::Keyboard,
         ["plugins"] => Request::Plugins,
+        ["input"] => Request::Input,
         ["animations"] => Request::Animations,
         ["events"] => Request::Events,
         ["action", action @ ..] if !action.is_empty() => Request::Action(action.join(" ")),
@@ -972,6 +992,14 @@ fn ask(args: &[String]) -> Result<()> {
             let width = plugins.iter().map(|p| p.name.chars().count()).max();
             for p in plugins {
                 writeln!(stdout, "{}", plugin_line(&p, width.unwrap_or(0)))?;
+            }
+        }
+        Request::Input => {
+            for knob in value.as_array().into_iter().flatten() {
+                let text = |name: &str| knob[name].as_str().unwrap_or_default().to_owned();
+                let set = (knob.get("config")).or_else(|| knob.get("default"));
+                let set = set.map_or("само".into(), Value::to_string);
+                writeln!(stdout, "{}  input.{} = {set}", text("group"), text("key"))?;
             }
         }
         Request::Animations => {

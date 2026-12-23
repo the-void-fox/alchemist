@@ -88,8 +88,7 @@ use smithay::wayland::xdg_activation::XdgActivationState;
 #[cfg(feature = "idle-protocol")]
 use smithay::wayland::{idle_inhibit::IdleInhibitManagerState, idle_notify::IdleNotifierState};
 
-/// Таблицы конфига, которые применяются на ходу (`[input]` — кроме мыши и
-/// тачпада).
+/// Таблицы конфига, которые применяются на ходу.
 const LIVE: [&str; 8] = [
     "animations",
     "binds",
@@ -111,6 +110,16 @@ const EDGE_BAND: i32 = 10;
 
 /// Рабочих столов — по цифрам на клавиатуре.
 pub const WORKSPACES: usize = 9;
+
+/// Раскладка из `[input]`.
+fn xkb_config(input: &InputConfig) -> XkbConfig<'_> {
+    XkbConfig {
+        layout: &input.xkb_layout,
+        variant: &input.xkb_variant,
+        options: input.xkb_options.clone(),
+        ..XkbConfig::default()
+    }
+}
 
 /// Что композитор берёт из конфига.
 pub struct Setup {
@@ -365,14 +374,13 @@ impl Alchemist {
 
         let mut seat: Seat<Self> = seat_state.new_wl_seat(&dh, "seat0");
         let input = &setup.input;
-        let xkb = XkbConfig {
-            layout: &input.xkb_layout,
-            variant: &input.xkb_variant,
-            options: input.xkb_options.clone(),
-            ..XkbConfig::default()
-        };
-        seat.add_keyboard(xkb, input.repeat_delay, input.repeat_rate)
-            .map_err(|e| anyhow!("раскладка клавиатуры из [input]: {e:?}"))?;
+        let (delay, rate) = (input.repeat_delay, input.repeat_rate);
+        if let Err(e) = seat.add_keyboard(xkb_config(input), delay, rate) {
+            // Опечатка в раскладке не должна оставить без сеанса.
+            warn!("раскладка из [input] не принята, беру обычную: {e:?}");
+            seat.add_keyboard(XkbConfig::default(), delay, rate)
+                .map_err(|e| anyhow!("раскладка клавиатуры: {e:?}"))?;
+        }
         seat.add_pointer();
 
         // Столы первого монитора. Заодно проверка, что макеты из конфига
@@ -860,7 +868,7 @@ impl Alchemist {
     }
 
     /// Слой конфига поменялся. На ходу применяются анимации, правила (для
-    /// новых окон), сочетания и `[input]`, кроме мыши и тачпада; остальное —
+    /// новых окон), сочетания и `[input]`; остальное —
     /// после перезапуска, о чём скажет журнал. Конфиг с ошибкой не
     /// применяется вовсе: работает прежний.
     pub fn reload_config(&mut self) {
@@ -890,11 +898,7 @@ impl Alchemist {
             .collect();
         later.sort();
         later.dedup();
-        for key in ["mouse", "touchpad"] {
-            if input_changed(key) {
-                later.push(format!("input.{key}"));
-            }
-        }
+        let pointers_changed = ["mouse", "touchpad"].into_iter().any(input_changed);
         let keyboard_changed = [
             "xkb-layout",
             "xkb-variant",
@@ -984,14 +988,14 @@ impl Alchemist {
         if let Ok(mut permissions) = self.permissions.write() {
             *permissions = config.permissions;
         }
+        if pointers_changed {
+            self.mouse = config.input.mouse.clone();
+            self.touchpad = config.input.touchpad.clone();
+            self.configure_devices();
+        }
         if keyboard_changed {
             let input = &config.input;
-            let xkb = XkbConfig {
-                layout: &input.xkb_layout,
-                variant: &input.xkb_variant,
-                options: input.xkb_options.clone(),
-                ..XkbConfig::default()
-            };
+            let xkb = xkb_config(input);
             let keyboard = self
                 .seat
                 .get_keyboard()
@@ -2410,6 +2414,49 @@ impl ClientData for ClientState {
                 e.code, e.object_interface, e.object_id, e.message
             ),
             DisconnectReason::ConnectionClosed => debug!("{program} отключился"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use smithay::input::{Seat, SeatHandler, SeatState};
+    use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+
+    use super::*;
+
+    struct Bare(SeatState<Bare>);
+
+    impl SeatHandler for Bare {
+        type KeyboardFocus = WlSurface;
+        type PointerFocus = WlSurface;
+        type TouchFocus = WlSurface;
+
+        fn seat_state(&mut self) -> &mut SeatState<Self> {
+            &mut self.0
+        }
+    }
+
+    /// Раскладка с опечаткой не принимается, клавиатура остаётся с прежней.
+    #[test]
+    fn bad_layout_keeps_the_old_one() {
+        let mut state = Bare(SeatState::new());
+        let mut seat: Seat<Bare> = state.0.new_seat("test");
+        let mut input = InputConfig {
+            xkb_layout: "us,ru".into(),
+            ..InputConfig::default()
+        };
+        let keyboard = seat.add_keyboard(xkb_config(&input), 300, 30).unwrap();
+        let count = |state: &mut Bare| {
+            keyboard.with_xkb_state(state, |context| {
+                context.xkb().lock().unwrap().layouts().count()
+            })
+        };
+        for bad in ["nosuch", "us,nosuch"] {
+            input.xkb_layout = bad.into();
+            let result = keyboard.set_xkb_config(&mut state, xkb_config(&input));
+            assert!(result.is_err(), "{bad}");
+            assert_eq!(count(&mut state), 2, "{bad}");
         }
     }
 }
