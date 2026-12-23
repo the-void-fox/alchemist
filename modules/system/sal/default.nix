@@ -35,6 +35,12 @@ in
       defaultText = lib.literalMD "папка `sal` в снимке rebuild, если она есть";
       description = "Откуда значения берутся при сборке.";
     };
+    system = lib.mkOption {
+      type = lib.types.listOf (lib.types.attrsOf lib.types.raw);
+      default = [ ];
+      internal = true;
+      description = "Ручки модулей NixOS для раздела «Система» настроек: ./lib.nix, system.";
+    };
     values = lib.mkOption {
       type = lib.types.lazyAttrsOf lib.types.raw;
       readOnly = true;
@@ -59,6 +65,15 @@ in
 
     environment = lib.mkIf cfg.enable {
       systemPackages = [ pkgs.sal ];
+      # Что показать в разделе «Система» и что из этого закреплено.
+      etc."sal/system.json".text = builtins.toJSON (map (k: removeAttrs k [ "lock" ]) cfg.system);
+      etc."sal/system.locks.json".text = builtins.toJSON (
+        lib.foldl' lib.recursiveUpdate { } (
+          map (k: lib.setAttrByPath (lib.splitString "." k.key) k.lock) (
+            builtins.filter (k: k.lock != null) cfg.system
+          )
+        )
+      );
       sessionVariables.SAL_DIR = "${config.custom.repo}/sal";
     };
   };
