@@ -270,6 +270,7 @@
           assert knobs."today.autostart".config == "problems";
           assert systemLocks == {
             apps.appimage.enable = "configuration.example.nix";
+            desktop.sessions = "configuration.example.nix";
             today.autostart = "flake.nix";
           };
           assert cfg.custom.apps.tools.enable && !cfg.custom.apps.tools.htop.enable;

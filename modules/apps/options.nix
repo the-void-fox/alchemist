@@ -43,6 +43,7 @@ rec {
                     help = if parts == null then "" else builtins.elemAt parts 1;
                     kind = "toggle";
                     fold = true;
+                    needs = "${prefix}.enable";
                   }
                   // names.${key} or { }
                 )

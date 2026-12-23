@@ -1,5 +1,7 @@
 # desktop-env — какие сессии видны в окне входа.
-# PANEL, AVAILABLE и CURRENT приходят из ./default.nix; CURRENT обновляется из файла.
+# PANEL, AVAILABLE и CURRENT приходят из ./default.nix; CURRENT обновляется из
+# файла. Строка custom.desktop.sessions в пульте сильнее Соли: есть она —
+# меняется она, нет — выбор пишется в Соль.
 
 usage() {
   cat <<EOF
@@ -15,8 +17,26 @@ ${c_info}  desktop-env — сессии в окне входа${c_off}
 EOF
 }
 
+# Строка сессий в пульте.
+pinned() {
+  [[ -f $PANEL ]] && grep -qE '^[[:space:]]*custom\.desktop\.sessions[[:space:]]*=' "$PANEL"
+}
+
+# Сессии из Соли: [ "a" "b" ]; нет выбора — остаётся CURRENT.
+load_salt() {
+  local value names=() name
+  value=$(sal get system desktop.sessions 2>/dev/null) || return 0
+  value=${value//[\[\]\",]/ }
+  read -r -d '' -a names <<<"$value" || true
+  for name in "${names[@]}"; do
+    contains "$name" "${AVAILABLE[@]}" || return 0
+  done
+  if ((${#names[@]})); then CURRENT=("${names[@]}"); fi
+}
+
 load_current() {
   [[ -f $PANEL ]] || return 1
+  if ! pinned; then load_salt; return 0; fi
   local parsed
   parsed=$(awk '
     function scan(line, i,c) {
@@ -62,6 +82,12 @@ check() {
 
 apply() {
   local backup tmp status=0
+  if ! pinned; then
+    sal set system desktop.sessions "[ $(printf '"%s" ' "$@")]" || fail "Соль не записала сессии."
+    ok "✓ Сессии: $*"
+    ok "В окне входа — после rebuild."
+    return
+  fi
   backup=$(mktemp)
   tmp=$(mktemp)
   cp "$PANEL" "$backup" || { rm -f "$backup" "$tmp"; fail "Не удалось прочитать $PANEL"; }

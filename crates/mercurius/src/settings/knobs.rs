@@ -13,7 +13,7 @@ use mercurius::{
     text::TextStyle,
     ui::Ui,
     widget::Response,
-    widgets::{Choice, Label, Slider, TextInput, Toggle},
+    widgets::{Button, Choice, Label, Slider, TextInput, Toggle},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -22,11 +22,13 @@ use super::{
     Plugins, Settings, Snapshot,
     animations::{Line, Store, line_view_with},
     rows::{decimal, snap},
-    widgets::{CONTROL_W, Locked},
+    widgets::{CONTROL_W, GlyphButton, Locked},
 };
 
 /// Начало имён всех виджетов ручек: `knob:frames:ring-width`.
 pub const PREFIX: &str = "knob:";
+/// Заголовок свёрнутой группы: дальше — её имя.
+pub const FOLD: &str = "fold:";
 /// Вместо имени плагина — у ручек NixOS: у плагина такого имени не бывает.
 const SYSTEM: &str = "@system";
 
@@ -64,6 +66,15 @@ pub struct KnobInfo {
     /// Сколько вариантов [`Kind::Flags`] должно остаться включёнными.
     #[serde(default)]
     pub min: usize,
+    /// Группа длинная: её строки свёрнуты под заголовок.
+    #[serde(default)]
+    pub fold: bool,
+    /// Ключ переключателя, без которого группа ничего не значит, и как он
+    /// стоит в системе — если самого его среди ручек нет.
+    #[serde(default)]
+    pub needs: Option<String>,
+    #[serde(default, rename = "needs-active")]
+    pub needs_active: Option<bool>,
     /// Значение в самом плагине; нет — плагин решает сам (цвет из темы).
     #[serde(default)]
     pub default: Option<Value>,
@@ -224,6 +235,18 @@ impl KnobInfo {
     }
 }
 
+/// Включено ли то, без чего группа ничего не значит.
+fn needed(knobs: &[KnobInfo], of: &KnobInfo, salt: Option<&Value>, owner: &str) -> bool {
+    let Some(key) = &of.needs else {
+        return true;
+    };
+    let known = knobs.iter().find(|k| k.key == *key);
+    (known.and_then(|k| k.salted(salt, owner).or(k.base())))
+        .and_then(Value::as_bool)
+        .or(of.needs_active)
+        .unwrap_or(true)
+}
+
 /// Строки из списка; не список — пусто.
 fn strings(value: Option<&Value>) -> Vec<&str> {
     (value.and_then(Value::as_array).into_iter().flatten())
@@ -310,6 +333,9 @@ impl Settings {
     /// Строки ручек плагина под его выключателем.
     pub(super) fn knobs_view(&self, ui: &mut Ui, snap: &Snapshot, owner: &str, knobs: &[KnobInfo]) {
         let mut group = "";
+        let mut hidden = false;
+        // Найденное видно сразу.
+        let searching = !self.query.trim().is_empty();
         for knob in knobs {
             let id = format!("{PREFIX}{owner}:{}", knob.key);
             let (store, path) = place(owner, &knob.key);
@@ -319,11 +345,36 @@ impl Settings {
             };
             if knob.group != group {
                 group = &knob.group;
-                let title = Label::new(&format!("{id}:group"), group);
-                let above = Group::column().shrinkable().inset(0.0, 10.0);
-                ui.group(above, |ui| {
-                    ui.push(title.style(TextStyle::LABEL).faint());
-                });
+                hidden = knob.fold && !searching && !self.unfolded.contains(group);
+                if knob.fold && !searching {
+                    let all: Vec<_> = knobs.iter().filter(|k| k.group == group).collect();
+                    let on = (all.iter())
+                        .filter(|k| k.salted(salt, owner).or(k.base()) == Some(&Value::Bool(true)))
+                        .count();
+                    let sign = if hidden { "▸" } else { "▾" };
+                    let state = if needed(knobs, knob, salt, owner) {
+                        format!("{on} из {}", all.len())
+                    } else {
+                        "выключено".into()
+                    };
+                    let text = format!("{sign} {group} · {state}");
+                    let above = Group::column().shrinkable().inset(0.0, 6.0);
+                    ui.group(above, |ui| {
+                        ui.push(Button::new(&format!("{FOLD}{group}"), &text).label_style());
+                    });
+                    if hidden {
+                        continue;
+                    }
+                } else {
+                    let title = Label::new(&format!("{id}:group"), group);
+                    let above = Group::column().shrinkable().inset(0.0, 10.0);
+                    ui.group(above, |ui| {
+                        ui.push(title.style(TextStyle::LABEL).faint());
+                    });
+                }
+            }
+            if hidden {
+                continue;
             }
             let salted = knob.salted(salt, owner);
             let now = salted.or(knob.base());
@@ -474,11 +525,15 @@ fn flag_rows(ui: &mut Ui, id: &str, knob: &KnobInfo, now: Option<&Value>) {
     for (i, (label, value)) in options.iter().enumerate() {
         let id = format!("{id}:flag:{i}");
         let on = chosen.contains(&value.as_str());
-        ui.group(Group::row().shrinkable().inset(20.0, 4.0).gap(16.0), |ui| {
+        ui.group(Group::row().shrinkable().inset(0.0, 4.0).gap(12.0), |ui| {
+            // Места знака Соли и «↺» — как у обычной строки, но пустые.
+            let mark = Label::new(&format!("{id}:mark"), "");
+            ui.push(mark.style(TextStyle::SYMBOL.scale(0.6)).reserve("◆"));
             let mut name = Label::new(&format!("{id}:name"), label).shrink();
             name.set_strong(on);
             ui.push(name).spacer();
             ui.push_kept(Toggle::new(&id, label, on));
+            ui.push(GlyphButton::new(&format!("{id}:none"), "↺", "", false));
         });
         super::animations::set_toggle(ui, &id, on);
     }
@@ -595,6 +650,22 @@ mod tests {
         assert_eq!(whole.show(Some(&json!(3))), "3 px");
         let real = knob(kind, json!(0.5));
         assert_eq!(real.number(3.0), json!(3.0));
+    }
+
+    #[test]
+    fn group_knows_whether_its_category_is_on() {
+        let list = parse(vec![
+            json!({"key": "a.enable", "name": "А", "kind": "toggle", "default": false}),
+            json!({"key": "a.b", "name": "Б", "kind": "toggle", "needs": "a.enable"}),
+            json!({"key": "c.d", "name": "В", "kind": "toggle",
+                "needs": "c.enable", "needs-active": false}),
+        ]);
+        assert!(needed(&list, &list[0], None, SYSTEM));
+        assert!(!needed(&list, &list[1], None, SYSTEM));
+        assert!(!needed(&list, &list[2], None, SYSTEM));
+        // Включили только что, rebuild ещё не было.
+        let salt = json!({"a": {"enable": true}});
+        assert!(needed(&list, &list[1], Some(&salt), SYSTEM));
     }
 
     #[test]

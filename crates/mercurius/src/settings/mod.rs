@@ -15,7 +15,11 @@ mod motion_view;
 mod rows;
 mod widgets;
 
-use std::{collections::HashMap, path::PathBuf, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    time::Duration,
+};
 
 use anyhow::{Result, bail};
 use mercurius::{
@@ -131,6 +135,8 @@ struct Settings {
     knob_last: Option<(String, Option<sal::Value>)>,
     /// Ручка, чьё поле не принято, и почему: видно в её строке.
     knob_error: Option<(String, String)>,
+    /// Развёрнутые длинные группы ручек.
+    unfolded: HashSet<String>,
     /// Плагин, чьи ручки раскрыты.
     open_plugin: Option<String>,
     theme_path: Option<PathBuf>,
@@ -241,6 +247,7 @@ impl Settings {
             slid: HashMap::new(),
             knob_last: None,
             knob_error: None,
+            unfolded: HashSet::new(),
             open_plugin: None,
             theme_path,
             section: Section::Look,
@@ -1487,6 +1494,13 @@ impl Program for Settings {
                     (self.open_plugin.as_deref() != Some(name)).then(|| name.to_owned());
                 true
             }
+            (id, Response::Clicked) if id.starts_with(knobs::FOLD) => {
+                let group = &id[knobs::FOLD.len()..];
+                if !self.unfolded.remove(group) {
+                    self.unfolded.insert(group.to_owned());
+                }
+                true
+            }
             (id, response) if id.starts_with(knobs::PREFIX) => {
                 self.knob_response(shell, surface, id, response)
             }
@@ -1794,6 +1808,8 @@ mod tests {
                 "help": "Пусто — из темы", "kind": "color"}),
             json!({"key": "cmd", "name": "Чем блокировать", "help": "Команда; применить — Enter",
                 "kind": "text", "default": "mercurius lock"}),
+            json!({"key": "a.enable", "group": "программы · графика и звук", "fold": true,
+                "name": "Редактор", "kind": "toggle", "default": true}),
             json!({"key": "parts", "name": "Что показывать в подписи окна", "min": 1,
                 "help": "Хотя бы одно", "default": ["title"],
                 "kind": {"flags": [["заголовок окна, как его называет сама программа", "title"],
