@@ -35,6 +35,8 @@ rustPlatform.buildRustPackage {
   ];
   buildNoDefaultFeatures = features != null;
   buildFeatures = lib.optionals (features != null) features;
+  # Тесты панели рассчитаны на полный набор модулей.
+  doCheck = features == null;
 
   # Ярлык «Настройки»: лаунчер находит его среди программ. Службой
   # приложение не запускается — только по щелчку.
