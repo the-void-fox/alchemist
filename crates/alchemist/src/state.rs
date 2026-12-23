@@ -220,6 +220,8 @@ pub struct Alchemist {
     pub touchpad: PointerConfig,
     /// Вывод на экран. Появляется сразу после `Alchemist::new`.
     pub backend: Option<Backend>,
+    /// Окно, которое сейчас тащат мышью: сменили стол — оно едет следом.
+    pub dragged: Option<WindowId>,
     /// Что программа под курсором просит рисовать вместо стрелки.
     pub cursor_status: CursorImageStatus,
     /// Что программа тащит под курсором: файл, вкладку, текст.
@@ -442,6 +444,7 @@ impl Alchemist {
             mouse: setup.input.mouse.clone(),
             touchpad: setup.input.touchpad.clone(),
             backend: None,
+            dragged: None,
             cursor_status: CursorImageStatus::default_named(),
             dnd_icon: None,
             registry: setup.registry,
@@ -1520,15 +1523,21 @@ impl Alchemist {
 
     /// Окно отпустили: стрелка обычная, место — дополнениям.
     pub fn grab_done(&mut self, id: WindowId) {
+        self.dragged = None;
         self.cursor_status = CursorImageStatus::default_named();
         self.ext_window_placed(id);
     }
 
-    /// Окно тащат мышью. `false` — макет так не умеет.
+    /// Окно тащат мышью: его угол — в точку `to` общих координат. `false` —
+    /// макет так не умеет.
     pub fn drag_window(&mut self, id: WindowId, to: Point) -> bool {
         let Some(ws) = self.workspace_of(id) else {
             return false;
         };
+        let Some(area) = self.workspace_area(ws) else {
+            return false;
+        };
+        let to = Point::new(to.x - area.x, to.y - area.y);
         let moved = self.with_workspace(ws, |w, env| w.drag(id, to, env));
         if moved {
             self.relayout();
@@ -2065,6 +2074,11 @@ impl Alchemist {
     }
 
     fn go_to_workspace(&mut self, target: Target) {
+        // Окно утащили на соседний монитор — столы листаются там.
+        if self.dragged.is_some() {
+            let at = self.seat.get_pointer().unwrap().current_location();
+            self.focus_monitor_at(at);
+        }
         let number = match (target, self.monitors.focused()) {
             // Mod+N на открытом столе N — назад, если так велит конфиг.
             (Target::Number(n), Some(m)) if n == m.current => self
@@ -2080,15 +2094,25 @@ impl Alchemist {
     }
 
     fn switch_workspace(&mut self, number: usize) {
+        // Где окно, которое тащат, — пока его стол не спрятали.
+        let dragged = self.dragged.and_then(|id| {
+            let area = self.workspace_area(self.workspace_of(id)?)?;
+            let r = self.window_rect(id)?;
+            Some((id, Rect::new(area.x + r.x, area.y + r.y, r.w, r.h)))
+        });
         let Some((from, to)) = self.monitors.show(number) else {
             return;
         };
         // Дополнения: спрятать стол поверх, перенести закреплённые окна.
         let name = self.monitors.focused().map(|m| m.name.clone());
-        let still = match &name {
+        let mut still = match &name {
             Some(name) => self.ext_workspace_switching(name, from, to),
             None => HashSet::new(),
         };
+        if let Some((id, rect)) = dragged {
+            self.carry_window(id, rect, to);
+            still.insert(id);
+        }
         // Вид дополнения закрывает стол (обзор): столы не едут, он сам
         // покажет смену по-своему.
         if !name.as_ref().is_some_and(|n| self.views.covers(n)) {
@@ -2106,6 +2130,26 @@ impl Alchemist {
             );
         }
         self.focus_window(self.workspaces[self.active].focused);
+        if let Some((id, _)) = dragged {
+            let at = self.seat.get_pointer().unwrap().current_location();
+            self.update_drop_hint(id, at);
+        }
+    }
+
+    /// Окно, которое тащат, — на стол `to`, не отпуская: `rect` — где оно
+    /// сейчас, в общих координатах. Закреплённое дополнение уже перенесло.
+    fn carry_window(&mut self, id: WindowId, rect: Rect, to: usize) {
+        let (Some(from), Some(area)) = (self.workspace_of(id), self.workspace_area(to)) else {
+            return;
+        };
+        if from == to {
+            return;
+        }
+        let info = self.info(id);
+        let rect = Rect::new(rect.x - area.x, rect.y - area.y, rect.w, rect.h);
+        let kind = self.with_workspace(from, |ws, env| ws.remove(id, env));
+        self.with_workspace(to, |ws, env| ws.carry(&info, rect, kind, env));
+        self.ext_window_left(id, from, false);
     }
 
     /// Монитор показывал стол `from`, теперь `to`: старый уезжает, новый
