@@ -1,0 +1,15 @@
+[package]
+name = "alchemist-mercury"
+description = "Плагин Alchemist: «ртуть» — жидкое появление панелей, меню и окон"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+alchemist-api.workspace = true
+serde.workspace = true
+# Цвета — из темы оболочки: капля того же цвета, что плашка, которой она
+# станет.
+mercurius.workspace = true
+toml.workspace = true

@@ -39,6 +39,8 @@ pub fn built() -> Vec<&'static Plugin> {
     list.push(&alchemist_switcher::PLUGIN);
     #[cfg(feature = "frames")]
     list.push(&alchemist_frames::PLUGIN);
+    #[cfg(feature = "mercury")]
+    list.push(&alchemist_mercury::PLUGIN);
     list
 }
 
@@ -67,6 +69,8 @@ pub fn missing() -> Vec<&'static str> {
     list.push("switcher");
     #[cfg(not(feature = "frames"))]
     list.push("frames");
+    #[cfg(not(feature = "mercury"))]
+    list.push("mercury");
     list
 }
 
