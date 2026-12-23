@@ -2,7 +2,8 @@
 //! копия кода на диске и в памяти. Роли: `bar` (панель), `launcher`,
 //! `wallpaper` (обои), `notify` (уведомления), `osd` (громкость и яркость),
 //! `settings` (настройки),
-//! `lock` (экран блокировки), `askpass` (окно пароля), `demo` и `gallery`.
+//! `lock` (экран блокировки), `askpass` (окно пароля), `polkit` (агент
+//! polkit на том же окне), `demo` и `gallery`.
 
 #[cfg(any(feature = "bar", feature = "launcher", feature = "settings"))]
 mod alchemist;
@@ -29,12 +30,16 @@ mod media;
 mod notify;
 #[cfg(feature = "osd")]
 mod osd;
+#[cfg(any(feature = "askpass", feature = "polkit"))]
+mod password;
+#[cfg(feature = "polkit")]
+mod polkit;
 #[cfg(any(
     all(feature = "bar-cards", feature = "bar-battery"),
     feature = "settings-power"
 ))]
 mod power;
-#[cfg(any(feature = "lock", feature = "askpass"))]
+#[cfg(any(feature = "lock", feature = "askpass", feature = "polkit"))]
 mod secret;
 #[cfg(feature = "settings")]
 mod settings;
@@ -84,6 +89,9 @@ mercurius — виджеты для Wayland
                                             (служба mercurius-lock)
   mercurius askpass [ТЕКСТ]                 окно пароля для sudo -A
                                             (SUDO_ASKPASS): ответ — в stdout
+  mercurius polkit                          агент polkit: окно пароля, когда
+                                            программе нужно разрешение
+                                            (смонтировать диск, править сеть)
 
   mercurius demo [--theme ПУТЬ] [--bottom]   панель-образец: кнопка, поле,
                                              ползунок, перетаскивание (хоть
@@ -144,6 +152,8 @@ fn main() -> Result<()> {
         Some("lock") => return lock::main(&rest, theme),
         #[cfg(feature = "askpass")]
         Some("askpass") => return askpass::main(&rest, theme),
+        #[cfg(feature = "polkit")]
+        Some("polkit") => return polkit::main(&rest, theme),
         _ => {}
     }
     if let Some(other) = rest.first() {

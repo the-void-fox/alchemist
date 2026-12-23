@@ -69,6 +69,7 @@ default = [
     "settings-sound",
     "settings-power",
     "askpass",
+    "polkit",
     "lock",
     "lock-media",
     "config-notify",
@@ -134,6 +135,11 @@ settings-sound = ["settings"]
 settings-power = ["settings", "dep:zbus"]
 # Окно пароля (mercurius askpass) для sudo -A.
 askpass = []
+# Агент polkit (mercurius polkit) на том же окне: разрешения для программ.
+polkit = ["dep:zbus"]
+# Только для живой проверки: помощник polkit — из MERCURIUS_POLKIT_HELPER. В
+# пакет Nix и в default не входит.
+polkit-fake-helper = ["polkit"]
 # Экран блокировки (mercurius lock): ext-session-lock, пароль — через PAM
 # (libpam, служба mercurius-lock).
 lock = []
@@ -152,3 +158,8 @@ config-notify = ["dep:zbus"]
 [[example]]
 name = "tray-item"
 required-features = ["bar-tray"]
+
+# Подставной polkit: cargo run --example fake-polkit.
+[[example]]
+name = "fake-polkit"
+required-features = ["polkit"]
