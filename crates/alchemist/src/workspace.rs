@@ -218,8 +218,13 @@ impl Workspace {
         }
         let lifted = self.is_lifted(id);
         if lifted {
-            // Макет его уже отдал.
-            self.lifted = None;
+            // Макет его уже отдал; фокус макета — соседу, у которого стояло.
+            let before = self.lifted.take().and_then(|l| l.before);
+            if self.tiled_focus == Some(id) {
+                self.tiled_focus = before
+                    .filter(|b| self.windows.contains(b) && !self.is_floating(*b))
+                    .or_else(|| self.tiled().last().copied());
+            }
         }
         if kind.floating {
             self.floating.retain(|f| f.id != id);
@@ -555,13 +560,8 @@ impl Workspace {
     /// `at`: макет ставит его туда, а не умеет — рядом с окном под точкой.
     pub fn land(&mut self, info: &WindowInfo, at: Point, env: &Env) {
         let id = info.id;
-        let before = match self.lifted {
-            Some(l) if l.id == id => {
-                self.lifted = None;
-                l.before
-            }
-            _ => None,
-        };
+        let lifted = self.lifted.take_if(|l| l.id == id);
+        let before = lifted.and_then(|l| l.before);
         if !self.windows.contains(&id) {
             self.windows.push(id);
         }
@@ -574,8 +574,32 @@ impl Workspace {
         let layout = self.current();
         if !layout.insert_at(info, at, &ctx) {
             layout.add(info, &ctx);
+            // Макет, где окна стоят где угодно, — там, где отпустили.
+            if let Some(l) = lifted {
+                self.drag(id, Point::new(l.rect.x, l.rect.y), env);
+            }
         }
         self.focus(id);
+    }
+
+    /// Окно тащат, а стол под ним сменился: принять его с прежнего стола
+    /// так, чтобы оно ехало дальше. Окно макета макету не отдаётся — встанет,
+    /// когда отпустят; `rect` — где оно сейчас.
+    pub fn carry(&mut self, info: &WindowInfo, rect: Rect, kind: Kind, env: &Env) {
+        let id = info.id;
+        if kind.floating {
+            self.add(info, env, kind);
+            self.move_floating(id, Point::new(rect.x, rect.y), env);
+            return;
+        }
+        self.windows.push(id);
+        self.lifted = Some(Lifted {
+            id,
+            rect,
+            before: self.tiled_focus,
+            first: false,
+        });
+        self.focused = Some(id);
     }
 
     /// Вынутое окно — обратно, рядом с соседом, у которого стояло.
@@ -807,6 +831,57 @@ mod tests {
         // Окна стола — в порядке появления.
         assert_eq!(ws.windows, vec![WindowId(1), WindowId(3)]);
         assert_eq!(ws.current().windows(), vec![WindowId(3), WindowId(1)]);
+    }
+
+    /// Окно тащат, а стол сменился: оно едет дальше уже на новом столе.
+    #[test]
+    fn dragged_window_is_carried_to_another_workspace() {
+        let mut from = Workspace::new("scrolling", layout(&alchemist_scrolling::PLUGIN));
+        for id in 1..=2 {
+            from.add(&WindowInfo::new(WindowId(id)), &env(), Kind::default());
+        }
+        let mut to = Workspace::new("scrolling", layout(&alchemist_scrolling::PLUGIN));
+        to.add(&WindowInfo::new(WindowId(3)), &env(), Kind::default());
+        let (id, info) = (WindowId(2), WindowInfo::new(WindowId(2)));
+        let rect = Rect::new(300, 40, 488, 584);
+        assert!(from.lift(id, rect, &env()));
+        // Нажали на окно — фокус ему.
+        from.focus(id);
+
+        let kind = from.remove(id, &env());
+        to.carry(&info, rect, kind, &env());
+        assert_eq!(from.focused, Some(WindowId(1)), "фокус — оставшемуся");
+        assert!(to.is_lifted(id));
+        assert_eq!(to.focused, Some(id));
+        assert_eq!(
+            *to.arrange(&env()).last().unwrap(),
+            Placement::tiled(id, rect)
+        );
+        assert!(to.drag(id, Point::new(700, 40), &env()));
+        to.land(&info, Point::new(990, 300), &env());
+        assert_eq!(to.current().windows(), vec![WindowId(3), id]);
+
+        // Плавающее — плавает и там, на том же месте.
+        let floating = Kind {
+            floating: true,
+            ..Kind::default()
+        };
+        let info = WindowInfo::new(WindowId(4));
+        from.add(&info, &env(), floating);
+        let kind = from.remove(WindowId(4), &env());
+        to.carry(&info, Rect::new(120, 60, 300, 200), kind, &env());
+        let top = *to.arrange(&env()).last().unwrap();
+        assert_eq!(top, Placement::floating(WindowId(4), Point::new(120, 60)));
+    }
+
+    #[test]
+    fn carried_window_lands_under_the_pointer_in_floating_layout() {
+        let mut ws = Workspace::new("floating", layout(&alchemist_floating::PLUGIN));
+        let info = WindowInfo::new(WindowId(1));
+        let rect = Rect::new(320, 90, 400, 300);
+        ws.carry(&info, rect, Kind::default(), &env());
+        ws.land(&info, Point::new(400, 100), &env());
+        assert_eq!(ws.arrange(&env())[0].loc, Point::new(320, 90));
     }
 
     #[test]
