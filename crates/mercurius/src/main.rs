@@ -2,10 +2,12 @@
 //! копия кода на диске и в памяти. Роли: `bar` (панель), `launcher`,
 //! `wallpaper` (обои), `notify` (уведомления), `osd` (громкость и яркость),
 //! `settings` (настройки),
-//! `lock` (экран блокировки), `demo` и `gallery`.
+//! `lock` (экран блокировки), `askpass` (окно пароля), `demo` и `gallery`.
 
 #[cfg(any(feature = "bar", feature = "launcher", feature = "settings"))]
 mod alchemist;
+#[cfg(feature = "askpass")]
+mod askpass;
 #[cfg(any(feature = "bar", feature = "osd"))]
 mod audio;
 #[cfg(feature = "bar")]
@@ -27,6 +29,8 @@ mod media;
 mod notify;
 #[cfg(feature = "osd")]
 mod osd;
+#[cfg(any(feature = "lock", feature = "askpass"))]
+mod secret;
 #[cfg(feature = "settings")]
 mod settings;
 #[cfg(any(feature = "wallpaper", feature = "lock"))]
@@ -73,6 +77,8 @@ mercurius — виджеты для Wayland
   mercurius lock                            запереть сеанс: экран блокировки
                                             на каждом мониторе, пароль — PAM
                                             (служба mercurius-lock)
+  mercurius askpass [ТЕКСТ]                 окно пароля для sudo -A
+                                            (SUDO_ASKPASS): ответ — в stdout
 
   mercurius demo [--theme ПУТЬ] [--bottom]   панель-образец: кнопка, поле,
                                              ползунок, перетаскивание (хоть
@@ -131,6 +137,8 @@ fn main() -> Result<()> {
         Some("settings") => return settings::main(&rest, theme),
         #[cfg(feature = "lock")]
         Some("lock") => return lock::main(&rest, theme),
+        #[cfg(feature = "askpass")]
+        Some("askpass") => return askpass::main(&rest, theme),
         _ => {}
     }
     if let Some(other) = rest.first() {

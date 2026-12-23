@@ -277,6 +277,7 @@ alchemist msg action workspace 3      # любое действие, как в [
 alchemist msg focus-workspace DP-3 2  # стол 2 на мониторе DP-3 (кнопка панели)
 alchemist msg --json focus | jq .title
 alchemist msg mode                    # режим клавиш: «обычный» или имя из [modes]
+alchemist msg input                   # [input]: что задано в конфиге
 alchemist msg animations              # виды анимаций: длительность, кривая, замедление
 alchemist msg events                  # всё состояние, дальше — изменения
 ```
@@ -319,10 +320,14 @@ press` / `release` (перетаскивание), `pointer scroll 2`, `key ctrl
 или систему через `rebuild switch` — и Alchemist применит на ходу анимации,
 правила (для новых окон), сочетания, `[workspaces]`, таблицы плагинов
 (`[scrolling]`, `[special]`, `[idle]`…), список `plugins`, `[permissions]` (для
-программ, запущенных после), `[render] direct-scanout` и `hidden-frames`, `[input]`, кроме
-мыши и тачпада.
+программ, запущенных после), `[render] direct-scanout` и `hidden-frames`, `[input]`
+(раскладка, повтор, мыши и тачпады; неверная раскладка не принимается —
+остаётся прежняя).
 Остальное — после перезапуска, об этом запись в журнале. Конфиг с ошибкой
 не применяется: работает прежний, а сломанный файл Соли просто пропущен.
+
+`[input]` правится и в `mercurius settings`: «Клавиши и мышь». Выбор ложится
+в Соль под `input.…`; «само» у мыши и тачпада — как решил libinput.
 
 Настройки плагина лежат в таблице с его именем:
 

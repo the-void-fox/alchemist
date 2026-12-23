@@ -132,6 +132,7 @@ opacity = 0.3
 #   center.open, center.close           центр уведомлений появляется и уходит
 #   center.scroll, center.hover         прокрутка и подсветка записи в центре
 #   osd.open, osd.close                 указатель громкости и яркости
+#   askpass.open                        окно пароля
 #   menu.open, menu.close               меню и карточки панели (#tray,
 #                                       #bluetooth, #media, #audio, #network,
 #                                       #battery, #clock)

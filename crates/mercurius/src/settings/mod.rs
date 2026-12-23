@@ -12,6 +12,8 @@ mod lists;
 mod model;
 mod motion;
 mod motion_view;
+#[cfg(feature = "settings-rebuild")]
+mod rebuild;
 mod rows;
 mod widgets;
 
@@ -127,7 +129,11 @@ struct Settings {
     /// Соль опций NixOS и какие из них можно менять.
     system: Option<sal::Values>,
     system_knobs: Option<Vec<knobs::KnobInfo>>,
+    #[cfg(feature = "settings-rebuild")]
+    rebuild: rebuild::State,
     plugins: Plugins,
+    /// Ручки `[input]`; приходят вместе с плагинами.
+    input_knobs: Result<Vec<knobs::KnobInfo>, String>,
     animations: animations::State,
     /// Что ползунок записал последним: чтобы не писать одно и то же.
     slid: HashMap<&'static str, f64>,
@@ -180,6 +186,13 @@ struct Snapshot {
     system: Option<sal::Value>,
 }
 
+impl Snapshot {
+    /// Сколько выбрано в «Клавишах и мыши».
+    fn input_count(&self) -> usize {
+        animations::count(self.windows.as_ref().and_then(|w| w.get("input")))
+    }
+}
+
 /// Что известно о плагинах Alchemist.
 enum Plugins {
     /// Раздел ещё не открывали.
@@ -191,7 +204,10 @@ enum Plugins {
 }
 
 /// Ответ потока, который спрашивал Alchemist.
-struct PluginsReply(Result<Vec<PluginInfo>, String>);
+struct PluginsReply(
+    Result<Vec<PluginInfo>, String>,
+    Result<Vec<knobs::KnobInfo>, String>,
+);
 
 /// Спросить плагины у Alchemist. Всё, что говорит с сокетом, — здесь, в
 /// своём потоке.
@@ -201,6 +217,13 @@ fn ask_plugins() -> Result<Vec<PluginInfo>, String> {
     }
     let reply = crate::alchemist::request(&json!("plugins")).map_err(|e| format!("{e:#}"))?;
     lists::parse_plugins(&reply)
+}
+
+/// Ручки `[input]`; Alchemist старее настроек ответит ошибкой.
+fn ask_input() -> Result<Vec<knobs::KnobInfo>, String> {
+    let reply = crate::alchemist::request(&json!("input")).map_err(|e| format!("{e:#}"))?;
+    let list = serde_json::from_value(reply).map_err(|e| format!("ответ не разобрать: {e}"))?;
+    Ok(knobs::parse(list))
 }
 
 /// Разделы ролей из слоёв. Не прочиталось — раздел пустой, а строки
@@ -242,7 +265,10 @@ impl Settings {
                 .inspect_err(|e| tracing::warn!("Соль системы: {e}"))
                 .ok(),
             system_knobs: knobs::system(),
+            #[cfg(feature = "settings-rebuild")]
+            rebuild: rebuild::State::new(),
             plugins: Plugins::Idle,
+            input_knobs: Ok(Vec::new()),
             animations: animations::State::default(),
             slid: HashMap::new(),
             knob_last: None,
@@ -421,6 +447,9 @@ impl Settings {
                 if section == Section::Plugins {
                     count += snap.knobs;
                 }
+                if section == Section::Input {
+                    count += snap.input_count();
+                }
                 if section == Section::System {
                     count += animations::count(snap.system.as_ref());
                 }
@@ -461,6 +490,7 @@ impl Settings {
                         snap.salt.total()
                             + snap.window_motions
                             + snap.knobs
+                            + snap.input_count()
                             + animations::count(snap.system.as_ref())
                     )
                 ),
@@ -508,9 +538,11 @@ impl Settings {
         } else {
             let section = self.section;
             let reset = !section.roots().is_empty()
-                || matches!(section, Section::Plugins | Section::System);
+                || matches!(section, Section::Plugins | Section::Input | Section::System);
             (section.title(), section.subtitle().to_owned(), reset)
         };
+        // Рядом с кнопкой такой заголовок в узком окне обрезался бы.
+        let long = title.chars().count() > 12;
         let title = Label::new("title", title)
             .style(TextStyle::DISPLAY.scale(SECTION_TITLE))
             .strong()
@@ -529,9 +561,18 @@ impl Settings {
             ui.group(Group::column().shrinkable(), |ui| {
                 ui.group(Group::row().shrinkable(), |ui| {
                     ui.push(title).spacer();
-                    reset(ui);
+                    if !long {
+                        reset(ui);
+                    }
                 });
-                ui.push(subtitle);
+                if long {
+                    ui.group(Group::row().shrinkable(), |ui| {
+                        ui.push(subtitle).spacer();
+                        reset(ui);
+                    });
+                } else {
+                    ui.push(subtitle);
+                }
             });
         } else {
             ui.group(Group::row().shrinkable(), |ui| {
@@ -572,6 +613,7 @@ impl Settings {
                 Section::Bar => self.modules_view(ui, snap),
                 Section::Animations => self.animations_view(ui, snap),
                 Section::Plugins => self.plugins_view(ui, snap),
+                Section::Input => self.input_view(ui, snap),
                 Section::System => self.system_view(ui, snap),
                 _ => {}
             }
@@ -601,7 +643,7 @@ impl Settings {
         ui.push(tag(
             "legend-save",
             if self.section == Section::System {
-                "«ждёт rebuild» — выбор записан, в систему попадёт со следующей сборкой"
+                "«ждёт rebuild» — попадёт в систему со сборкой"
             } else {
                 "кнопки «Сохранить» нет · всё применяется сразу"
             },
@@ -1066,7 +1108,12 @@ impl Settings {
                 if let Some(delay) = after {
                     std::thread::sleep(delay);
                 }
-                let _ = sender.send(Box::new(PluginsReply(ask_plugins())));
+                let plugins = ask_plugins();
+                let input = match &plugins {
+                    Ok(_) => ask_input(),
+                    Err(why) => Err(why.clone()),
+                };
+                let _ = sender.send(Box::new(PluginsReply(plugins, input)));
             });
         if let Err(e) = spawned {
             self.plugins = Plugins::Down(e.to_string());
@@ -1239,6 +1286,9 @@ impl Settings {
     fn reset_section(&mut self) {
         if self.section == Section::System {
             return self.forget_system();
+        }
+        if self.section == Section::Input {
+            return self.forget_input();
         }
         for root in self.section.roots() {
             self.forget(&sal::key(&[root]));
@@ -1494,6 +1544,8 @@ impl Program for Settings {
                     (self.open_plugin.as_deref() != Some(name)).then(|| name.to_owned());
                 true
             }
+            #[cfg(feature = "settings-rebuild")]
+            (id, Response::Clicked) if id.starts_with("rebuild:") => self.rebuild_click(shell, id),
             (id, Response::Clicked) if id.starts_with(knobs::FOLD) => {
                 let group = &id[knobs::FOLD.len()..];
                 if !self.unfolded.remove(group) {
@@ -1512,7 +1564,13 @@ impl Program for Settings {
                 if let Some(section) = Section::from_id(&id["nav:".len()..]) {
                     self.new_page(shell, surface);
                     self.section = section;
-                    if section == Section::Plugins && matches!(self.plugins, Plugins::Idle) {
+                    #[cfg(feature = "settings-rebuild")]
+                    if section == Section::System {
+                        self.rebuild_attach(shell);
+                    }
+                    if matches!(section, Section::Plugins | Section::Input)
+                        && matches!(self.plugins, Plugins::Idle)
+                    {
                         self.fetch_plugins(shell, None);
                     }
                     if section == Section::Animations {
@@ -1576,8 +1634,14 @@ impl Program for Settings {
     }
 
     fn message(&mut self, shell: &mut Shell, message: Box<dyn std::any::Any + Send>) {
+        #[cfg(feature = "settings-rebuild")]
+        let message = match message.downcast::<rebuild::Reply>() {
+            Ok(reply) => return self.rebuild_reply(shell, *reply),
+            Err(message) => message,
+        };
         match message.downcast::<PluginsReply>() {
             Ok(reply) => {
+                self.input_knobs = reply.1;
                 self.plugins = match reply.0 {
                     Ok(list) => Plugins::Ready(list),
                     Err(why) => Plugins::Down(why),
@@ -1818,6 +1882,26 @@ mod tests {
         ])
     }
 
+    /// Ручки `[input]`, в том числе без значения («само»).
+    fn input_knobs() -> Vec<knobs::KnobInfo> {
+        let pick = json!({"choice": [["ускорение", "adaptive"], ["ровно", "flat"]]});
+        let speed = json!({"number": {"min": -1.0, "max": 1.0, "step": 0.05}});
+        knobs::parse(vec![
+            json!({"key": "xkb-layout", "group": "клавиатура", "name": "Раскладки",
+                "help": "Через запятую: us,ru", "kind": "text", "config": "us,ru"}),
+            json!({"key": "modifier", "name": "Клавиша Mod", "config": "auto",
+                "help": "auto — Super, во вложенном окне Alt",
+                "kind": {"choice": [["auto", "auto"], ["Super", "super"], ["Alt", "alt"],
+                ["Ctrl", "ctrl"]]}}),
+            json!({"key": "mouse.accel-profile", "group": "мышь", "name": "Ускорение",
+                "kind": pick}),
+            json!({"key": "mouse.accel-speed", "group": "мышь", "name": "Скорость",
+                "help": "От -1 (медленно) до 1 (быстро)", "kind": speed}),
+            json!({"key": "touchpad.tap", "group": "тачпад", "name": "Касание — щелчок",
+                "help": "Тап вместо нажатия", "kind": "toggle"}),
+        ])
+    }
+
     #[test]
     fn search_finds_knobs_of_the_system_and_of_plugins() {
         let mut settings = Settings::new(None);
@@ -1835,6 +1919,11 @@ mod tests {
         let found = settings.found_knobs();
         let from: Vec<&str> = found.iter().map(|(title, ..)| *title).collect();
         assert_eq!(from, ["Система", "frames"]);
+        settings.input_knobs = Ok(input_knobs());
+        settings.query = "касание".into();
+        let found = settings.found_knobs();
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].0, found[0].1), ("Клавиши и мышь", "input"));
         settings.query = "такого нет".into();
         assert!(settings.found_knobs().is_empty());
     }
@@ -1878,6 +1967,7 @@ mod tests {
                 },
             ]);
             settings.open_plugin = Some("scrolling".into());
+            settings.input_knobs = Ok(input_knobs());
             let root = Group::row().gap(0.0).padding(0.0).align(Align::Stretch);
             let mut ui = Ui::new(Theme::default(), "test").root(root);
             // Последние — половина экрана 1920 и ещё уже.

@@ -80,8 +80,8 @@ fn name(sym: Keysym, code: u32) -> KeyName {
 }
 
 /// Имена раскладок из описания клавиатуры, по порядку групп: строки
-/// `name[Group1]="English (US)";` раздела `xkb_symbols`. Чего нет —
-/// пустая строка на её месте.
+/// `name[Group1]="English (US)";` раздела `xkb_symbols`, у новых
+/// libxkbcommon — `name[1]=`. Чего нет — пустая строка на её месте.
 pub fn group_names(keymap: &str) -> Vec<String> {
     let symbols = keymap
         .find("xkb_symbols")
@@ -93,8 +93,9 @@ pub fn group_names(keymap: &str) -> Vec<String> {
         let Some(close) = rest.find(']') else { break };
         let group = rest[..close].trim().to_ascii_lowercase();
         rest = &rest[close..];
-        let Some(n) = (group.strip_prefix("group"))
-            .and_then(|n| n.parse::<usize>().ok())
+        let Some(n) = (group.strip_prefix("group").unwrap_or(&group))
+            .parse::<usize>()
+            .ok()
             .filter(|n| (1..=8).contains(n))
         else {
             continue;
@@ -163,6 +164,10 @@ xkb_symbols "pc+us+ru:2+inet(evdev)" {
 };
 };"#;
         assert_eq!(group_names(keymap), ["English (US)", "Russian"]);
+        assert_eq!(
+            group_names("xkb_symbols { name[1]=\"English (US)\"; name[2]=\"Russian\"; };"),
+            ["English (US)", "Russian"]
+        );
         assert!(group_names("xkb_keymap {}").is_empty());
         // Пропущенная группа — пустое имя на её месте.
         assert_eq!(

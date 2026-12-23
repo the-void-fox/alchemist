@@ -100,6 +100,8 @@ render_elements! {
 pub struct Udev {
     session: LibSeatSession,
     libinput: Libinput,
+    /// Подключённые мыши и клавиатуры: им настройки `[input]` на ходу.
+    devices: Vec<input::Device>,
     manager: DrmOutputManager<Allocator, Exporter, Feedback, DrmDeviceFd>,
     scanner: DrmScanner,
     renderer: GlesRenderer,
@@ -293,6 +295,7 @@ pub fn init(
     state.backend = Some(Backend::Udev(Box::new(Udev {
         session,
         libinput: libinput.clone(),
+        devices: Vec::new(),
         manager,
         scanner: DrmScanner::new(),
         renderer,
@@ -326,8 +329,19 @@ pub fn init(
         .insert_source(
             LibinputInputBackend::new(libinput),
             |mut event, _, state| {
-                if let InputEvent::DeviceAdded { device } = &mut event {
-                    state.configure_device(device);
+                match &mut event {
+                    InputEvent::DeviceAdded { device } => {
+                        state.configure_device(device);
+                        if let Some(Backend::Udev(udev)) = &mut state.backend {
+                            udev.devices.push(device.clone());
+                        }
+                    }
+                    InputEvent::DeviceRemoved { device } => {
+                        if let Some(Backend::Udev(udev)) = &mut state.backend {
+                            udev.devices.retain(|d| d != device);
+                        }
+                    }
+                    _ => {}
                 }
                 state.process_input_event(event)
             },
@@ -927,6 +941,17 @@ fn presented(
 }
 
 impl Alchemist {
+    /// `[input.mouse]` или `[input.touchpad]` поменялись: всем, кто подключён.
+    /// Во вложенном режиме устройств нет.
+    pub fn configure_devices(&mut self) {
+        let Some(Backend::Udev(udev)) = &self.backend else {
+            return;
+        };
+        for mut device in udev.devices.clone() {
+            self.configure_device(&mut device);
+        }
+    }
+
     /// Подключили мышь или тачпад: настройки из [input.mouse] или
     /// [input.touchpad]. Чего устройство не умеет — пропускаем.
     fn configure_device(&self, device: &mut input::Device) {
@@ -945,38 +970,38 @@ impl Alchemist {
                 debug!("{name}: {what}: {e:?}");
             }
         };
-        if let Some(profile) = config.accel_profile {
-            let profile = match profile {
-                AccelProfile::Adaptive => input::AccelProfile::Adaptive,
-                AccelProfile::Flat => input::AccelProfile::Flat,
-            };
+        // Чего нет в конфиге — как у libinput: иначе убранный на ходу выбор
+        // остался бы в силе.
+        let profile = match config.accel_profile {
+            Some(AccelProfile::Adaptive) => Some(input::AccelProfile::Adaptive),
+            Some(AccelProfile::Flat) => Some(input::AccelProfile::Flat),
+            None => device.config_accel_default_profile(),
+        };
+        if let Some(profile) = profile {
             check("accel-profile", device.config_accel_set_profile(profile));
         }
-        if let Some(speed) = config.accel_speed {
-            check("accel-speed", device.config_accel_set_speed(speed));
-        }
-        if let Some(on) = config.natural_scroll {
-            check(
-                "natural-scroll",
-                device.config_scroll_set_natural_scroll_enabled(on),
-            );
-        }
-        if let Some(on) = config.left_handed {
-            check("left-handed", device.config_left_handed_set(on));
-        }
-        if let Some(on) = config.middle_emulation {
-            check(
-                "middle-emulation",
-                device.config_middle_emulation_set_enabled(on),
-            );
-        }
+        let speed = (config.accel_speed).unwrap_or_else(|| device.config_accel_default_speed());
+        check("accel-speed", device.config_accel_set_speed(speed));
+        let on = (config.natural_scroll)
+            .unwrap_or_else(|| device.config_scroll_default_natural_scroll_enabled());
+        check(
+            "natural-scroll",
+            device.config_scroll_set_natural_scroll_enabled(on),
+        );
+        let on = (config.left_handed).unwrap_or_else(|| device.config_left_handed_default());
+        check("left-handed", device.config_left_handed_set(on));
+        let on = (config.middle_emulation)
+            .unwrap_or_else(|| device.config_middle_emulation_default_enabled());
+        check(
+            "middle-emulation",
+            device.config_middle_emulation_set_enabled(on),
+        );
         if touchpad {
-            if let Some(on) = config.tap {
-                check("tap", device.config_tap_set_enabled(on));
-            }
-            if let Some(on) = config.disable_while_typing {
-                check("disable-while-typing", device.config_dwt_set_enabled(on));
-            }
+            let on = (config.tap).unwrap_or_else(|| device.config_tap_default_enabled());
+            check("tap", device.config_tap_set_enabled(on));
+            let on = (config.disable_while_typing)
+                .unwrap_or_else(|| device.config_dwt_default_enabled());
+            check("disable-while-typing", device.config_dwt_set_enabled(on));
         }
         info!("{}: {name}", if touchpad { "тачпад" } else { "мышь" });
     }

@@ -65,6 +65,8 @@ default = [
     "notify-center",
     "osd",
     "settings",
+    "settings-rebuild",
+    "askpass",
     "lock",
     "lock-media",
     "config-notify",
@@ -121,6 +123,10 @@ notify-center = ["notify"]
 osd = ["dep:zbus"]
 # Приложение настроек (mercurius settings): выбор из интерфейса — в Соль.
 settings = []
+# Кнопка «Пересобрать» в разделе «Система»: команда — из /etc/sal/rebuild.
+settings-rebuild = ["settings"]
+# Окно пароля (mercurius askpass) для sudo -A.
+askpass = []
 # Экран блокировки (mercurius lock): ext-session-lock, пароль — через PAM
 # (libpam, служба mercurius-lock).
 lock = []
