@@ -160,6 +160,10 @@ struct LineConfig {
     #[cfg_attr(not(feature = "bar-wave"), allow(dead_code))]
     wave: bool,
     #[cfg_attr(not(feature = "bar-wave"), allow(dead_code))]
+    wave_form: WaveForm,
+    #[cfg_attr(not(feature = "bar-wave"), allow(dead_code))]
+    wave_span: f64,
+    #[cfg_attr(not(feature = "bar-wave"), allow(dead_code))]
     wave_height: f64,
     #[cfg_attr(not(feature = "bar-wave"), allow(dead_code))]
     wave_length: f64,
@@ -167,6 +171,16 @@ struct LineConfig {
     wave_speed: f64,
     #[cfg_attr(not(feature = "bar-wave"), allow(dead_code))]
     wave_fps: f64,
+}
+
+/// Какой волной идёт линия.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+enum WaveForm {
+    /// Повторяет сам звук, как осциллограф.
+    Sound,
+    /// Своя плавная волна; от звука — только высота.
+    Calm,
 }
 
 /// Карточки модулей — все разом; у модуля — ещё и свой ключ `card`.
@@ -2028,11 +2042,13 @@ impl Program for Bar {
         };
         #[cfg(feature = "bar-wave")]
         {
-            message = match message.downcast::<wave::Level>() {
-                Ok(level) => {
+            message = match message.downcast::<wave::Heard>() {
+                Ok(sound) => {
                     // Слой выключен — и кадров нет.
                     let moves = shell.theme().motion("bar", "wave", "bar");
-                    if !moves.length().is_zero() && self.wave.heard(level.0, shell.now()) {
+                    if !moves.length().is_zero()
+                        && self.wave.heard(&self.config.line, &sound, shell.now())
+                    {
                         shell.after(wave::frame(&self.config.line), WAVE);
                     }
                     return;

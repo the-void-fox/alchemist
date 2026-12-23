@@ -1,7 +1,7 @@
 //! Линия за плашками панели: тонкая, посередине высоты, через весь экран
 //! от края до края; видна в просветах между плашками.
 //!
-//! Ровная, а пока играет звук — тихой волной (`bar-wave`, `[line] wave`):
+//! Ровная, а пока играет звук — волной (`bar-wave`, `[line] wave`):
 //! форму считает [`super::wave`], кадры заводит панель.
 
 use mercurius::{paint::Painter, ui::Backdrop, widget::Cx};
@@ -12,7 +12,7 @@ const WIDTH: f64 = 1.0;
 #[derive(Default)]
 pub struct Line {
     #[cfg(feature = "bar-wave")]
-    pub wave: std::rc::Rc<std::cell::Cell<super::wave::Form>>,
+    pub wave: std::rc::Rc<std::cell::RefCell<super::wave::Form>>,
 }
 
 impl Line {
@@ -20,7 +20,7 @@ impl Line {
     fn path(&self, area: Rect) -> BezPath {
         let y = area.center().y.floor() + WIDTH / 2.0;
         #[cfg(feature = "bar-wave")]
-        if let Some(path) = self.wave.get().path(area, y) {
+        if let Some(path) = self.wave.borrow().path(area, y) {
             return path;
         }
         let mut path = BezPath::new();
