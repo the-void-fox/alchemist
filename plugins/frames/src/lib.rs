@@ -12,18 +12,62 @@
 use std::{collections::HashMap, sync::Arc};
 
 use alchemist_api::{
-    Color, Core, Decorated, Extension, Insets, Ornament, Picture, Plugin, Rect, Settings, WindowId,
-    WorkspaceId,
+    Color, Core, Decorated, Extension, Insets, Knob, Ornament, Picture, Plugin, Rect, Settings,
+    WindowId, WorkspaceId,
 };
 use mercurius::{
     paint::Painter,
     text::{Fonts, TextStyle},
     theme::{Rgba, Theme, ThemeSource},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-pub static PLUGIN: Plugin =
-    Plugin::new("frames", "Рамка окна с его именем, врезанным в черту").with_extension(new);
+pub static PLUGIN: Plugin = Plugin::new("frames", "Рамка окна с его именем, врезанным в черту")
+    .with_extension(new)
+    .with_knobs(KNOBS, || Settings::of(&Config::default()));
+
+/// Что меняют в приложении настроек.
+const KNOBS: &[Knob] = &[
+    Knob::toggle("title", "Имя окна", "Справа в верхней черте"),
+    Knob::toggle("tag", "Ярлык программы", "Слева в верхней черте"),
+    Knob::number(
+        "width",
+        "Толщина черты",
+        "0 — без рамки",
+        (0.0, 8.0, 1.0),
+        "px",
+    )
+    .group("размеры"),
+    Knob::number(
+        "gap",
+        "Просвет",
+        "Между окном и чертой",
+        (0.0, 24.0, 1.0),
+        "px",
+    )
+    .group("размеры"),
+    Knob::number(
+        "offset",
+        "До подписи",
+        "От угла рамки",
+        (0.0, 96.0, 2.0),
+        "px",
+    )
+    .group("размеры"),
+    Knob::number(
+        "max-label",
+        "Подпись не шире",
+        "Доля ширины окна",
+        (0.05, 1.0, 0.05),
+        "",
+    )
+    .group("размеры"),
+    Knob::color("color", "Черта", "Пусто — из темы").group("цвета"),
+    Knob::color("active-color", "Черта в фокусе", "Пусто — из темы").group("цвета"),
+    Knob::color("text", "Подпись", "Пусто — из темы").group("цвета"),
+    Knob::color("active-text", "Подпись в фокусе", "Пусто — из темы").group("цвета"),
+    Knob::color("background", "Подложка подписи", "Пусто — из темы").group("цвета"),
+];
 
 /// Поле вокруг подписи: черта до неё не доходит.
 const PAD: i32 = 8;
@@ -31,7 +75,7 @@ const PAD: i32 = 8;
 const MIN_LABEL: i32 = 24;
 
 /// Таблица `[frames]`. Цвета без своего значения — из темы.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 struct Config {
     /// Толщина черты.

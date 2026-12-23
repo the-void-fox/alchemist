@@ -19,20 +19,71 @@
 use std::time::{Duration, Instant};
 
 use alchemist_api::{
-    Button, Color, Core, Element, Extension, Input, Modifiers, Plugin, Point, Rect, Settings, Size,
-    Tween, View, WindowId, WorkspaceId,
+    Button, Color, Core, Element, Extension, Input, Knob, Modifiers, Plugin, Point, Rect, Settings,
+    Size, Tween, View, WindowId, WorkspaceId,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub static PLUGIN: Plugin = Plugin::new(
     "switcher",
     "Переключатель окон Alt+Tab: окна по тому, как давно у них был фокус",
 )
 .with_extension(new)
-.with_actions(&["switcher"]);
+.with_actions(&["switcher"])
+.with_knobs(KNOBS, || Settings::of(&Config::default()));
+
+/// Что меняют в приложении настроек.
+const KNOBS: &[Knob] = &[
+    Knob::choice(
+        "scope",
+        "Какие окна",
+        "Если сочетание не говорит само",
+        &[
+            ("все", "all"),
+            ("монитор", "monitor"),
+            ("стол", "workspace"),
+            ("программа", "app"),
+        ],
+    ),
+    Knob::number(
+        "delay",
+        "Задержка",
+        "Отпустили раньше — без миниатюр",
+        (0.0, 1000.0, 10.0),
+        "мс",
+    ),
+    Knob::number(
+        "duration",
+        "Проявление",
+        "0 — сразу",
+        (0.0, 1000.0, 10.0),
+        "мс",
+    ),
+    Knob::number("height", "Высота", "Миниатюры", (80.0, 480.0, 10.0), "px").group("размеры"),
+    Knob::number("gap", "Зазор", "Между миниатюрами", (0.0, 64.0, 2.0), "px").group("размеры"),
+    Knob::number(
+        "padding",
+        "Поля",
+        "От края подложки",
+        (0.0, 64.0, 2.0),
+        "px",
+    )
+    .group("размеры"),
+    Knob::color("backdrop", "Затемнение", "Весь монитор под переключателем").group("цвета"),
+    Knob::color("panel", "Подложка", "Под миниатюрами").group("цвета"),
+    Knob::color("ring", "Рамка выбора", "Выбранное окно").group("цвета"),
+    Knob::number(
+        "ring-width",
+        "Толщина рамки",
+        "0 — без неё",
+        (0.0, 8.0, 1.0),
+        "px",
+    )
+    .group("цвета"),
+];
 
 /// Таблица `[switcher]`.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 struct Config {
     /// Через сколько мс показать миниатюры; отпустили раньше — переключится
@@ -73,7 +124,7 @@ impl Default for Config {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 enum Scope {
     #[default]

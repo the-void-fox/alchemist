@@ -22,8 +22,8 @@ use std::{
 };
 
 use alchemist_api::{
-    Cli, Core, Extension, Fields, Opened, Place, Plugin, Settings, Size, WindowId, WindowInfo,
-    WorkspaceId,
+    Cli, Core, Extension, Fields, Knob, Opened, Place, Plugin, Settings, Size, WindowId,
+    WindowInfo, WorkspaceId,
 };
 use serde::{Deserialize, Serialize};
 use tracing::warn;
@@ -36,9 +36,19 @@ pub static PLUGIN: Plugin =
             name: "freeze",
             about: "запомненные места окон правилами [[rules]] для конфига",
             run: |_| freeze().map_err(|e| e.to_string()),
-        }]);
+        }])
+        .with_knobs(KNOBS, || Settings::of(&Config::default()));
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+/// Что меняют в приложении настроек.
+const KNOBS: &[Knob] = &[Knob::number(
+    "limit",
+    "Сколько окон",
+    "Забываются те, что дольше не трогали",
+    (0.0, 500.0, 10.0),
+    "",
+)];
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 struct Config {
     /// Сколько окон помнить; забываются те, что дольше всех не трогали.

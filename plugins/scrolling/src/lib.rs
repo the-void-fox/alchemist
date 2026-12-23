@@ -24,10 +24,10 @@
 //! колонка.
 
 use alchemist_api::{
-    Color, Command, Ctx, Direction, Edges, Hint, Layout, MIN_SIZE, Placement, Plugin, Point, Rect,
-    Response, TabBar, WindowId, WindowInfo,
+    Color, Command, Ctx, Direction, Edges, Hint, Knob, Layout, MIN_SIZE, Placement, Plugin, Point,
+    Rect, Response, Settings, TabBar, WindowId, WindowInfo,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub static PLUGIN: Plugin = Plugin::new("scrolling", "Колонки на прокручиваемой ленте, как в niri")
     .with_layout(new)
@@ -45,9 +45,62 @@ pub static PLUGIN: Plugin = Plugin::new("scrolling", "Колонки на про
         "reset-height",
         "tabbed",
         "ungroup",
-    ]);
+    ])
+    .with_knobs(KNOBS, || Settings::of(&Config::default()));
 
-#[derive(Deserialize)]
+/// Что меняют в приложении настроек.
+const KNOBS: &[Knob] = &[
+    Knob::number(
+        "gap",
+        "Зазор",
+        "Между колонками, окнами и краем",
+        (0.0, 64.0, 1.0),
+        "px",
+    ),
+    Knob::number(
+        "width",
+        "Ширина",
+        "Новой колонки, доля экрана",
+        (0.1, 1.0, 0.05),
+        "",
+    ),
+    Knob::toggle("center", "По центру", "Колонка в фокусе — посередине"),
+    Knob::toggle(
+        "center-single",
+        "Одна — по центру",
+        "Единственная колонка стола",
+    ),
+    Knob::choice(
+        "maximize",
+        "Развернуть",
+        "Что растёт: колонка или окно поверх ленты",
+        &[("колонка", "column"), ("окно", "window")],
+    ),
+    Knob::choice(
+        "column-display",
+        "Окна в колонке",
+        "Друг под другом или вкладками",
+        &[("рядом", "normal"), ("вкладки", "tabbed")],
+    )
+    .group("вкладки"),
+    Knob::number(
+        "tab-bar",
+        "Полоска",
+        "Толщина; 0 — без неё",
+        (0.0, 24.0, 1.0),
+        "px",
+    )
+    .group("вкладки"),
+    Knob::color("tab-color", "Вкладка", "").group("вкладки"),
+    Knob::color("tab-active-color", "Открытая вкладка", "").group("вкладки"),
+    Knob::color(
+        "hint-color",
+        "Подсказка",
+        "Куда встанет окно, которое тащат",
+    ),
+];
+
+#[derive(Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 struct Config {
     /// Зазор между колонками, окнами и краем экрана.
@@ -76,7 +129,7 @@ struct Config {
     hint_color: Color,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "kebab-case")]
 enum Display {
     #[default]
@@ -84,7 +137,7 @@ enum Display {
     Tabbed,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "kebab-case")]
 enum Maximize {
     #[default]
@@ -111,7 +164,8 @@ impl Default for Config {
     }
 }
 
-fn new(settings: &alchemist_api::Settings) -> Result<Box<dyn Layout>, String> {
+/// Таблица плагина, проверенная.
+fn config(settings: &Settings) -> Result<Config, String> {
     let config: Config = settings.parse()?;
     if !(0.1..=1.0).contains(&config.width) {
         return Err(format!("width = {}: нужно от 0.1 до 1.0", config.width));
@@ -143,8 +197,12 @@ fn new(settings: &alchemist_api::Settings) -> Result<Box<dyn Layout>, String> {
     if !(0..=64).contains(&config.tab_bar) {
         return Err(format!("tab-bar = {}: нужно от 0 до 64", config.tab_bar));
     }
+    Ok(config)
+}
+
+fn new(settings: &Settings) -> Result<Box<dyn Layout>, String> {
     Ok(Box::new(Scrolling {
-        config,
+        config: config(settings)?,
         columns: Vec::new(),
         active: 0,
         offset: 0,
@@ -658,6 +716,11 @@ impl Scrolling {
 }
 
 impl Layout for Scrolling {
+    fn configure(&mut self, settings: &Settings) -> Result<(), String> {
+        self.config = config(settings)?;
+        Ok(())
+    }
+
     fn add(&mut self, window: &WindowInfo, ctx: &Ctx) {
         self.sync(ctx.focused);
         let at = if self.columns.is_empty() {

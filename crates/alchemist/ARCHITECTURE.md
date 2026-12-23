@@ -175,6 +175,21 @@ smithay, и тот же трейт можно реализовать адапт�
 
 Настройки плагин читает сам: `settings.parse::<MyConfig>()` с
 `#[serde(deny_unknown_fields)]`, чтобы опечатка в конфиге была ошибкой.
+Поменялась таблица — `configure` у макета и у дополнения.
+
+Чтобы их меняли из интерфейса, плагин описывает ручки:
+
+```rust
+const KNOBS: &[Knob] = &[
+    Knob::number("gap", "Зазор", "Между окнами", (0.0, 64.0, 1.0), "px"),
+    Knob::toggle("center", "По центру", "").group("вид"),
+];
+// .with_knobs(KNOBS, || Settings::of(&Config::default()))
+```
+
+Их отдаёт `alchemist msg plugins`, а `mercurius settings` рисует, ничего не
+зная о самом плагине. Тест `knobs_match_the_plugin_table` сверяет ручки с
+таблицей.
 
 ## Анимации
 

@@ -1,10 +1,10 @@
 //! Чистая логика списков: порядок модулей панели и плагины Alchemist. Без
 //! экрана и сокета — всё проверяется тестами.
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
-use super::rows::Roles;
+use super::{knobs::KnobInfo, rows::Roles};
 
 /// Черта между группами модулей на панели.
 pub const RULE: &str = "|";
@@ -190,6 +190,13 @@ pub struct PluginInfo {
     pub layout: bool,
     #[serde(default)]
     pub extension: bool,
+    /// Что плагин даёт настроить.
+    #[serde(default, deserialize_with = "knobs")]
+    pub knobs: Vec<KnobInfo>,
+}
+
+fn knobs<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<KnobInfo>, D::Error> {
+    Vec::deserialize(d).map(super::knobs::parse)
 }
 
 impl PluginInfo {
@@ -338,6 +345,7 @@ mod tests {
             enabled,
             layout,
             extension: !layout,
+            knobs: Vec::new(),
         }
     }
 

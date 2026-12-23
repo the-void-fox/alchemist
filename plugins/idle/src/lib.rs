@@ -7,15 +7,39 @@
 
 use std::time::Duration;
 
-use alchemist_api::{Core, Extension, Plugin, Settings};
-use serde::Deserialize;
+use alchemist_api::{Core, Extension, Knob, Plugin, Settings};
+use serde::{Deserialize, Serialize};
 use tracing::info;
 
 pub static PLUGIN: Plugin = Plugin::new("idle", "Блокировка и мониторы по бездействию")
     .with_extension(new)
-    .with_actions(&["lock"]);
+    .with_actions(&["lock"])
+    .with_knobs(KNOBS, || Settings::of(&Config::default()));
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+/// Что меняют в приложении настроек.
+const KNOBS: &[Knob] = &[
+    Knob::number(
+        "lock",
+        "Блокировка",
+        "Через сколько; 0 — никогда",
+        (0.0, 3600.0, 30.0),
+        "с",
+    ),
+    Knob::number(
+        "screen-off",
+        "Погасить мониторы",
+        "Через сколько; 0 — никогда",
+        (0.0, 3600.0, 30.0),
+        "с",
+    ),
+    Knob::text(
+        "lock-command",
+        "Чем блокировать",
+        "Команда; применить — Enter",
+    ),
+];
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 struct Config {
     /// Секунды до блокировки; 0 — не блокировать.

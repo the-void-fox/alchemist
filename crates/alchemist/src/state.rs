@@ -869,6 +869,7 @@ impl Alchemist {
         let new = &self.config_table;
         let changed = |key: &str| old.get(key) != new.get(key);
         let plugins_changed = changed("plugins");
+        let mut relayout = false;
         let input =
             |table: &toml::Table, key: &str| table.get("input").and_then(|i| i.get(key)).cloned();
         let input_changed = |key: &str| input(&old, key) != input(new, key);
@@ -929,6 +930,34 @@ impl Alchemist {
         }
         self.render.direct_scanout = config.render.direct_scanout;
         self.render.hidden_frames = config.render.hidden_frames;
+        // Таблицы макетов: и столам, где макет уже стоит, и будущим.
+        for name in self.registry.layouts() {
+            if !later.iter().any(|key| key == name) {
+                continue;
+            }
+            // Плагин бывает и макетом, и дополнением: тогда ключ уберёт он.
+            if !self.extensions.iter().any(|l| l.plugin == name) {
+                later.retain(|key| key != name);
+            }
+            let table = match self.config_table.get(name) {
+                Some(toml::Value::Table(table)) => table.clone(),
+                _ => toml::Table::new(),
+            };
+            match self.registry.set_layout_table(name, table) {
+                Ok(settings) => {
+                    for ws in &mut self.workspaces {
+                        if let Err(e) = ws.configure_layout(name, settings) {
+                            warn!("[{name}] не применено: {e}");
+                        }
+                    }
+                    relayout = true;
+                }
+                Err(e) => warn!("[{name}] не применено: {e:#}"),
+            }
+        }
+        if relayout {
+            self.relayout();
+        }
         // Таблицы дополнений — на ходу: их принимает само дополнение.
         let extended: Vec<&'static str> = self.extensions.iter().map(|l| l.plugin).collect();
         for plugin in extended {

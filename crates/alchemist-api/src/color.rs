@@ -2,7 +2,7 @@
 
 use std::{fmt, str::FromStr};
 
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// Цвет RGBA, каждая составляющая от 0 до 1, прозрачность не умножена.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -51,6 +51,12 @@ impl<'de> Deserialize<'de> for Color {
         String::deserialize(d)?
             .parse()
             .map_err(serde::de::Error::custom)
+    }
+}
+
+impl Serialize for Color {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(self)
     }
 }
 

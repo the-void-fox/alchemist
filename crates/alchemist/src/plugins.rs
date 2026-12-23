@@ -285,6 +285,22 @@ impl Registry {
         self.plugins.iter().any(|p| p.commands().contains(&name))
     }
 
+    /// Новая таблица макета `name`. Негодная — ошибка, и всё как было.
+    pub fn set_layout_table(
+        &mut self,
+        name: &'static str,
+        table: toml::Table,
+    ) -> Result<&Settings> {
+        let old = self.settings.insert(name, Settings::new(table));
+        if let Err(e) = self.new_layout(name) {
+            if let Some(old) = old {
+                self.settings.insert(name, old);
+            }
+            return Err(e);
+        }
+        Ok(&self.settings[name])
+    }
+
     pub fn new_layout(&self, name: &str) -> Result<Box<dyn Layout>> {
         self.check_layout(name)?;
         let plugin = self
@@ -352,6 +368,8 @@ impl Registry {
 
 #[cfg(test)]
 mod tests {
+    use alchemist_api::{Kind, Settings};
+
     use super::{built, diff, missing};
 
     #[test]
@@ -363,6 +381,68 @@ mod tests {
         assert_eq!(removed, ["special"]);
         assert_eq!(added, ["tiling"]);
         assert_eq!(diff(&["a"], &["a"]), (vec![], vec![]));
+    }
+
+    /// Ручки сходятся с таблицей плагина: ключ есть (или его задают темой),
+    /// значение по умолчанию подходит, а сама таблица разбирается.
+    #[test]
+    fn knobs_match_the_plugin_table() {
+        for p in built() {
+            let defaults = p.defaults();
+            let mut seen = Vec::new();
+            for knob in p.knobs() {
+                assert!(
+                    !seen.contains(&knob.key),
+                    "{}.{} дважды",
+                    p.name(),
+                    knob.key
+                );
+                seen.push(knob.key);
+                if let Kind::Number { min, max, step, .. } = knob.kind {
+                    assert!(min < max && step > 0.0, "{}.{}", p.name(), knob.key);
+                }
+                match knob.read(&defaults) {
+                    Some(value) => knob.check(value).unwrap(),
+                    None => {
+                        // Нет по умолчанию — значит, цвет берут из темы. Но
+                        // ключ настоящий: плагин с ним создаётся.
+                        assert_eq!(knob.kind, Kind::Color, "{}.{}", p.name(), knob.key);
+                        let table = format!("{} = \"#102030\"", knob.key);
+                        let own = Settings::new(toml::from_str(&table).unwrap());
+                        assert!((p.extension().unwrap())(&own).is_ok(), "{table}");
+                    }
+                }
+            }
+            if let Some(layout) = p.layout() {
+                assert!(layout(&defaults).is_ok(), "{}", p.name());
+            }
+        }
+    }
+
+    /// Новая таблица доходит до макета, а негодная ничего не портит.
+    #[cfg(feature = "tiling")]
+    #[test]
+    fn layout_table_changes_live() {
+        use alchemist_api::{Ctx, Rect, Size, WindowId, WindowInfo};
+        let config: super::Config = toml::from_str(include_str!("../config.toml")).unwrap();
+        let mut registry = super::Registry::load(&config).unwrap();
+        let mut layout = registry.new_layout("tiling").unwrap();
+        let size = |_: WindowId| Size::new(100, 100);
+        let ctx = Ctx::new(Rect::new(0, 0, 1000, 800), None, &size);
+        layout.add(&WindowInfo::new(WindowId(1)), &ctx);
+        assert_eq!(layout.arrange(&ctx)[0].loc.x, 8);
+
+        let table = |text: &str| toml::from_str::<toml::Table>(text).unwrap();
+        let settings = registry.set_layout_table("tiling", table("gap = 40"));
+        layout.configure(settings.unwrap()).unwrap();
+        assert_eq!(layout.arrange(&ctx)[0].loc.x, 40);
+
+        assert!(
+            registry
+                .set_layout_table("tiling", table("ratio = 5"))
+                .is_err()
+        );
+        assert!(registry.new_layout("tiling").is_ok());
     }
 
     /// Каждый плагин из `plugins/` — либо в сборке, либо в списке

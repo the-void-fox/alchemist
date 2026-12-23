@@ -26,20 +26,76 @@ use std::{
 };
 
 use alchemist_api::{
-    Button, Color, Core, Element, Extension, Input, Plugin, Point, Rect, Settings, Size, Tween,
-    View, WindowId, WorkspaceId, map_rect,
+    Button, Color, Core, Element, Extension, Input, Knob, Plugin, Point, Rect, Settings, Size,
+    Tween, View, WindowId, WorkspaceId, map_rect,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub static PLUGIN: Plugin = Plugin::new(
     "overview",
     "Обзор: столы монитора уменьшены, окно можно выбрать или перенести",
 )
 .with_extension(new)
-.with_actions(&["overview"]);
+.with_actions(&["overview"])
+.with_knobs(KNOBS, || Settings::of(&Config::default()));
+
+/// Что меняют в приложении настроек.
+const KNOBS: &[Knob] = &[
+    Knob::number(
+        "zoom",
+        "Масштаб",
+        "Во сколько раз уменьшен стол",
+        (0.2, 0.9, 0.05),
+        "",
+    ),
+    Knob::number("gap", "Зазор", "Между столами", (0.0, 96.0, 4.0), "px"),
+    Knob::number(
+        "duration",
+        "Длительность",
+        "Открыть и закрыть; 0 — сразу",
+        (0.0, 1000.0, 10.0),
+        "мс",
+    ),
+    Knob::choice(
+        "show",
+        "Столы",
+        "Какие видны",
+        &[("занятые", "occupied"), ("все", "all")],
+    ),
+    Knob::choice(
+        "wallpaper",
+        "Обои",
+        "На каждом столе или под всеми",
+        &[
+            ("на столе", "workspace"),
+            ("позади", "backdrop"),
+            ("нет", "none"),
+        ],
+    )
+    .group("обои"),
+    Knob::number(
+        "dim",
+        "Затемнение",
+        "Для обоев позади столов",
+        (0.0, 1.0, 0.05),
+        "",
+    )
+    .group("обои"),
+    Knob::color("backdrop", "Фон", "Вокруг столов").group("цвета"),
+    Knob::color("card", "Стол", "Там, где нет окон и обоев").group("цвета"),
+    Knob::color("ring", "Рамка выбора", "Окно под курсором").group("цвета"),
+    Knob::number(
+        "ring-width",
+        "Толщина рамки",
+        "0 — без неё",
+        (0.0, 8.0, 1.0),
+        "px",
+    )
+    .group("цвета"),
+];
 
 /// Таблица `[overview]`.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 struct Config {
     /// Во сколько раз уменьшен стол.
@@ -64,7 +120,7 @@ struct Config {
     show: Show,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 enum Wallpaper {
     /// На каждом столе: уменьшаются вместе с ним.
@@ -76,7 +132,7 @@ enum Wallpaper {
     None,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 enum Show {
     /// С окнами, открытый и первый пустой после них.

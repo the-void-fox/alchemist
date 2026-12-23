@@ -37,10 +37,10 @@ use std::{
     },
 };
 
-use alchemist_api::WindowId;
+use alchemist_api::{Plugin, Settings, WindowId};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use smithay::reexports::calloop::{
     LoopHandle,
     channel::{self, Event as ChannelEvent},
@@ -170,6 +170,10 @@ pub struct PluginState {
     pub extension: bool,
     /// Действия для `[binds]`.
     pub actions: Vec<String>,
+    /// Ручки (`alchemist_api::Knob`): описание, `default` — что в плагине,
+    /// `config` — что задано в файлах конфига, без Соли.
+    #[serde(default)]
+    pub knobs: Vec<Value>,
 }
 
 /// Анимации для `alchemist msg animations` и раздела «Анимации» в
@@ -602,6 +606,8 @@ impl Alchemist {
 
     fn plugin_states(&self) -> Vec<PluginState> {
         let enabled = self.registry.plugins();
+        let files = self.config_source.load_files().ok();
+        let files = files.map(|(config, _)| config.plugin_settings);
         let built = crate::plugins::built().into_iter().map(|p| PluginState {
             name: p.name().into(),
             about: p.about().into(),
@@ -610,6 +616,7 @@ impl Alchemist {
             layout: p.layout().is_some(),
             extension: p.extension().is_some(),
             actions: p.actions().iter().map(|a| a.to_string()).collect(),
+            knobs: knob_states(p, files.as_ref().and_then(|f| f.get(p.name()))),
         });
         let missing = crate::plugins::missing()
             .into_iter()
@@ -621,6 +628,7 @@ impl Alchemist {
                 layout: false,
                 extension: false,
                 actions: Vec::new(),
+                knobs: Vec::new(),
             });
         built.chain(missing).collect()
     }
@@ -802,6 +810,24 @@ fn animation_line(layer: &AnimationLayer) -> String {
         line.push_str(&format!("  ×{slowdown}"));
     }
     line
+}
+
+/// Ручки плагина для настроек; `config` — его таблица в файлах.
+fn knob_states(plugin: &Plugin, config: Option<&toml::Value>) -> Vec<Value> {
+    let defaults = plugin.defaults();
+    let config = config.and_then(|c| c.as_table()).cloned();
+    let config = Settings::new(config.unwrap_or_default());
+    (plugin.knobs().iter())
+        .map(|knob| {
+            let mut state = json!(knob);
+            for (name, table) in [("default", &defaults), ("config", &config)] {
+                if let Some(value) = knob.read(table) {
+                    state[name] = json!(value);
+                }
+            }
+            state
+        })
+        .collect()
 }
 
 fn plugin_line(p: &PluginState, width: usize) -> String {
@@ -1095,6 +1121,7 @@ mod tests {
             layout: true,
             extension: false,
             actions: Vec::new(),
+            knobs: Vec::new(),
         };
         assert_eq!(
             plugin_line(&p, 10),
@@ -1110,6 +1137,7 @@ mod tests {
             layout: false,
             extension: false,
             actions: Vec::new(),
+            knobs: Vec::new(),
         };
         assert_eq!(plugin_line(&missing, 3), "pin  не собран");
     }

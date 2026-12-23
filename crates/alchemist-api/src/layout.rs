@@ -1,4 +1,4 @@
-use crate::{Color, Direction, Edges, Point, Rect, Size};
+use crate::{Color, Direction, Edges, Point, Rect, Settings, Size};
 
 /// Номер окна. Ядро выдаёт его один раз и больше не повторяет.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -159,6 +159,12 @@ pub enum Response {
 /// У каждого стола свой экземпляр. Ядро зовёт `arrange` после любого
 /// изменения и ставит окна туда, куда он скажет.
 pub trait Layout {
+    /// Таблица плагина в конфиге поменялась на ходу; следом ядро позовёт
+    /// `arrange`. `Err` — оставить прежние настройки.
+    fn configure(&mut self, _settings: &Settings) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Новое окно. В `ctx.focused` — окно, которое было в фокусе до него;
     /// рядом с ним макеты обычно и ставят новое.
     fn add(&mut self, window: &WindowInfo, ctx: &Ctx);
