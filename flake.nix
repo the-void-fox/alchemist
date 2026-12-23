@@ -130,14 +130,14 @@
         assert nixpkgs.lib.assertMsg (missing == [ ]) "checks.scripts: не найдены ${toString missing}";
         pkgs.linkFarmFromDrvs "alchemist-scripts" found;
       shellTests = pkgs.runCommand "alchemist-shell-tests" {
-        nativeBuildInputs = [ pkgs.bash pkgs.coreutils pkgs.diffutils pkgs.findutils pkgs.gawk pkgs.git pkgs.gnugrep pkgs.gnused pkgs.gnutar pkgs.jq pkgs.python3 pkgs.shellcheck ];
+        nativeBuildInputs = [ pkgs.bash pkgs.coreutils pkgs.diffutils pkgs.findutils pkgs.gawk pkgs.git pkgs.gnugrep pkgs.gnused pkgs.gnutar pkgs.jq pkgs.python3 pkgs.shellcheck pkgs.util-linux ];
       } ''
         cp -R ${self}/modules ${self}/tests ${self}/pkgs .
         chmod -R u+w modules tests pkgs
-        for script in modules/security/tools/luks-header-backup.sh modules/security/tools/secureboot-backup.sh modules/apps/votv/votv.sh modules/desktop/desktop-env.sh modules/shell/bash-theme.sh modules/system/rebuild/rebuild.sh modules/system/rebuild/ui.sh pkgs/hydra.update.sh; do
+        for script in modules/security/tools/luks-header-backup.sh modules/security/tools/secureboot-backup.sh modules/apps/votv/votv.sh modules/desktop/desktop-env.sh modules/shell/bash-theme.sh modules/system/rebuild/rebuild.sh modules/system/rebuild/window.sh modules/system/rebuild/ui.sh pkgs/hydra.update.sh; do
           bash -n "$script"
         done
-        shellcheck -s bash --severity=error pkgs/hydra.update.sh modules/security/tools/luks-header-backup.sh modules/security/tools/secureboot-backup.sh modules/apps/votv/votv.sh modules/desktop/desktop-env.sh modules/shell/bash-theme.sh modules/system/rebuild/rebuild.sh modules/system/rebuild/ui.sh
+        shellcheck -s bash --severity=error pkgs/hydra.update.sh modules/security/tools/luks-header-backup.sh modules/security/tools/secureboot-backup.sh modules/apps/votv/votv.sh modules/desktop/desktop-env.sh modules/shell/bash-theme.sh modules/system/rebuild/rebuild.sh modules/system/rebuild/window.sh modules/system/rebuild/ui.sh
         echo "Shell test effective UID: $EUID"
         for test in rebuild desktop-env luks-header-backup votv today; do
           echo "Running $test tests"

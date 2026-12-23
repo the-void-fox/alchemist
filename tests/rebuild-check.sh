@@ -80,7 +80,7 @@ chmod +x "$tmp/bin/"*
 export PATH="$tmp/bin:$PATH" FLAKE="$tmp/flake" HOST=test CALLS="$tmp/calls" SNAPSHOT_REPORT="$tmp/snapshot"
 run() {
   : > "$CALLS"
-  bash -euo pipefail -c 'declare -A LOCAL_INPUTS=(); COMMIT_PATHS=(); ui=$1; script=$2; shift 2; source "$ui"; source "$script"' \
+  bash -euo pipefail -c 'declare -A LOCAL_INPUTS=(); COMMIT_PATHS=(); ui=$1; script=$2; shift 2; source "$ui"; source "${script%/*}/window.sh"; source "$script"' \
     _ "$root/modules/system/rebuild/ui.sh" "$root/modules/system/rebuild/rebuild.sh" "$@" > "$tmp/out" 2>&1
 }
 assert_unchanged() {
@@ -163,4 +163,45 @@ run build --update
 grep -q 'Не обновился broken.update.sh' "$tmp/out"
 grep -q '^nixos-rebuild build ' "$CALLS"
 rm -r "$tmp/flake/pkgs"
+# Из окна настроек: отдельный процесс, шаги в журнале, пароль — после сборки.
+export XDG_RUNTIME_DIR=$tmp/run ASKPASS=/askpass REBUILD_SELF=$tmp/self
+mkdir "$tmp/run"
+cat > "$REBUILD_SELF" <<EOF_SELF
+set -euo pipefail
+declare -A LOCAL_INPUTS=(); COMMIT_PATHS=()
+source "$root/modules/system/rebuild/ui.sh"
+source "$root/modules/system/rebuild/window.sh"
+source "$root/modules/system/rebuild/rebuild.sh"
+EOF_SELF
+window() { bash "$REBUILD_SELF" "$@" > "$tmp/out" 2>&1; }
+steps() { tr -d '\r' < "$tmp/out" | grep '^::' | tr '\n' ' '; }
+status=0; window --follow || status=$?
+[[ $status == 3 ]]
+: > "$CALLS"
+window --window switch
+[[ $(steps) == '::phase build ::phase password ::phase apply ::exit 0 ' ]]
+[[ $(cut -d' ' -f1,2 "$CALLS" | tr '\n' ' ') == 'nix build sudo -A nixos-rebuild switch ' ]]
+# Кончилась — следить не за чем; пароль не нужен, если сборка упала.
+status=0; window --follow || status=$?
+[[ $status == 3 ]]
+: > "$CALLS"
+SCENARIO=error window --window switch
+[[ $(steps) == '::phase build ::exit 1 ' ]]
+if grep -q '^sudo\|^nixos-rebuild' "$CALLS"; then echo 'упавшая сборка дошла до sudo' >&2; exit 1; fi
+if window --stop; then echo 'остановлено то, что не идёт' >&2; exit 1; fi
+# Идёт сборка: вторая не начинается, --stop прерывает, снимок убран.
+printf '#!%s\np=${3#path:}; printf "snapshot %%s\\n" "${p%%%%#*}" >> "$CALLS"; sleep 20\n' "$BASH" > "$tmp/bin/nix"
+: > "$CALLS"
+bash "$REBUILD_SELF" --window switch > "$tmp/first" 2>&1 &
+first=$!
+for _ in {1..50}; do [[ -s $CALLS ]] && break; sleep 0.1; done
+bash "$REBUILD_SELF" --window switch > "$tmp/second" 2>&1 &
+second=$!
+sleep 0.5
+window --stop
+wait "$first" "$second"
+[[ $(wc -l < "$CALLS") == 1 ]]
+for out in first second; do grep -q '^::exit 143' "$tmp/$out"; done
+[[ ! -e $(sed -n "s/^snapshot //p" "$CALLS") ]]
+if grep -q 'phase apply' "$tmp/first"; then echo 'прерванное применяется' >&2; exit 1; fi
 echo 'rebuild: все тесты пройдены'

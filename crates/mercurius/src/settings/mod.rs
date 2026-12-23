@@ -12,6 +12,8 @@ mod lists;
 mod model;
 mod motion;
 mod motion_view;
+#[cfg(feature = "settings-rebuild")]
+mod rebuild;
 mod rows;
 mod widgets;
 
@@ -127,6 +129,8 @@ struct Settings {
     /// Соль опций NixOS и какие из них можно менять.
     system: Option<sal::Values>,
     system_knobs: Option<Vec<knobs::KnobInfo>>,
+    #[cfg(feature = "settings-rebuild")]
+    rebuild: rebuild::State,
     plugins: Plugins,
     animations: animations::State,
     /// Что ползунок записал последним: чтобы не писать одно и то же.
@@ -242,6 +246,8 @@ impl Settings {
                 .inspect_err(|e| tracing::warn!("Соль системы: {e}"))
                 .ok(),
             system_knobs: knobs::system(),
+            #[cfg(feature = "settings-rebuild")]
+            rebuild: rebuild::State::new(),
             plugins: Plugins::Idle,
             animations: animations::State::default(),
             slid: HashMap::new(),
@@ -1494,6 +1500,8 @@ impl Program for Settings {
                     (self.open_plugin.as_deref() != Some(name)).then(|| name.to_owned());
                 true
             }
+            #[cfg(feature = "settings-rebuild")]
+            (id, Response::Clicked) if id.starts_with("rebuild:") => self.rebuild_click(shell, id),
             (id, Response::Clicked) if id.starts_with(knobs::FOLD) => {
                 let group = &id[knobs::FOLD.len()..];
                 if !self.unfolded.remove(group) {
@@ -1512,6 +1520,10 @@ impl Program for Settings {
                 if let Some(section) = Section::from_id(&id["nav:".len()..]) {
                     self.new_page(shell, surface);
                     self.section = section;
+                    #[cfg(feature = "settings-rebuild")]
+                    if section == Section::System {
+                        self.rebuild_attach(shell);
+                    }
                     if section == Section::Plugins && matches!(self.plugins, Plugins::Idle) {
                         self.fetch_plugins(shell, None);
                     }
@@ -1576,6 +1588,11 @@ impl Program for Settings {
     }
 
     fn message(&mut self, shell: &mut Shell, message: Box<dyn std::any::Any + Send>) {
+        #[cfg(feature = "settings-rebuild")]
+        let message = match message.downcast::<rebuild::Reply>() {
+            Ok(reply) => return self.rebuild_reply(shell, *reply),
+            Err(message) => message,
+        };
         match message.downcast::<PluginsReply>() {
             Ok(reply) => {
                 self.plugins = match reply.0 {

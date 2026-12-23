@@ -285,6 +285,8 @@ fn target(id: &str) -> Option<(&str, &str)> {
 impl Settings {
     /// Раздел «Система».
     pub(super) fn system_view(&self, ui: &mut Ui, snap: &Snapshot) {
+        #[cfg(feature = "settings-rebuild")]
+        self.rebuild_view(ui, snap);
         match self.system_knobs.as_deref() {
             Some(knobs) if !knobs.is_empty() => {
                 let inside = Group::column().shrinkable().gap(0.0);
@@ -295,6 +297,14 @@ impl Settings {
                 ui.push(Label::new("system:none", text).faint().shrink());
             }
         }
+    }
+
+    /// Сколько выбранного ещё не в системе.
+    #[cfg(feature = "settings-rebuild")]
+    pub(super) fn waiting_knobs(&self, snap: &Snapshot) -> usize {
+        (self.system_knobs.iter().flatten())
+            .filter(|k| k.waits(k.salted(snap.system.as_ref(), SYSTEM).or(k.base())))
+            .count()
     }
 
     /// Всё, что выбрано в «Системе», — как в конфиге.

@@ -74,7 +74,7 @@ const ALCHEMIST: [(&str, &str, Figure); 7] = [
     ("overlay", "Спецстол", Figure::Fade),
 ];
 
-const MERCURIUS: [(&str, &str, Figure); 31] = [
+const MERCURIUS: [(&str, &str, Figure); 32] = [
     (DEFAULT, "Общее", Figure::Move),
     ("button", "Кнопка", Figure::Fade),
     ("slider.move", "Ползунок", Figure::Move),
@@ -103,6 +103,7 @@ const MERCURIUS: [(&str, &str, Figure); 31] = [
     ("center.open", "Центр уведомлений", Figure::Appear),
     ("center.close", "Центр · закрытие", Figure::Vanish),
     ("osd.open", "Громкость и яркость", Figure::Appear),
+    ("askpass.open", "Окно пароля", Figure::Appear),
     ("meter.move", "Громкость · шкала", Figure::Move),
     ("lock.enter", "Блокировка · появление", Figure::Fade),
     ("lock.leave", "Блокировка · уход", Figure::Vanish),

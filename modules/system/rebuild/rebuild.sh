@@ -16,6 +16,8 @@ ${c_info}  rebuild [switch|boot|test|build] [параметры]${c_off}
         --no-commit      не коммитить, даже если включён autoCommit
     -h, --help           эта справка
 
+    rebuild --window …   то же без терминала: так собирает окно настроек
+
 ${c_dim}  По умолчанию коммитов нет. Git-индекс не меняется автоматически.
   Локальные копии (custom.rebuild.localInputs): ${!LOCAL_INPUTS[*]}${c_off}
 
@@ -217,7 +219,20 @@ if $heavy; then
   warn "⚡ --heavy: одна сборка на $cores ядер"
 fi
 
-if [[ $mode != build ]]; then
+window_phase build
+if [[ ${REBUILD_WINDOW:-} == inside && $mode != build ]]; then
+  # Из окна сначала собираем: паролю незачем ждать сборку, а прервать её
+  # можно, пока ничего не применяется.
+  info "🔨 Собираю систему"
+  build=(--no-link "path:$snapshot_root#nixosConfigurations.$HOST.config.system.build.toplevel")
+  for name in "${locals[@]}"; do build+=(--override-input "$name" "git+file://${LOCAL_INPUTS[$name]}"); done
+  if $heavy; then build+=(--cores "$cores" --max-jobs 1); fi
+  nix build "${build[@]}" || fail "Сборка упала. Система прежняя."
+  window_phase password
+  sudo -A -v -p "Применить новую систему" || fail "Без пароля систему не применить: она прежняя."
+  window_phase apply
+  args+=(--sudo)
+elif [[ $mode != build ]]; then
   args+=(--sudo)
   sudo -v || fail "Без sudo систему не применить."
   while sleep 60; do sudo -n -v 2>/dev/null || exit; done &
