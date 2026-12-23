@@ -245,6 +245,17 @@ check_kernel_update() {
   fi
 }
 
+# Пакеты системы старше заданного (custom.updates.remind). Возраст — по дате
+# nixpkgs, с которой собрана система: в сеть за этим не ходим.
+check_updates() {
+  local limit=${REMIND_DAYS:-0} age
+  ((limit > 0 && ${PACKAGES_DATE:-0} > 0)) || return 0
+  age=$((($(date +%s) - PACKAGES_DATE) / 86400))
+  if ((age >= limit)); then
+    note "Пакеты от $(day_month "$PACKAGES_DATE") ($age д назад) — обновить: update"
+  fi
+}
+
 # ── О машине ────────────────────────────────────────────────────────────────
 
 gather_facts() {
@@ -376,6 +387,7 @@ check_space
 check_usb2
 check_boot
 check_kernel_update
+check_updates
 
 if [[ ${1:-} == --check ]]; then
   exit $((${#p_what[@]} > 0))

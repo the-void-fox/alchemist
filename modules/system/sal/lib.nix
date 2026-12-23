@@ -100,6 +100,8 @@ rec {
   # option — опция под custom; kind, group и остальное — как у Knob плагинов
   # Alchemist (crates/alchemist-api). Выбор лежит в sal/system.nix под теми же
   # путями и действует после rebuild; что модуль умеет сразу — его дело.
+  # У выбора и строки null опции — это "": в интерфейсе у него своя подпись,
+  # а пустых значений ручки не понимают.
   # Защиту (USBGuard, Secure Boot, подписи модулей) сюда не выносить: файл
   # Соли пишет любая программа пользователя.
   system =
@@ -108,6 +110,9 @@ rec {
     let
       values = config.custom.sal.values.system or { };
       path = knob: lib.splitString "." knob.option;
+      nullable = knob: knob.kind ? choice || knob.kind == "text";
+      show = knob: value: if value == null && nullable knob then "" else value;
+      take = knob: value: if value == "" && nullable knob then null else value;
       describe =
         knob:
         let
@@ -118,11 +123,10 @@ rec {
           inherit group;
           key = knob.option;
           help = "";
-          default = option.default or null;
-          config = if pinned then option.value else null;
-          active = option.value;
-          lock =
-            if pinned then relative (builtins.head option.definitionsWithLocations).file else null;
+          default = show knob (option.default or null);
+          config = if pinned then show knob option.value else null;
+          active = show knob option.value;
+          lock = if pinned then relative (builtins.head option.definitionsWithLocations).file else null;
         }
         // lib.optionalAttrs (knob ? needs) {
           needs-active = lib.getAttrFromPath (lib.splitString "." knob.needs) config.custom;
@@ -137,7 +141,7 @@ rec {
           knob:
           lib.setAttrByPath (path knob) (
             lib.mkIf (lib.hasAttrByPath (path knob) values) (
-              lib.mkOverride priority (lib.getAttrFromPath (path knob) values)
+              lib.mkOverride priority (take knob (lib.getAttrFromPath (path knob) values))
             )
           )
         ) knobs

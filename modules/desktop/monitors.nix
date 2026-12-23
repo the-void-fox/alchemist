@@ -5,6 +5,7 @@
 
 let
   inherit (lib) mkOption types;
+  sal = import ../system/sal/lib.nix { inherit lib; };
   known = lib.attrNames config.custom.desktop.monitors;
 
   # Кто ещё называет мониторы по имени. Опечатка в имени ничего не ломает —
@@ -85,8 +86,40 @@ let
       };
     }
   );
+
+  # Где открыть окно — в «Системе» настроек: известные мониторы и вариант
+  # без монитора. Таблица пуста — имя вписывают сами.
+  place = option: name: help: none: {
+    inherit option name help;
+    kind =
+      if known == [ ] then
+        "text"
+      else
+        {
+          choice = [
+            none
+          ]
+          ++ map (m: [
+            m
+            m
+          ]) known;
+        };
+  };
 in
 {
+  imports = [
+    (sal.system "окна при входе" [
+      (place "today.monitor" "Сводка today" "Монитор, где она открывается" [
+        "где фокус"
+        ""
+      ])
+      (place "news.monitor" "Новости" "Монитор, где они открываются" [
+        "не открывать"
+        ""
+      ])
+    ])
+  ];
+
   options.custom.desktop.monitors = mkOption {
     type = types.attrsOf monitor;
     default = { };

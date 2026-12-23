@@ -3,6 +3,14 @@
   shell.theme = "nixi";
   # Перекрыто строкой конфига: она сильнее Соли.
   today.autostart = "off";
+  # null опции в интерфейсе — "".
+  today.monitor = "DP-1";
+  news.monitor = "";
+  news.feeds = [
+    "LOR"
+    "OpenNET"
+  ];
+  updates.keep = 30;
   # Категория программ и программа в ней.
   apps.tools.enable = true;
   apps.tools.htop.enable = false;

@@ -4,6 +4,7 @@
 { config, lib, ... }:
 
 let
+  sal = import ../sal/lib.nix { inherit lib; };
   cfg = config.custom.news;
   look = config.custom.voiddash.look.news;
 
@@ -15,7 +16,7 @@ let
   # даёт 40 статей за сутки, а 3DNews пишет по 15 новостей в день только про
   # софт. OpenNET и LOR — без предела: у них 2–6 новостей в день, и это всё
   # важное про Linux и свободный софт.
-  feeds = [
+  known = [
     {
       name = "OpenNET";
       url = "https://www.opennet.ru/opennews/opennews_all_utf.rss";
@@ -35,10 +36,32 @@ let
       limit = 8;
     }
   ];
+  names = map (feed: feed.name) known;
 in
 {
+  imports = [
+    (sal.system "новости" [
+      {
+        option = "news.feeds";
+        name = "Ленты";
+        help = "Откуда новости за сутки";
+        kind.flags = map (name: [
+          name
+          name
+        ]) names;
+        min = 1;
+      }
+    ])
+  ];
+
+  options.custom.news.feeds = lib.mkOption {
+    type = lib.types.nonEmptyListOf (lib.types.enum names);
+    default = names;
+    description = "Какие ленты читает окно новостей.";
+  };
+
   options.custom.news.monitor = lib.mkOption {
-    type = lib.types.nullOr lib.types.str;
+    type = lib.types.nullOr (lib.types.strMatching "[A-Za-z0-9-]+");
     default = null;
     example = "HDMI-A-2";
     description = ''
@@ -56,7 +79,7 @@ in
       {
         type = "rss";
         inherit (look) title loading empty;
-        inherit feeds;
+        feeds = lib.filter (feed: lib.elem feed.name cfg.feeds) known;
         hours = 24;
         refresh = 1800; # раз в полчаса: окно висит весь день
         preview = 6; # строк под текст выбранной новости
