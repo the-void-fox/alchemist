@@ -13,6 +13,7 @@
 //! где круг — из настроек обоев (`wallpaper.toml`), чтобы он стоял там же.
 
 mod auth;
+mod build;
 mod day;
 mod field;
 #[cfg(not(feature = "lock-fake-auth"))]
@@ -531,6 +532,7 @@ impl Program for Locker {
         if self.leaving {
             return true;
         }
+        self.state.borrow_mut().build.hurry(shell.now());
         self.key_field(shell, key);
         self.redraw(shell);
         true

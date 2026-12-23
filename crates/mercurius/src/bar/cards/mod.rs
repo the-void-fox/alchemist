@@ -349,8 +349,7 @@ impl Bar {
         let Some(facts) = &open.facts else { return };
         let (mut ui, size) = self.card_ui(shell, facts.as_ref());
         let motion = shell.theme().motion("menu", "open", &open.module);
-        ui.set_revealed(0.0);
-        ui.reveal(1.0, self.menu_rise(), &motion, shell.now());
+        ui.appear("menu", None, self.menu_rise(), &motion, shell.now());
         let (side, gap) = if self.config.position == Position::Bottom {
             (Side::Above, -MENU_GAP)
         } else {

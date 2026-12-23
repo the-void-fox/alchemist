@@ -4,11 +4,11 @@ use std::{any::Any, time::Duration};
 
 use accesskit::{Node, Role};
 use parley::Layout;
-use vello_cpu::kurbo::Rect;
+use vello_cpu::kurbo::{Point, Rect, Vec2};
 
 use crate::{
     paint::Painter,
-    text::TextStyle,
+    text::{TextStyle, ink_bounds},
     theme::Rgba,
     widget::{Cx, Grow, Input, Response, Widget, bounds},
 };
@@ -169,6 +169,13 @@ impl Widget for Label {
         } else {
             painter.text(layout, rect.x0, y);
         }
+    }
+    fn pivot(&self, rect: Rect) -> Point {
+        let ink = self.layout.as_ref().and_then(|layout| {
+            let y = rect.y0 + (rect.height() - f64::from(layout.height())) / 2.0;
+            Some(ink_bounds(layout)? + Vec2::new(rect.x0, y))
+        });
+        ink.unwrap_or(rect).center()
     }
     fn tracks_motion(&self) -> bool {
         false

@@ -431,6 +431,9 @@ impl Widget for StageCard {
         }
         click(&mut self.hover, cx, rect, input)
     }
+    fn supports(&self, rect: Rect) -> Vec<Rect> {
+        vec![rect]
+    }
     fn animating(&mut self, now: Duration) -> bool {
         self.hover.moving(now)
     }

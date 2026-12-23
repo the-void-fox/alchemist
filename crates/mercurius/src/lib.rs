@@ -3,6 +3,8 @@
 
 pub mod config;
 mod config_error;
+#[cfg(feature = "construct")]
+pub mod construct;
 pub mod dnd;
 pub mod icons;
 pub mod layout;

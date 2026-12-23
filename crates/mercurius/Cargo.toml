@@ -68,6 +68,7 @@ default = [
     "lock",
     "lock-media",
     "config-notify",
+    "construct",
 ]
 # Лаунчер (mercurius launcher) и его источники.
 launcher = []
@@ -128,6 +129,9 @@ lock-media = ["lock", "dep:zbus"]
 # Только для живой проверки: подставной пароль «alchemist» вместо PAM. В
 # пакет Nix и в default не входит.
 lock-fake-auth = ["lock"]
+# Появление «построением»: знак, линии к опорам, части вслед за ними
+# (`[appear]` и `[construct]` темы).
+construct = []
 # Уведомление об ошибке в файле настроек (иначе — только журнал).
 config-notify = ["dep:zbus"]
 

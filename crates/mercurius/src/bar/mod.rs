@@ -1583,8 +1583,7 @@ impl Bar {
         let name = self.menu.owner.as_ref().map_or("menu", |(o, _)| o.name());
         let motion = shell.theme().motion("menu", "open", name);
         // Появится с первым кадром: см. `Ui::reveal`.
-        ui.set_revealed(0.0);
-        ui.reveal(1.0, rise, &motion, now);
+        ui.appear("menu", None, rise, &motion, now);
         let spec = PopupSpec {
             parent,
             anchor,

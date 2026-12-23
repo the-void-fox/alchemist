@@ -562,6 +562,11 @@ impl Widget for Center {
         }
         None
     }
+    fn supports(&self, _: Rect) -> Vec<Rect> {
+        let p = self.plate;
+        let rule = |y: f64| Rect::new(p.x0, p.y0 + y, p.x1, p.y0 + y + 1.0);
+        vec![p, rule(HEAD), rule(HEAD + 1.0 + DND)]
+    }
     fn animating(&mut self, now: Duration) -> bool {
         self.scroll.moving(now) || self.shown.moving(now) || self.switch.moving(now)
     }

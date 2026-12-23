@@ -310,8 +310,7 @@ impl Notify {
             self.config.center.width,
             self.config.center.margin,
         ));
-        ui.set_revealed(0.0);
-        ui.reveal(1.0, RISE, &motion, now);
+        ui.appear("center", None, RISE, &motion, now);
         let spec = LayerSpec {
             namespace: "mercurius-center".into(),
             level: Level::Overlay,

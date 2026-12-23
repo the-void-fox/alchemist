@@ -306,6 +306,15 @@ pub trait Widget: Any {
     }
     fn paint(&mut self, cx: &mut Cx, painter: &mut Painter, rect: Rect);
     fn input(&mut self, cx: &mut Cx, rect: Rect, input: Input) -> Option<Response>;
+    /// Опоры внутри виджета: к их краям идут линии «построения». Плашка,
+    /// которую виджет рисует сам, черта между его строками.
+    fn supports(&self, _rect: Rect) -> Vec<Rect> {
+        Vec::new()
+    }
+    /// Вокруг чего поворачивается знак.
+    fn pivot(&self, rect: Rect) -> Point {
+        rect.center()
+    }
     /// Ещё что-то едет — нужен следующий кадр.
     fn animating(&mut self, now: Duration) -> bool;
     fn access(&self, rect: Rect) -> Node;

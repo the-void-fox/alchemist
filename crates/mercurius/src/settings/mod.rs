@@ -1281,6 +1281,7 @@ impl Program for Settings {
             .sheet()
             .root(Group::row().gap(0.0).padding(0.0).align(Align::Stretch));
         self.populate(&mut ui);
+        ui.construct("settings", "sign", shell.now());
         let spec = Spec::Window(WindowSpec {
             title: "Настройки".into(),
             app_id: "mercurius-settings".into(),
@@ -1644,8 +1645,9 @@ mod tests {
     #[test]
     fn content_fits_any_window_width() {
         for width in [1600.0, 1268.0, 1100.0, 900.0] {
-            // В узком окне стадии в два ряда — раздел выше.
-            assert_fits(width, if width < NARROW { 1500.0 } else { 1180.0 });
+            // Высота — весь раздел без прокрутки; в узком окне стадии в два
+            // ряда, он выше.
+            assert_fits(width, if width < NARROW { 2500.0 } else { 2200.0 });
         }
     }
 

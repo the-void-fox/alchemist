@@ -31,6 +31,7 @@ use vello_cpu::kurbo::{BezPath, Point, Rect, Vec2};
 
 use super::{
     Config, LockLayout, Notifications,
+    build::{Build, Frame},
     day::Day,
     field::{Field, Phase},
 };
@@ -128,6 +129,8 @@ pub struct State {
     pub shown: Tween,
     /// Появление ждёт первого кадра: до него время не считается.
     pub enter_pending: bool,
+    /// Появление «построением», пока идёт.
+    pub build: Build,
     /// Поворот крупной шкалы, в делениях.
     pub turn: Tween,
     /// Пароль не подошёл: 0 → 1 — вздрог и стирание ромбов.
@@ -150,6 +153,7 @@ impl State {
             primary: None,
             shown: Tween::new(0.0),
             enter_pending: true,
+            build: Build::default(),
             turn: Tween::new(0.0),
             shake: Tween::new(1.0),
             checking_since: Duration::ZERO,
@@ -358,14 +362,10 @@ impl Screen {
         painter: &mut Painter,
         rect: Rect,
         view: &View,
-    ) -> (Point, f64) {
+        frame: &Frame,
+    ) {
         let side = view.config.layout == LockLayout::Side;
-        let position = if side { self.place.position } else { 0.5 };
-        let center = Point::new(
-            rect.x0 + rect.width() * position.clamp(0.0, 1.0),
-            rect.center().y,
-        );
-        let big = (rect.width().min(rect.height()) * self.place.size.clamp(0.1, 1.5) / 2.0).round();
+        let (center, big) = self.circle(rect, side);
         let parts = Parts {
             sign: side && view.config.day_sign,
             motto: self.place.motto,
@@ -399,9 +399,24 @@ impl Screen {
                 small: 0.0,
                 large: view.turn * TICK,
             };
-            art.paint_turned(painter, &cx.theme.colors, rect, center, turn, view.shown);
+            let colors = &cx.theme.colors;
+            let (sign, ring) = (view.shown * frame.sign().0, frame.ring());
+            art.paint_drawn(painter, colors, rect, center, turn, sign, ring);
         }
-        (center, big / BELT)
+    }
+
+    /// Середина круга и радиус его внешнего кольца.
+    fn circle(&self, rect: Rect, side: bool) -> (Point, f64) {
+        let position = if side { self.place.position } else { 0.5 };
+        let center = Point::new(
+            rect.x0 + rect.width() * position.clamp(0.0, 1.0),
+            rect.center().y,
+        );
+        let side = rect.width().min(rect.height());
+        (
+            center,
+            (side * self.place.size.clamp(0.1, 1.5) / 2.0).round(),
+        )
     }
 
     /// Часы, дата и день: по центру круга (`center`) или колонкой слева.
@@ -727,6 +742,44 @@ struct Clock {
     scale: f64,
 }
 
+/// Опоры «построения»: черта под часами, черта поля, строки в углах.
+fn supports(
+    rect: Rect,
+    center: Point,
+    k: f64,
+    s: f64,
+    side: bool,
+    primary: bool,
+    player: bool,
+) -> Vec<Rect> {
+    let rule = |x: f64, y: f64, w: f64| Rect::new(x, y.floor(), x + w, y.floor() + 1.0);
+    let x0 = rect.x0 + 160.0 * s;
+    let (clock, field) = if side {
+        let cy = rect.center().y;
+        (
+            rule(x0, cy - 28.0 * s, 480.0 * s),
+            rule(x0, cy + 286.0 * s, 480.0 * s),
+        )
+    } else {
+        let (x, w) = (center.x - 210.0 * k, 420.0 * k);
+        (
+            rule(x, center.y + 27.0 * k, w),
+            rule(x, center.y + 233.0 * k, w),
+        )
+    };
+    let mut out = vec![clock];
+    if primary {
+        out.push(field);
+        out.push(rule(x0, rect.y0 + 80.0 * s, 400.0 * s));
+        out.push(rule(rect.x1 - 400.0 * s, rect.y0 + 75.0 * s, 336.0 * s));
+        if player {
+            let y = rect.y1 - 175.0 * s;
+            out.push(Rect::new(x0, y, x0 + 480.0 * s, y + 54.0 * s));
+        }
+    }
+    out
+}
+
 impl Widget for Screen {
     fn kind(&self) -> &'static str {
         "lock"
@@ -752,12 +805,16 @@ impl Widget for Screen {
             // Время появления — от первого кадра, а не от запуска.
             st.enter_pending = false;
             let enter = cx.motion("lock", "enter", &self.id);
-            st.shown = Tween::new(0.0);
-            st.shown.go(1.0, &enter, now);
+            if !enter.length().is_zero() && st.build.start(cx.theme, now) {
+                st.shown = Tween::new(1.0);
+            } else {
+                st.shown = Tween::new(0.0);
+                st.shown.go(1.0, &enter, now);
+            }
         }
         self.dot = cx.motion("lock", "dot", &self.id).length();
         self.check = cx.motion("lock", "check", &self.id);
-        let view = View {
+        let mut view = View {
             config: &st.config,
             time: st.time,
             day: Day::of(st.time.weekday),
@@ -774,16 +831,35 @@ impl Widget for Screen {
         let primary = st.primary.as_deref().is_none_or(|p| p == self.output);
         self.hits.clear();
 
-        let (center, k) = self.paint_circle(cx, painter, rect, &view);
+        let side = view.config.layout == LockLayout::Side;
+        let (center, big) = self.circle(rect, side);
+        let k = big / BELT;
         let s = (rect.width().min(rect.height()) / 1440.0).clamp(0.5, 2.0);
-        if view.config.layout == LockLayout::Center {
+        // «Построение»: от знака дня к кругам, часам, полю и углам.
+        let origin = if side {
+            center
+        } else {
+            Point::new(center.x, center.y - 220.0 * k)
+        };
+        let player = view.config.media && view.track.is_some();
+        let supports = supports(rect, center, k, s, side, primary, player);
+        let rings = [440.0 * k, 540.0 * k, 575.0 * k];
+        let frame = (st.build).frame(now, origin, rect, &supports, center, &rings);
+        let shown = view.shown;
+        let part = |x: f64, y: f64| shown * frame.part(Point::new(x, y));
+
+        self.paint_circle(cx, painter, rect, &view, &frame);
+        if !side {
             // Внутри круга: знак дня, часы, дата, день, поле — от радиуса.
             if view.config.day_sign {
                 let small = 0.25 * k;
                 let path = sign_path(view.day.sign, small);
-                let ink = cx.theme.colors.text_strong.fade(view.shown);
-                painter.shifted(center.x, center.y - 220.0 * k, |p| {
-                    p.stroke_path(&path, sign_stroke(small), ink);
+                let (seen, turn) = frame.sign();
+                let ink = cx.theme.colors.text_strong.fade(shown * seen);
+                painter.shifted(origin.x, origin.y, |p| {
+                    p.turned(Point::ZERO, turn, |p| {
+                        p.stroke_path(&path, sign_stroke(small), ink);
+                    });
                 });
             }
             let at = Clock {
@@ -796,10 +872,12 @@ impl Widget for Screen {
                 line_dy: 65.0,
                 scale: k,
             };
+            view.shown = part(center.x, center.y);
             self.paint_clock(cx, painter, &view, at);
             if primary {
                 let w = 420.0 * k;
                 let x = center.x - w / 2.0;
+                view.shown = part(center.x, center.y + 163.0 * k);
                 self.paint_field(cx, painter, &view, &st.field, x, center.y + 163.0 * k, w, k);
             }
         } else {
@@ -816,8 +894,10 @@ impl Widget for Screen {
                 line_dy: 90.0,
                 scale: s,
             };
+            view.shown = part(x, cy);
             self.paint_clock(cx, painter, &view, at);
             if primary {
+                view.shown = part(x, cy + 216.0 * s);
                 self.paint_field(
                     cx,
                     painter,
@@ -831,8 +911,10 @@ impl Widget for Screen {
             }
         }
         if primary {
+            view.shown = part(rect.x0 + 160.0 * s, center.y);
             self.paint_corners(cx, painter, rect, &view, s);
         }
+        frame.paint_lines(painter);
     }
 
     fn input(&mut self, _: &mut Cx, _: Rect, input: Input) -> Option<Response> {
@@ -873,6 +955,7 @@ impl Widget for Screen {
         let mut st = self.state.borrow_mut();
         let mut any = st.enter_pending;
         any |= st.shown.moving(now);
+        any |= st.build.moving(now);
         any |= st.turn.moving(now);
         any |= st.shake.moving(now);
         any |= st.field.phase() == Phase::Checking && !self.check.length().is_zero();

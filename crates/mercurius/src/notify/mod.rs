@@ -556,13 +556,12 @@ impl Notify {
                 .transparent();
             ui.push(Card::new("card", note));
             let motion = shell.theme().motion("notification", "open", "notification");
-            ui.set_revealed(0.0);
             let rise = if self.config.position.top() {
                 -10.0
             } else {
                 10.0
             };
-            ui.reveal(1.0, rise, &motion, now);
+            ui.appear("notification", None, rise, &motion, now);
             let spec = LayerSpec {
                 namespace: "mercurius-notification".into(),
                 level: Level::Overlay,

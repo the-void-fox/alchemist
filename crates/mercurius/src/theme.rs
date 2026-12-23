@@ -75,6 +75,8 @@ pub struct Theme {
     pub font: Font,
     pub shape: Shape,
     pub icons: IconTheme,
+    pub appear: Appear,
+    pub construct: Construct,
     /// Анимации по слоям: `default`, вид, вид.что, `#id`, `#id.что`.
     pub motion: BTreeMap<String, MotionConfig>,
 }
@@ -130,6 +132,73 @@ pub struct Shape {
     pub radius: f64,
     pub padding: f64,
     pub spacing: f64,
+}
+
+/// Как появляется поверхность.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Look {
+    /// Проявляется со сдвигом.
+    Fade,
+    /// «Построением»: `crate::construct`.
+    Construct,
+}
+
+impl Look {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Fade => "fade",
+            Self::Construct => "construct",
+        }
+    }
+}
+
+/// Вид появления: общий и свой у отдельных поверхностей.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Appear {
+    pub style: Look,
+    pub settings: Option<Look>,
+    pub lock: Option<Look>,
+    pub launcher: Option<Look>,
+    pub menu: Option<Look>,
+    pub notification: Option<Look>,
+    pub center: Option<Look>,
+    pub osd: Option<Look>,
+}
+
+impl Appear {
+    /// Поверхность `name`; незнакомая — как все.
+    pub fn look(&self, name: &str) -> Look {
+        let own = match name {
+            "settings" => self.settings,
+            "lock" => self.lock,
+            "launcher" => self.launcher,
+            "menu" => self.menu,
+            "notification" => self.notification,
+            "center" => self.center,
+            "osd" => self.osd,
+            _ => None,
+        };
+        own.unwrap_or(self.style)
+    }
+}
+
+/// «Построение»: знак и линии. Время шагов — в `[motion]`.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Construct {
+    /// На сколько градусов поворачивается знак.
+    pub turn: f64,
+    /// Линии идут, когда знак прошёл эту долю своего времени.
+    pub lines_start: f64,
+    pub width: f64,
+    /// Штрих и пробел, точек; хоть один ноль — сплошная.
+    pub dash: f64,
+    pub gap: f64,
+    pub opacity: f64,
+    /// Цвет линий; не задан — цвет текста.
+    pub color: Option<Rgba>,
 }
 
 impl Default for Theme {
