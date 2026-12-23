@@ -754,6 +754,56 @@ static LAUNCHER: &[Row] = &[
     ),
 ];
 
+/// Клавиши громкости и яркости и их указатель (`mercurius osd`).
+static SOUND: &[Row] = &[
+    row!(
+        "osd.volume-max",
+        "клавиши и указатель",
+        "Предел громкости",
+        "Процентов; выше 100 звук может хрипеть",
+        slider(50, 150)
+    ),
+    row!(
+        "osd.volume-step",
+        "клавиши и указатель",
+        "Шаг громкости",
+        "На сколько процентов меняет одно нажатие",
+        slider(1, 20)
+    ),
+    row!(
+        "osd.brightness-step",
+        "клавиши и указатель",
+        "Шаг яркости",
+        "На сколько процентов меняет одно нажатие",
+        slider(1, 20)
+    ),
+    row!(
+        "osd.position",
+        "клавиши и указатель",
+        "Где указатель",
+        "Плашка с громкостью и яркостью, пока их меняют",
+        options(&[
+            opt("снизу", "bottom"),
+            opt("в центре", "center"),
+            opt("сверху", "top"),
+        ])
+    ),
+    row!(
+        "osd.timeout",
+        "клавиши и указатель",
+        "Сколько висит",
+        "Секунд после последнего нажатия",
+        range(0.4, 5.0, 0.2)
+    ),
+    row!(
+        "osd.width",
+        "клавиши и указатель",
+        "Ширина указателя",
+        "В точках",
+        slider(160, 600)
+    ),
+];
+
 /// Строки раздела. «Анимации» и «Плагины» — не списком строк (первые ещё в
 /// работе, вторые приходят от Alchemist), у «Панели» к строкам добавлен
 /// порядок модулей.
@@ -764,6 +814,7 @@ pub fn rows(section: Section) -> &'static [Row] {
         Section::Bar => BAR,
         Section::Notify => NOTIFY,
         Section::Launcher => LAUNCHER,
+        Section::Sound => SOUND,
         Section::Animations
         | Section::Plugins
         | Section::Input
@@ -849,11 +900,12 @@ impl Reader<'_> {
 pub struct Roles(BTreeMap<String, toml::Table>);
 
 /// Встроенные настройки ролей, у которых есть раздел в настройках.
-pub const BUILTIN: [(&str, &str); 4] = [
+pub const BUILTIN: [(&str, &str); 5] = [
     ("wallpaper", include_str!("../../wallpaper.toml")),
     ("bar", include_str!("../../bar.toml")),
     ("notify", include_str!("../../notify.toml")),
     ("launcher", include_str!("../../launcher.toml")),
+    ("osd", include_str!("../../osd.toml")),
 ];
 
 impl Roles {
@@ -947,6 +999,7 @@ mod tests {
             Section::Bar,
             Section::Notify,
             Section::Launcher,
+            Section::Sound,
         ] {
             for row in rows(section) {
                 let key = row.keys[0];

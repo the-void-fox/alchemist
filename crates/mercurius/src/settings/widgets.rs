@@ -188,13 +188,21 @@ impl Widget for Pick {
                         .layout(&self.text, &self.family, size, c.text_strong, None),
                 );
         }
-        if let Some(layout) = &self.layout {
-            painter.text(layout, rect.x0 + pad * 2.0, centered_y(rect, layout));
-        }
+        let mut room = Rect::new(rect.x0 + pad * 2.0, rect.y0, rect.x1 - pad, rect.y1);
         if self.arrow {
             let arrow = cx.styled("▾", TextStyle::TAG, c.text_muted);
             let x = rect.x1 - pad * 2.0 - f64::from(arrow.width());
             painter.text(&arrow, x, centered_y(rect, &arrow));
+            room.x1 = x - pad;
+        }
+        if let Some(layout) = &self.layout {
+            let y = centered_y(rect, layout);
+            if f64::from(layout.width()) <= room.width() {
+                painter.text(layout, room.x0, y);
+            } else {
+                // Длинное имя обрезается у края, а не вылезает из поля.
+                painter.clipped(room, |painter| painter.text(layout, room.x0, y));
+            }
         }
     }
     fn input(&mut self, cx: &mut Cx, rect: Rect, input: Input) -> Option<Response> {

@@ -16,6 +16,8 @@ mod motion_view;
 #[cfg(feature = "settings-rebuild")]
 mod rebuild;
 mod rows;
+#[cfg(feature = "settings-sound")]
+mod sound;
 mod widgets;
 
 use std::{
@@ -74,6 +76,9 @@ const INDENT_MAX: usize = 40;
 const SYNC: u64 = 1;
 /// Таймер: прошла секунда пробы режима монитора.
 const TICK: u64 = 2;
+/// Таймер: пришли новости о звуке.
+#[cfg(feature = "settings-sound")]
+const SOUND: u64 = 3;
 /// Подождать, пока тема подхватит новый файл Соли: иначе окно на миг
 /// покажет старые значения.
 const SYNC_DELAY: Duration = Duration::from_millis(60);
@@ -141,6 +146,8 @@ struct Settings {
     monitors: monitors::State,
     /// Таймер пробы режима уже идёт.
     monitors_ticking: bool,
+    #[cfg(feature = "settings-sound")]
+    sound: sound::State,
     /// Что ползунок записал последним: чтобы не писать одно и то же.
     slid: HashMap<&'static str, f64>,
     /// То же у ручек плагинов: ключ и записанное.
@@ -282,6 +289,8 @@ impl Settings {
             animations: animations::State::default(),
             monitors: monitors::State::default(),
             monitors_ticking: false,
+            #[cfg(feature = "settings-sound")]
+            sound: sound::State::default(),
             slid: HashMap::new(),
             knob_last: None,
             knob_error: None,
@@ -541,7 +550,15 @@ impl Settings {
         } else {
             Vec::new()
         };
-        let count = found.len() + knobs.iter().map(|(.., k)| k.len()).sum::<usize>();
+        #[cfg(feature = "settings-sound")]
+        let sound = searching && self.sound_found();
+        #[cfg(not(feature = "settings-sound"))]
+        let sound = false;
+        // «Мониторы» и «Звук» находятся целиком, каждый — за одно.
+        let count = found.len()
+            + knobs.iter().map(|(.., k)| k.len()).sum::<usize>()
+            + usize::from(self.monitors_found())
+            + usize::from(sound);
         let (title, subtitle, reset) = if self.freeze.is_some() {
             (
                 "Закрепить в Nix",
@@ -605,7 +622,7 @@ impl Settings {
             self.freeze_view(ui, freeze);
         } else if searching {
             let waiting = matches!(self.plugins, Plugins::Loading);
-            if count == 0 && !waiting && !self.monitors_found() {
+            if count == 0 && !waiting {
                 ui.push(Label::new("none", "Ничего не найдено").faint());
             }
             self.rows_view(ui, &found, snap, theme, fonts);
@@ -623,12 +640,21 @@ impl Settings {
             if self.monitors_found() {
                 self.monitors_view(ui, snap);
             }
+            #[cfg(feature = "settings-sound")]
+            if sound {
+                self.sound_view(ui, snap);
+            }
             if waiting {
                 ui.push(Label::new("plugins:wait", "Спрашиваю Alchemist…").faint());
             }
         } else {
             let rows = rows::rows(self.section);
             let rows: Vec<&Row> = rows.iter().collect();
+            // Громкость — первой, указатель под ней.
+            #[cfg(feature = "settings-sound")]
+            if self.section == Section::Sound {
+                self.sound_view(ui, snap);
+            }
             self.rows_view(ui, &rows, snap, theme, fonts);
             match self.section {
                 Section::Bar => self.modules_view(ui, snap),
@@ -664,10 +690,10 @@ impl Settings {
         });
         ui.push(tag(
             "legend-save",
-            if self.section == Section::System {
-                "«ждёт rebuild» — попадёт в систему со сборкой"
-            } else {
-                "кнопки «Сохранить» нет · всё применяется сразу"
+            match self.section {
+                Section::System => "«ждёт rebuild» — попадёт в систему со сборкой",
+                Section::Sound => "громкость и выбор устройств помнит PipeWire, не Соль",
+                _ => "кнопки «Сохранить» нет · всё применяется сразу",
             },
         ));
     }
@@ -1261,11 +1287,17 @@ impl Settings {
     // Что делают ответы
 
     fn sync(&mut self, shell: &mut Shell) {
+        #[cfg(feature = "settings-sound")]
+        self.sound_follow(shell);
         let Some(window) = self.window else { return };
         let now = shell.now();
         if let Some(ui) = shell.ui(window) {
             let knobs: Vec<String> = (ui.ids())
-                .filter(|id| id.starts_with(knobs::PREFIX) || id.starts_with(monitors::PREFIX))
+                .filter(|id| {
+                    [knobs::PREFIX, monitors::PREFIX, "snd:"]
+                        .iter()
+                        .any(|prefix| id.starts_with(prefix))
+                })
                 .map(str::to_owned)
                 .collect();
             let mut keep = Self::kept_ids();
@@ -1586,6 +1618,10 @@ impl Program for Settings {
             (id, response) if id.starts_with(monitors::PREFIX) => {
                 self.monitors_response(shell, id, response)
             }
+            #[cfg(feature = "settings-sound")]
+            (id, response) if id.starts_with(sound::PREFIX) => {
+                self.sound_response(shell, surface, id, response)
+            }
             (id, response) if id.starts_with(knobs::PREFIX) => {
                 self.knob_response(shell, surface, id, response)
             }
@@ -1675,6 +1711,11 @@ impl Program for Settings {
             Ok(reply) => return self.rebuild_reply(shell, *reply),
             Err(message) => message,
         };
+        #[cfg(feature = "settings-sound")]
+        let message = match message.downcast::<sound::News>() {
+            Ok(news) => return self.sound_news(shell, *news),
+            Err(message) => message,
+        };
         let message = match message.downcast::<monitors::Reply>() {
             Ok(reply) => {
                 self.monitors_reply(*reply);
@@ -1727,6 +1768,10 @@ impl Program for Settings {
     fn timer(&mut self, shell: &mut Shell, token: u64) {
         if token == SYNC {
             self.sync_pending = false;
+            self.sync(shell);
+        }
+        #[cfg(feature = "settings-sound")]
+        if token == SOUND && self.sound_tick(shell) {
             self.sync(shell);
         }
         if token == TICK {
@@ -1987,6 +2032,7 @@ mod tests {
             (Section::Look, "подпис"),
             (Section::Look, "окн"),
             (Section::Look, "масштаб"),
+            (Section::Look, "громкость"),
         ]) {
             let mut settings = Settings::new(None);
             settings.values = None;
@@ -2025,6 +2071,10 @@ mod tests {
             settings.input_knobs = Ok(input_knobs());
             settings.monitors.known = monitors::tests::sample();
             settings.monitors.open_for_test("out:DP-3:rate");
+            #[cfg(feature = "settings-sound")]
+            {
+                settings.sound = sound::tests::sample();
+            }
             let root = Group::row().gap(0.0).padding(0.0).align(Align::Stretch);
             let mut ui = Ui::new(Theme::default(), "test").root(root);
             // Последние — половина экрана 1920 и ещё уже.

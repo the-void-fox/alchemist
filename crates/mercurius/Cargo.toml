@@ -66,6 +66,7 @@ default = [
     "osd",
     "settings",
     "settings-rebuild",
+    "settings-sound",
     "askpass",
     "lock",
     "lock-media",
@@ -125,6 +126,9 @@ osd = ["dep:zbus"]
 settings = []
 # Кнопка «Пересобрать» в разделе «Система»: команда — из /etc/sal/rebuild.
 settings-rebuild = ["settings"]
+# Громкость устройств и программ в разделе «Звук»: pw-dump, wpctl и
+# pw-metadata. Без неё в разделе — только указатель громкости.
+settings-sound = ["settings"]
 # Окно пароля (mercurius askpass) для sudo -A.
 askpass = []
 # Экран блокировки (mercurius lock): ext-session-lock, пароль — через PAM

@@ -4,9 +4,16 @@
 
 #[cfg(all(feature = "bar-cards", feature = "bar-audio"))]
 pub mod devices;
+#[cfg(feature = "settings-sound")]
+pub mod graph;
+#[cfg(any(feature = "bar-wave", feature = "settings-sound"))]
+pub mod listen;
 
-use std::{fs, path::PathBuf, process::Command};
+use std::process::Command;
+#[cfg(any(feature = "bar", feature = "osd"))]
+use std::{fs, path::PathBuf};
 
+#[cfg(any(feature = "bar", feature = "osd"))]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Audio {
     /// 0–150 и выше (PipeWire умеет больше 100 %).
@@ -14,6 +21,7 @@ pub struct Audio {
     pub muted: bool,
 }
 
+#[cfg(any(feature = "bar", feature = "osd"))]
 /// Громкость выхода по умолчанию.
 pub fn get() -> Option<Audio> {
     let out = Command::new("wpctl")
@@ -26,6 +34,7 @@ pub fn get() -> Option<Audio> {
         .flatten()
 }
 
+#[cfg(any(feature = "bar", feature = "osd"))]
 /// Громче или тише на `step` процентов, не выше `max`.
 pub fn change(up: bool, step: u32, max: u32) {
     let limit = format!("{:.2}", f64::from(max) / 100.0);
@@ -37,6 +46,7 @@ pub fn change(up: bool, step: u32, max: u32) {
     }
 }
 
+#[cfg(any(feature = "bar", feature = "osd"))]
 pub fn toggle_mute() {
     run(&["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]);
 }
@@ -47,6 +57,7 @@ fn run(args: &[&str]) {
     }
 }
 
+#[cfg(any(feature = "bar", feature = "osd"))]
 /// «Volume: 0.36» или «Volume: 0.36 [MUTED]».
 fn parse_volume(text: &str) -> Option<Audio> {
     let rest = text.trim().strip_prefix("Volume:")?.trim();
@@ -57,6 +68,7 @@ fn parse_volume(text: &str) -> Option<Audio> {
     })
 }
 
+#[cfg(any(feature = "bar", feature = "osd"))]
 /// Подсветка экрана: первая из /sys/class/backlight.
 #[allow(dead_code)]
 pub struct Backlight {
@@ -64,6 +76,7 @@ pub struct Backlight {
     dir: PathBuf,
 }
 
+#[cfg(any(feature = "bar", feature = "osd"))]
 #[allow(dead_code)]
 impl Backlight {
     pub fn find() -> Option<Self> {
@@ -115,7 +128,7 @@ impl Backlight {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "bar", feature = "osd")))]
 mod tests {
     use super::*;
 

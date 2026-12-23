@@ -12,11 +12,9 @@ use std::{
     cell::RefCell,
     collections::VecDeque,
     f64::consts::TAU,
-    io::{self, Read},
-    os::unix::process::CommandExt,
-    process::{Child, Command, Stdio},
+    io::Read,
+    process::{ChildStdout, Command},
     rc::Rc,
-    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -25,6 +23,7 @@ use transmutatio::Motion;
 use vello_cpu::kurbo::{BezPath, Rect};
 
 use super::{LineConfig, WaveForm};
+use crate::audio::listen::{self, Listener};
 
 /// Отсчётов в секунду и в одном замере. `pw-cat` пишет кусками по 4 КБ: при
 /// низкой частоте замеры шли бы рывками, раз в четверть секунды.
@@ -47,8 +46,6 @@ const QUIET: f64 = -54.0;
 const LOUD: f64 = -10.0;
 /// Столько без новых замеров — тишина: выход уснул, `pw-cat` молчит.
 const STALE: Duration = Duration::from_millis(250);
-/// PipeWire перезапустили или его нет — попробовать ещё раз.
-const RETRY: Duration = Duration::from_secs(10);
 /// Волна ниже этого, точек, — уже прямая.
 const FLAT: f64 = 0.15;
 /// Точки кривой — через столько.
@@ -62,41 +59,21 @@ pub struct Heard {
     pub samples: Vec<f32>,
 }
 
-/// Поток с `pw-cat`. Отпустили — он кончился.
-pub struct Meter(Arc<Mutex<Run>>);
-
-#[derive(Default)]
-struct Run {
-    child: Option<Child>,
-    stop: bool,
-}
-
-impl Meter {
-    pub fn start(sender: Sender) -> Self {
-        let run = Arc::new(Mutex::new(Run::default()));
-        let shared = run.clone();
-        let spawned = std::thread::Builder::new()
-            .name("bar-wave".into())
-            .spawn(move || listen(&sender, &shared));
-        if let Err(e) = spawned {
-            tracing::warn!("волна: {e}");
+/// Слушать выход, пока не отпустят.
+fn meter(sender: Sender) -> Listener {
+    let mut warned = false;
+    Listener::start("bar-wave", command, move |out| match out {
+        Ok(out) => hear(&sender, out),
+        Err(e) => {
+            if !std::mem::replace(&mut warned, true) {
+                tracing::warn!("волна: pw-cat: {e}");
+            }
         }
-        Self(run)
-    }
-}
-
-impl Drop for Meter {
-    fn drop(&mut self) {
-        let Ok(mut run) = self.0.lock() else { return };
-        run.stop = true;
-        if let Some(child) = &mut run.child {
-            let _ = child.kill();
-        }
-    }
+    })
 }
 
 fn command() -> Command {
-    let mut command = Command::new("pw-cat");
+    let mut command = listen::command("pw-cat");
     command
         .args(["--record", "--raw", "--format", "s16", "--channels", "1"])
         .args(["--rate", &RATE.to_string(), "--latency", "40ms"])
@@ -107,73 +84,23 @@ fn command() -> Command {
             "{ stream.capture.sink=true node.passive=true stream.monitor=true \
              node.name=\"mercurius-wave\" }",
         ])
-        .arg("-")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    // Панель убили — `pw-cat` в тишине этого не заметил бы (писать ему
-    // нечего) и остался бы жить: службу останавливают без её детей.
-    // SAFETY: между fork и exec — один системный вызов, без памяти и замков.
-    unsafe {
-        command.pre_exec(|| {
-            match libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM as libc::c_ulong) {
-                0 => Ok(()),
-                _ => Err(io::Error::last_os_error()),
-            }
-        });
-    }
+        .arg("-");
     command
 }
 
-fn listen(sender: &Sender, run: &Mutex<Run>) {
-    let mut warned = false;
-    loop {
-        let out = {
-            let Ok(mut run) = run.lock() else { return };
-            if run.stop {
-                return;
-            }
-            match command().spawn() {
-                Ok(mut child) => {
-                    let out = child.stdout.take();
-                    run.child = Some(child);
-                    out
-                }
-                Err(e) => {
-                    if !std::mem::replace(&mut warned, true) {
-                        tracing::warn!("волна: pw-cat: {e}");
-                    }
-                    None
-                }
-            }
-        };
-        if let Some(mut out) = out {
-            let mut bytes = [0; CHUNK * 2];
-            let mut silent = true;
-            while out.read_exact(&mut bytes).is_ok() {
-                let level = level(&bytes);
-                if level == 0.0 && silent {
-                    continue;
-                }
-                silent = level == 0.0;
-                let samples = thin(&bytes);
-                if sender.send(Box::new(Heard { level, samples })).is_err() {
-                    break;
-                }
-            }
+fn hear(sender: &Sender, mut out: ChildStdout) {
+    let mut bytes = [0; CHUNK * 2];
+    let mut silent = true;
+    while out.read_exact(&mut bytes).is_ok() {
+        let level = level(&bytes);
+        if level == 0.0 && silent {
+            continue;
         }
-        let child = match run.lock() {
-            Ok(mut run) => run.child.take(),
-            Err(_) => return,
-        };
-        if let Some(mut child) = child {
-            let _ = child.kill();
-            let _ = child.wait();
+        silent = level == 0.0;
+        let samples = thin(&bytes);
+        if sender.send(Box::new(Heard { level, samples })).is_err() {
+            break;
         }
-        if run.lock().map_or(true, |run| run.stop) {
-            return;
-        }
-        std::thread::sleep(RETRY);
     }
 }
 
@@ -346,7 +273,7 @@ fn smooth(samples: &[f32], width: usize) -> Vec<f32> {
 /// Волна всех панелей: у них один звук и одна форма.
 #[derive(Default)]
 pub struct Wave {
-    meter: Option<Meter>,
+    meter: Option<Listener>,
     form: Rc<RefCell<Form>>,
     scope: Scope,
     level: f64,
@@ -363,7 +290,7 @@ impl Wave {
     /// Слушать или нет: настройки могли поменяться.
     pub fn listen(&mut self, on: bool, sender: impl FnOnce() -> Sender) {
         match (on, self.meter.is_some()) {
-            (true, false) => self.meter = Some(Meter::start(sender())),
+            (true, false) => self.meter = Some(meter(sender())),
             (false, true) => {
                 self.meter = None;
                 self.level = 0.0;
