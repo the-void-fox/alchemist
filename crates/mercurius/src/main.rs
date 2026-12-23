@@ -45,6 +45,8 @@ mod secret;
 mod settings;
 #[cfg(any(feature = "wallpaper-art", feature = "lock"))]
 mod sign;
+#[cfg(feature = "lock-sleep")]
+mod sleep;
 #[cfg(feature = "wallpaper")]
 mod wallpaper;
 
@@ -86,7 +88,10 @@ mercurius — виджеты для Wayland
   mercurius osd brightness up|down          служба osd запущена) и яркость
   mercurius lock                            запереть сеанс: экран блокировки
                                             на каждом мониторе, пароль — PAM
-                                            (служба mercurius-lock)
+                                            (служба mercurius-lock); --ready —
+                                            строчка в stdout, когда заперто
+  mercurius sleep-lock                      запирать перед любым сном
+                                            (служба: ждёт сигнала logind)
   mercurius askpass [ТЕКСТ]                 окно пароля для sudo -A
                                             (SUDO_ASKPASS): ответ — в stdout
   mercurius polkit                          агент polkit: окно пароля, когда
@@ -150,6 +155,8 @@ fn main() -> Result<()> {
         Some("settings") => return settings::main(&rest, theme),
         #[cfg(feature = "lock")]
         Some("lock") => return lock::main(&rest, theme),
+        #[cfg(feature = "lock-sleep")]
+        Some("sleep-lock") => return sleep::main(&rest, theme),
         #[cfg(feature = "askpass")]
         Some("askpass") => return askpass::main(&rest, theme),
         #[cfg(feature = "polkit")]

@@ -68,7 +68,12 @@ impl Settings {
 
     pub(super) fn forget_power(&mut self) {
         self.knob_last = None;
+        self.forget(&sal::key(&["lock"]));
+        let failed = std::mem::take(&mut self.status);
         self.forget_in(Store::Alchemist, PLUGIN);
+        if self.status.is_empty() {
+            self.status = failed;
+        }
     }
 }
 

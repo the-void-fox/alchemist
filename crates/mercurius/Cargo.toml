@@ -73,6 +73,7 @@ default = [
     "polkit",
     "lock",
     "lock-media",
+    "lock-sleep",
     "config-notify",
     "construct",
     "launcher-history",
@@ -154,6 +155,8 @@ polkit-fake-helper = ["polkit"]
 lock = []
 # Плеер MPRIS на экране блокировки.
 lock-media = ["lock", "dep:zbus"]
+# Запереть перед любым сном (mercurius sleep-lock): сигнал logind.
+lock-sleep = ["lock", "dep:zbus"]
 # Только для живой проверки: подставной пароль «alchemist» вместо PAM. В
 # пакет Nix и в default не входит.
 lock-fake-auth = ["lock"]
@@ -167,6 +170,11 @@ svg-icons = ["dep:usvg"]
 accessibility = ["dep:accesskit_unix"]
 # Уведомление об ошибке в файле настроек (иначе — только журнал).
 config-notify = ["dep:zbus"]
+
+# Подставной logind для проверки sleep-lock.
+[[example]]
+name = "fake-logind"
+required-features = ["lock-sleep"]
 
 # Значок для проверки трея: cargo run --example tray-item.
 [[example]]

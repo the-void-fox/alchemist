@@ -252,8 +252,10 @@ in
       (lib.mkIf cfg.lock.enable {
         environment.etc."xdg/mercurius/lock.toml" = roleConfig "lock.toml" cfg.lock.settings;
         # Пароль проверяет PAM: обычная проверка пароля Unix, как у
-        # swaylock. Службы systemd нет — блокировку запускает композитор.
+        # swaylock. Сам экран — не служба: его запускает композитор, а перед
+        # сном — mercurius sleep-lock (ключ before-sleep в lock.toml).
         security.pam.services.mercurius-lock = { };
+        systemd.user.services.mercurius-sleep-lock = shellService "Блокировка Mercurius перед сном" "sleep-lock";
       })
       (lib.mkIf cfg.notify.enable {
         environment.etc."xdg/mercurius/notify.toml" = roleConfig "notify.toml" cfg.notify.settings;
