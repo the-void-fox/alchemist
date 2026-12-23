@@ -30,7 +30,7 @@ use crate::clock;
 #[cfg(feature = "wallpaper-art")]
 use {
     self::art::{Art, SignParts, Sketch, Style},
-    crate::sign::SignChoice,
+    crate::sign::{Look, SignChoice},
 };
 
 /// Без рисунка его ключи только разбираются: конфиг не должен стать
@@ -39,6 +39,8 @@ use {
 type Style = serde::de::IgnoredAny;
 #[cfg(not(feature = "wallpaper-art"))]
 type SignChoice = serde::de::IgnoredAny;
+#[cfg(not(feature = "wallpaper-art"))]
+type Look = serde::de::IgnoredAny;
 
 const BUILTIN: &str = include_str!("../../wallpaper.toml");
 
@@ -57,6 +59,8 @@ const STEP: f64 = 0.3;
 struct Config {
     kind: Mode,
     art: ArtConfig,
+    #[cfg_attr(not(feature = "wallpaper-art"), allow(dead_code))]
+    parts: Look,
     image: ImageConfig,
     /// Мониторы по имени (DP-1…) — что у них не так, как у всех.
     #[serde(default)]
@@ -125,7 +129,7 @@ struct OutputConfig {
 /// Что на мониторе.
 enum Face {
     #[cfg(feature = "wallpaper-art")]
-    Art(Sketch),
+    Art(Box<Sketch>),
     Image(Picture),
 }
 
@@ -230,7 +234,7 @@ impl Wallpaper {
             Mode::Art => {}
         }
         #[cfg(feature = "wallpaper-art")]
-        return Some(Face::Art(self.sketch(name, &o)));
+        return Some(Face::Art(Box::new(self.sketch(name, &o))));
         #[cfg(not(feature = "wallpaper-art"))]
         {
             warn!("обои на {name}: рисунка нет в сборке (wallpaper-art) — просто цвет");
@@ -266,6 +270,7 @@ impl Wallpaper {
                 grain: o.grain.unwrap_or(c.art.grain),
                 margin_note: o.margin_note.unwrap_or(c.art.margin_note),
             },
+            look: c.parts.clone(),
             date: art::roman_date(day, month, year),
         }
     }
@@ -294,7 +299,7 @@ impl Wallpaper {
         let moves = match self.face(name) {
             #[cfg(feature = "wallpaper-art")]
             Some(Face::Art(sketch)) => {
-                let mut art = Art::new("art", sketch);
+                let mut art = Art::new("art", *sketch);
                 art.clock = self.config.art.animate.then(|| shell.now());
                 ui.push(art);
                 true
@@ -506,15 +511,13 @@ mod tests {
             frames: 0,
         };
         assert!(w.face("DP-1").is_none());
-        let Some(Face::Art(Sketch { seed, style, .. })) = w.face("HDMI-A-1") else {
-            panic!()
+        let sketch = |w: &mut Wallpaper, name: &str| match w.face(name) {
+            Some(Face::Art(sketch)) => *sketch,
+            _ => panic!("{name}: не рисунок"),
         };
+        let Sketch { seed, style, .. } = sketch(&mut w, "HDMI-A-1");
         assert_eq!((seed, style), (5, Style::Orrery));
-        let (Some(Face::Art(Sketch { seed: a, .. })), Some(Face::Art(Sketch { seed: b, .. }))) =
-            (w.face("DP-2"), w.face("DP-3"))
-        else {
-            panic!()
-        };
+        let (a, b) = (sketch(&mut w, "DP-2").seed, sketch(&mut w, "DP-3").seed);
         assert_ne!(a, b);
     }
 

@@ -37,7 +37,7 @@ use super::{
 };
 use crate::{
     clock::Time,
-    sign::{BELT, Parts, SignArt, SignKind, TICK, Turn, sign_path, sign_stroke},
+    sign::{BELT, Look, Parts, SignArt, SignKind, TICK, Turn, sign_path, sign_stroke},
 };
 
 /// Что играет — для плеера внизу слева.
@@ -211,7 +211,7 @@ struct View<'a> {
 }
 
 /// Где круг на этом мониторе и какие у него части: как у обоев.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Place {
     pub position: f64,
     pub size: f64,
@@ -219,6 +219,8 @@ pub struct Place {
     pub construction: bool,
     pub grain: bool,
     pub margin_note: bool,
+    /// Тексты, углы и зерно — тоже как у обоев.
+    pub look: Look,
 }
 
 /// Для чего построен круг.
@@ -391,6 +393,7 @@ impl Screen {
                 big,
                 (rect.width(), rect.height()),
                 parts,
+                &self.place.look,
             );
             self.art = Some((key, art));
         }
@@ -1048,6 +1051,7 @@ mod tests {
             construction: false,
             grain: false,
             margin_note: false,
+            look: Look::default(),
         };
         for layout in [LockLayout::Center, LockLayout::Side] {
             let config = Config {
@@ -1055,7 +1059,7 @@ mod tests {
                 ..base.clone()
             };
             let state = State::new(config, time, "alchemist".into());
-            let screen = Screen::new("DP-1", Rc::new(RefCell::new(state)), place);
+            let screen = Screen::new("DP-1", Rc::new(RefCell::new(state)), place.clone());
             let mut ui =
                 Ui::new(Theme::default(), "проверка").root(Group::column().padding(0.0).gap(0.0));
             ui.push(screen);

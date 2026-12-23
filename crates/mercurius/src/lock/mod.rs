@@ -42,7 +42,10 @@ use self::{
     field::{FAILED_FOR, Phase},
     screen::{Hit, Place, Screen, State},
 };
-use crate::clock;
+use crate::{
+    clock,
+    sign::{Look, SignPlace},
+};
 
 pub const BUILTIN: &str = include_str!("../../lock.toml");
 /// Сказать в stdout строчкой, когда сеанс заперт: её ждёт `sleep-lock`.
@@ -131,6 +134,8 @@ pub struct Config {
 struct Wallpaper {
     art: WallArt,
     #[serde(default)]
+    parts: Look,
+    #[serde(default)]
     outputs: HashMap<String, WallOutput>,
 }
 
@@ -167,6 +172,11 @@ impl Wallpaper {
             construction: o.construction.unwrap_or(a.construction),
             grain: o.grain.unwrap_or(a.grain),
             margin_note: o.margin_note.unwrap_or(a.margin_note),
+            // Знак в середине — свой, дня: он остаётся на месте.
+            look: Look {
+                sign: SignPlace::default(),
+                ..self.parts.clone()
+            },
         }
     }
 }

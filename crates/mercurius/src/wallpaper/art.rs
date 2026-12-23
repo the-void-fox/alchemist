@@ -18,7 +18,7 @@ use mercurius::{
 use parley::Layout;
 use serde::Deserialize;
 
-use crate::sign::{self, Parts, SignArt, SignChoice, SignKind};
+use crate::sign::{self, Look, Parts, SignArt, SignChoice, SignKind};
 use vello_cpu::{
     Pixmap,
     kurbo::{Affine, BezPath, Circle, Point, Rect, Shape, Stroke},
@@ -407,6 +407,8 @@ pub struct Sketch {
     /// Какой знак у вида `sign` и какие части рисуются.
     pub sign: SignChoice,
     pub parts: SignParts,
+    /// Где они стоят и что в них написано.
+    pub look: Look,
     /// Дата римскими цифрами — для подписи.
     pub date: String,
 }
@@ -525,6 +527,7 @@ impl Art {
         self.drawing = None;
         self.marks = Marks::default();
         self.sign = None;
+        self.grain = None;
         self.motion = None;
     }
 
@@ -629,7 +632,10 @@ impl Art {
         if self.sketch.parts.grain {
             let ink = cx.theme.colors.text;
             if self.grain.as_ref().is_none_or(|(had, _)| *had != ink) {
-                self.grain = Some((ink, Arc::new(sign::grain_tile(ink))));
+                self.grain = Some((
+                    ink,
+                    Arc::new(sign::grain_tile(ink, &self.sketch.look.grain)),
+                ));
             }
             if let Some((_, tile)) = &self.grain {
                 sign::paint_grain(painter, tile, rect);
@@ -674,7 +680,12 @@ impl Art {
         let Some(drawing) = &self.drawing else {
             return;
         };
-        let Sketch { caption, parts, .. } = &self.sketch;
+        let Sketch {
+            caption,
+            parts,
+            look,
+            ..
+        } = &self.sketch;
         let Plan::Sign(plan) = &drawing.plan else {
             return;
         };
@@ -696,6 +707,7 @@ impl Art {
                 big,
                 (rect.width(), rect.height()),
                 parts,
+                look,
             ));
         }
         let t = self
@@ -1114,6 +1126,7 @@ mod tests {
             caption: true,
             sign: SignChoice::Sulfur,
             parts,
+            look: Look::default(),
             date: "XV · XII · MMXXVI".into(),
         };
         let mut ui = Ui::new(Theme::default(), "bench").root(Group::column().padding(0.0).gap(0.0));
