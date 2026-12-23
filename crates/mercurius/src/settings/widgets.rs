@@ -273,9 +273,13 @@ impl Widget for Locked {
         let dashed = Stroke::new(1.0).with_dashes(0.0, [3.0, 3.0]);
         painter.stroke_path(&path, dashed, c.line_strong);
         let layout = self.layout(cx, c.text_faint);
-        painter.text(&layout, rect.x0 + pad * 2.0, centered_y(rect, &layout));
         let lock = cx.styled("⊣", TextStyle::SYMBOL.scale(0.9), c.text_muted);
         let x = rect.x1 - pad * 2.0 - f64::from(lock.width());
+        // Длинное значение (список) обрезается перед замком.
+        let room = Rect::new(rect.x0, rect.y0, x - pad, rect.y1);
+        painter.clipped(room, |p| {
+            p.text(&layout, rect.x0 + pad * 2.0, centered_y(rect, &layout));
+        });
         painter.text(&lock, x, centered_y(rect, &lock));
     }
     fn tracks_motion(&self) -> bool {

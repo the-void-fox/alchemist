@@ -13,6 +13,8 @@ let
     lib.filterAttrs (_: type: type == "directory") (builtins.readDir ./sessions)
   );
 
+  sal = import ../system/sal/lib.nix { inherit lib; };
+
   # Строка автозапуска: просто команда или команда с классом окна.
   app = lib.types.coercedTo lib.types.str (command: { inherit command; }) (
     lib.types.submodule {
@@ -44,6 +46,16 @@ in
     ./components/noctalia
     ./components/screenshot
     ./components/wlr-portal.nix
+    (sal.system "вход" [
+      {
+        option = "desktop.sessions";
+        name = "Сеансы";
+        help = "Что предлагает экран входа";
+        kind.flags = map (name: [ (lib.toSentenceCase name) name ]) available;
+        # Без единого сеанса войти будет не во что.
+        min = 1;
+      }
+    ])
   ]
   ++ map (name: ./sessions/${name}) available;
 
@@ -79,6 +91,7 @@ in
           coreutils
           gawk
           gnused
+          pkgs.sal
         ];
         runtimeEnv = {
           PANEL = "${config.custom.repo}/configuration.nix";

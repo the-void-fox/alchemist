@@ -6,7 +6,21 @@
   ...
 }:
 
+let
+  sal = import ../sal/lib.nix { inherit lib; };
+in
 {
+  imports = [
+    (sal.system "сборка" [
+      {
+        option = "rebuild.autoCommit";
+        name = "Коммит после rebuild";
+        help = "Только файлы, перечисленные в конфиге";
+        kind = "toggle";
+      }
+    ])
+  ];
+
   options.custom.rebuild = {
     localInputs = lib.mkOption {
       type = lib.types.attrsOf lib.types.str;

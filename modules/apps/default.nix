@@ -10,6 +10,11 @@
 let
   cfg = config.custom.apps;
   opts = import ./options.nix { inherit lib; };
+  sal = import ../system/sal/lib.nix { inherit lib; };
+  toggle = option: name: help: {
+    inherit option name help;
+    kind = "toggle";
+  };
 in
 {
   imports = [
@@ -22,6 +27,16 @@ in
     ./social.nix
     ./tools.nix
     ./votv
+    # Категорий files и social здесь нет: они открывают порты. dev — Podman с
+    # сокетом root, flatpak — службу root: всё это только строкой конфига.
+    (sal.system "программы" [
+      (toggle "apps.ai.enable" "Нейросети" "Локальные модели и клиенты")
+      (toggle "apps.games.enable" "Игры" "Steam, Wine, Proton, лаунчеры")
+      (toggle "apps.media.enable" "Графика и звук" "Редакторы, запись, просмотр")
+      (toggle "apps.tools.enable" "Утилиты" "Дополнительные программы на каждый день")
+      (toggle "apps.appimage.enable" "AppImage" "Запуск через appimage-run")
+      (toggle "apps.flatpak.flatseal.enable" "Flatseal" "Права Flatpak-приложений")
+    ])
   ];
 
   options.custom.apps = {

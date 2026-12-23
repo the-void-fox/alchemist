@@ -50,14 +50,14 @@ run_theme set hacker >/dev/null
 grep -q 'custom.shell.theme = "hacker"' "$tmp/configuration.nix"
 # Без строки в пульте выбор идёт в Соль, а пульт не меняется.
 panel=$tmp/free.nix
-printf '{\n  # custom.shell.theme = "minimal";\n}\n' > "$panel"
+printf '{\n  # custom.shell.theme = "minimal";\n  # custom.desktop.sessions = [ ];\n}\n' > "$panel"
 cp "$panel" "$tmp/free.before"
 mkdir "$tmp/bin"
 # Путь к bash — свой: в песочнице Nix нет /usr/bin/env.
 printf '#!%s\n' "$BASH" > "$tmp/bin/sal"
 cat >> "$tmp/bin/sal" <<'EOF'
 case $1 in
-  get) [[ -s $SALT ]] && printf '"%s"\n' "$(<"$SALT")" ;;
+  get) [[ -s $SALT ]] || exit 1; v=$(<"$SALT"); [[ $v == \[* ]] && printf '%s\n' "$v" || printf '"%s"\n' "$v" ;;
   set) printf '%s' "$4" > "$SALT" ;;
 esac
 EOF
@@ -70,4 +70,13 @@ run_theme set nixi >/dev/null
 cmp -s "$panel" "$tmp/free.before"
 if run_theme set unknown >/dev/null 2>&1; then echo 'неизвестная тема не отклонена' >&2; exit 1; fi
 [[ $(<"$SALT") == nixi ]]
+rm "$SALT"
+[[ $(run_desktop current | wc -l) == 2 ]]
+run_desktop add mango >/dev/null
+[[ $(<"$SALT") == '[ "hyprstack" "niri" "mango" ]' ]]
+run_desktop remove niri >/dev/null
+[[ $(run_desktop current | tr '\n' ' ') == 'hyprstack mango ' ]]
+run_desktop set mango >/dev/null
+if run_desktop remove mango >/dev/null 2>&1; then echo 'последняя сессия удалена из Соли' >&2; exit 1; fi
+cmp -s "$panel" "$tmp/free.before"
 echo 'desktop-env/bash-theme: все тесты пройдены'

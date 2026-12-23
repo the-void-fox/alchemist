@@ -204,6 +204,10 @@ const KNOBS: &[Knob] = &[
 // .with_knobs(KNOBS, || Settings::of(&Config::default()))
 ```
 
+Виды: `toggle`, `number`, `choice`, `color`, `text` и `flags` — несколько из
+списка (в таблице плагина это список строк). `.at_least(1)` не даёт
+выключить в настройках последний вариант.
+
 Их отдаёт `alchemist msg plugins`, а `mercurius settings` рисует, ничего не
 зная о самом плагине. Тест `knobs_match_the_plugin_table` сверяет ручки с
 таблицей.

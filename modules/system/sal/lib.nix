@@ -124,6 +124,9 @@ rec {
           lock =
             if pinned then relative (builtins.head option.definitionsWithLocations).file else null;
         }
+        // lib.optionalAttrs (knob ? needs) {
+          needs-active = lib.getAttrFromPath (lib.splitString "." knob.needs) config.custom;
+        }
         // removeAttrs knob [ "option" ];
     in
     {

@@ -34,6 +34,13 @@ pub struct Knob {
     pub name: &'static str,
     pub help: &'static str,
     pub kind: Kind,
+    /// Сколько вариантов [`Kind::Flags`] должно остаться включёнными.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub min: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// Чем выбирают.
@@ -52,6 +59,9 @@ pub enum Kind {
     },
     /// Кнопки: подпись и строка, которая пишется.
     Choice(&'static [(&'static str, &'static str)]),
+    /// Несколько из списка: подпись и строка. Пишется список строк в том
+    /// порядке, в каком варианты стоят здесь.
+    Flags(&'static [(&'static str, &'static str)]),
     /// `"#rrggbb"` или `"#rrggbbaa"`.
     Color,
     /// Строка: команда, имя.
@@ -66,6 +76,7 @@ impl Knob {
             name,
             help,
             kind,
+            min: 0,
         }
     }
 
@@ -99,6 +110,15 @@ impl Knob {
         Self::new(key, name, help, Kind::Choice(options))
     }
 
+    pub const fn flags(
+        key: &'static str,
+        name: &'static str,
+        help: &'static str,
+        options: &'static [(&'static str, &'static str)],
+    ) -> Self {
+        Self::new(key, name, help, Kind::Flags(options))
+    }
+
     pub const fn color(key: &'static str, name: &'static str, help: &'static str) -> Self {
         Self::new(key, name, help, Kind::Color)
     }
@@ -110,6 +130,12 @@ impl Knob {
     /// Поставить под подзаголовок.
     pub const fn group(mut self, group: &'static str) -> Self {
         self.group = group;
+        self
+    }
+
+    /// Не давать выключить последние `min` вариантов [`Self::flags`].
+    pub const fn at_least(mut self, min: usize) -> Self {
+        self.min = min;
         self
     }
 
@@ -134,6 +160,12 @@ impl Knob {
                 (min - 1e-6..=max + 1e-6).contains(&n)
             }
             (Kind::Choice(options), Value::String(s)) => options.iter().any(|(_, v)| v == s),
+            (Kind::Flags(options), Value::Array(list)) => {
+                list.len() >= self.min
+                    && list.iter().all(|value| {
+                        (value.as_str()).is_some_and(|s| options.iter().any(|(_, v)| *v == s))
+                    })
+            }
             (Kind::Color, Value::String(s)) => s.parse::<Color>().is_ok(),
             _ => false,
         };
@@ -164,6 +196,12 @@ mod tests {
         let wall = Knob::choice("wall", "", "", &[("нет", "none")]);
         assert!(wall.check(wall.read(&settings).unwrap()).is_ok());
         assert!(wall.check(&Value::String("oops".into())).is_err());
+        let sides = Knob::flags("sides", "", "", &[("а", "a"), ("б", "b")]).at_least(1);
+        let list = |of: &[&str]| Value::Array(of.iter().map(|s| Value::from(*s)).collect());
+        assert!(sides.check(&list(&["a", "b"])).is_ok());
+        assert!(sides.check(&list(&[])).is_err());
+        assert!(sides.check(&list(&["c"])).is_err());
+        assert!(sides.check(&Value::String("a".into())).is_err());
         let ink = Knob::color("ink", "", "");
         assert!(ink.check(ink.read(&settings).unwrap()).is_ok());
         assert!(ink.check(&Value::Integer(1)).is_err());

@@ -10,13 +10,8 @@
 let
   cfg = config.custom.apps.media;
   opts = import ./options.nix { inherit lib; };
-  artcraftApps = [ "photocraft" "gridcraft" "wordcraft" "deckcraft" "soundcraft" "figcraft" "filmcraft" "pdfcraft" ];
-in
-{
-  imports = [ inputs.artcraft.nixosModules.default ];
-
-  options.custom.apps.media = {
-    enable = opts.category "графику, видео и звук";
+  sal = import ../system/sal/lib.nix { inherit lib; };
+  programs = {
     artcraft.enable = opts.item "Artcraft";
     artcraft.photocraft.enable = opts.item "PhotoCraft";
     artcraft.gridcraft.enable = opts.item "GridCraft";
@@ -26,11 +21,6 @@ in
     artcraft.figcraft.enable = opts.item "FigCraft";
     artcraft.filmcraft.enable = opts.item "FilmCraft";
     artcraft.pdfcraft.enable = opts.item "PDFCraft";
-    artcraft.apps = lib.mkOption {
-      type = lib.types.listOf (lib.types.enum artcraftApps);
-      default = artcraftApps;
-      description = "Приложения Artcraft; список можно сократить или оставить пустым.";
-    };
     codecs.enable = opts.item "кодеки GStreamer";
     krita.enable = opts.item "Krita";
     gimp.enable = opts.item "GIMP";
@@ -45,6 +35,24 @@ in
     kew.enable = opts.item "kew";
     libresprite.enable = opts.item "LibreSprite (Flatpak)";
     asciidraw.enable = opts.item "AsciiDraw (Flatpak)";
+  };
+  artcraftApps = [ "photocraft" "gridcraft" "wordcraft" "deckcraft" "soundcraft" "figcraft" "filmcraft" "pdfcraft" ];
+in
+{
+  imports = [
+    inputs.artcraft.nixosModules.default
+    (sal.system "программы · графика и звук" (
+      opts.knobs "apps.media" programs { }
+    ))
+  ];
+
+  options.custom.apps.media = lib.recursiveUpdate programs {
+    enable = opts.category "графику, видео и звук";
+    artcraft.apps = lib.mkOption {
+      type = lib.types.listOf (lib.types.enum artcraftApps);
+      default = artcraftApps;
+      description = "Приложения Artcraft; список можно сократить или оставить пустым.";
+    };
   };
 
   config = lib.mkIf cfg.enable {

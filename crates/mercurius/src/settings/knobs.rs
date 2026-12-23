@@ -13,20 +13,22 @@ use mercurius::{
     text::TextStyle,
     ui::Ui,
     widget::Response,
-    widgets::{Choice, Label, Slider, TextInput, Toggle},
+    widgets::{Button, Choice, Label, Slider, TextInput, Toggle},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
     Plugins, Settings, Snapshot,
-    animations::{Line, Store, line_view},
+    animations::{Line, Store, line_view_with},
     rows::{decimal, snap},
-    widgets::{CONTROL_W, Locked},
+    widgets::{CONTROL_W, GlyphButton, Locked},
 };
 
 /// Начало имён всех виджетов ручек: `knob:frames:ring-width`.
 pub const PREFIX: &str = "knob:";
+/// Заголовок свёрнутой группы: дальше — её имя.
+pub const FOLD: &str = "fold:";
 /// Вместо имени плагина — у ручек NixOS: у плагина такого имени не бывает.
 const SYSTEM: &str = "@system";
 
@@ -61,6 +63,18 @@ pub struct KnobInfo {
     #[serde(default)]
     pub help: String,
     pub kind: Kind,
+    /// Сколько вариантов [`Kind::Flags`] должно остаться включёнными.
+    #[serde(default)]
+    pub min: usize,
+    /// Группа длинная: её строки свёрнуты под заголовок.
+    #[serde(default)]
+    pub fold: bool,
+    /// Ключ переключателя, без которого группа ничего не значит, и как он
+    /// стоит в системе — если самого его среди ручек нет.
+    #[serde(default)]
+    pub needs: Option<String>,
+    #[serde(default, rename = "needs-active")]
+    pub needs_active: Option<bool>,
     /// Значение в самом плагине; нет — плагин решает сам (цвет из темы).
     #[serde(default)]
     pub default: Option<Value>,
@@ -86,6 +100,8 @@ pub enum Kind {
     },
     /// Подпись и значение.
     Choice(Vec<(String, String)>),
+    /// Несколько из списка; значение — список строк.
+    Flags(Vec<(String, String)>),
     Color,
     Text,
 }
@@ -98,6 +114,7 @@ pub fn parse(values: Vec<Value>) -> Vec<KnobInfo> {
         .filter(|k: &KnobInfo| match &k.kind {
             Kind::Number { min, max, step, .. } => min < max && *step > 0.0,
             Kind::Choice(options) => !options.is_empty(),
+            Kind::Flags(options) => !options.is_empty() && k.min <= options.len(),
             _ => true,
         })
         .collect()
@@ -145,8 +162,64 @@ impl KnobInfo {
             Kind::Choice(options) => (options.iter())
                 .find(|(_, v)| value == v.as_str())
                 .map_or("—".into(), |(label, _)| label.clone()),
+            Kind::Flags(options) => {
+                let labels: Vec<&str> = (strings(Some(value)).into_iter())
+                    .map(|value| {
+                        (options.iter())
+                            .find(|(_, v)| v == value)
+                            .map_or(value, |(label, _)| label)
+                    })
+                    .collect();
+                if labels.is_empty() {
+                    "ничего".into()
+                } else {
+                    labels.join(", ")
+                }
+            }
             Kind::Color | Kind::Text => value.as_str().unwrap_or("—").into(),
         }
+    }
+
+    /// Список после щелчка по варианту `at`: известные — в порядке
+    /// описания, за ними незнакомые из `now`, чтобы не потерять.
+    fn flipped(&self, now: Option<&Value>, at: usize, on: bool) -> Result<Value, String> {
+        let Kind::Flags(options) = &self.kind else {
+            return Err("у ручки нет списка".into());
+        };
+        let now = strings(now);
+        let known: Vec<&str> = (options.iter().enumerate())
+            .filter(|(i, (_, v))| {
+                if *i == at {
+                    on
+                } else {
+                    now.contains(&v.as_str())
+                }
+            })
+            .map(|(_, (_, v))| v.as_str())
+            .collect();
+        if !on && known.len() < self.min {
+            return Err(match self.min {
+                1 => "Хотя бы один должен остаться включённым".into(),
+                min => format!("Включёнными должны остаться не меньше {min}"),
+            });
+        }
+        let unknown = (now.iter()).filter(|n| options.iter().all(|(_, v)| v != *n));
+        Ok(json!(
+            known.iter().chain(unknown).copied().collect::<Vec<_>>()
+        ))
+    }
+
+    /// Подходит ли под запрос (уже строчными): имя, пояснение, группа и
+    /// подписи вариантов.
+    fn found(&self, query: &str) -> bool {
+        let options: &[(String, String)] = match &self.kind {
+            Kind::Choice(options) | Kind::Flags(options) => options,
+            _ => &[],
+        };
+        [&self.name, &self.help, &self.group]
+            .into_iter()
+            .chain(options.iter().map(|(label, _)| label))
+            .any(|text| text.to_lowercase().contains(query))
     }
 
     /// Что поле ввода пишет в Соль: `None` — пусто, вернуть как было.
@@ -160,6 +233,33 @@ impl KnobInfo {
         }
         Ok(Some(json!(text)))
     }
+}
+
+/// Включено ли то, без чего группа ничего не значит.
+fn needed(knobs: &[KnobInfo], of: &KnobInfo, salt: Option<&Value>, owner: &str) -> bool {
+    let Some(key) = &of.needs else {
+        return true;
+    };
+    let known = knobs.iter().find(|k| k.key == *key);
+    (known.and_then(|k| k.salted(salt, owner).or(k.base())))
+        .and_then(Value::as_bool)
+        .or(of.needs_active)
+        .unwrap_or(true)
+}
+
+/// Строки из списка; не список — пусто.
+fn strings(value: Option<&Value>) -> Vec<&str> {
+    (value.and_then(Value::as_array).into_iter().flatten())
+        .filter_map(Value::as_str)
+        .collect()
+}
+
+/// Ручки, подходящие под запрос, без учёта регистра.
+pub fn matching(knobs: &[KnobInfo], query: &str) -> Vec<KnobInfo> {
+    let query = query.trim().to_lowercase();
+    (knobs.iter().filter(|k| k.found(&query)))
+        .cloned()
+        .collect()
 }
 
 /// Цвет, как его понимает Alchemist: короткая запись `#rgb` не годится.
@@ -213,9 +313,29 @@ impl Settings {
         self.status = failed;
     }
 
+    /// Ручки под запрос поиска: откуда и какие. Плагины — только
+    /// включённые, как в своём разделе.
+    pub(super) fn found_knobs(&self) -> Vec<(&str, &str, Vec<KnobInfo>)> {
+        let system = (self.system_knobs.as_deref()).map(|k| ("Система", SYSTEM, k));
+        let plugins = match &self.plugins {
+            Plugins::Ready(list) => list.as_slice(),
+            _ => &[],
+        };
+        let plugins = (plugins.iter())
+            .filter(|p| p.enabled)
+            .map(|p| (p.name.as_str(), p.name.as_str(), p.knobs.as_slice()));
+        (system.into_iter().chain(plugins))
+            .map(|(title, owner, knobs)| (title, owner, matching(knobs, &self.query)))
+            .filter(|(_, _, knobs)| !knobs.is_empty())
+            .collect()
+    }
+
     /// Строки ручек плагина под его выключателем.
     pub(super) fn knobs_view(&self, ui: &mut Ui, snap: &Snapshot, owner: &str, knobs: &[KnobInfo]) {
         let mut group = "";
+        let mut hidden = false;
+        // Найденное видно сразу.
+        let searching = !self.query.trim().is_empty();
         for knob in knobs {
             let id = format!("{PREFIX}{owner}:{}", knob.key);
             let (store, path) = place(owner, &knob.key);
@@ -225,11 +345,36 @@ impl Settings {
             };
             if knob.group != group {
                 group = &knob.group;
-                let title = Label::new(&format!("{id}:group"), group);
-                let above = Group::column().shrinkable().inset(0.0, 10.0);
-                ui.group(above, |ui| {
-                    ui.push(title.style(TextStyle::LABEL).faint());
-                });
+                hidden = knob.fold && !searching && !self.unfolded.contains(group);
+                if knob.fold && !searching {
+                    let all: Vec<_> = knobs.iter().filter(|k| k.group == group).collect();
+                    let on = (all.iter())
+                        .filter(|k| k.salted(salt, owner).or(k.base()) == Some(&Value::Bool(true)))
+                        .count();
+                    let sign = if hidden { "▸" } else { "▾" };
+                    let state = if needed(knobs, knob, salt, owner) {
+                        format!("{on} из {}", all.len())
+                    } else {
+                        "выключено".into()
+                    };
+                    let text = format!("{sign} {group} · {state}");
+                    let above = Group::column().shrinkable().inset(0.0, 6.0);
+                    ui.group(above, |ui| {
+                        ui.push(Button::new(&format!("{FOLD}{group}"), &text).label_style());
+                    });
+                    if hidden {
+                        continue;
+                    }
+                } else {
+                    let title = Label::new(&format!("{id}:group"), group);
+                    let above = Group::column().shrinkable().inset(0.0, 10.0);
+                    ui.group(above, |ui| {
+                        ui.push(title.style(TextStyle::LABEL).faint());
+                    });
+                }
+            }
+            if hidden {
+                continue;
             }
             let salted = knob.salted(salt, owner);
             let now = salted.or(knob.base());
@@ -258,12 +403,17 @@ impl Settings {
                 salted: salted.is_some(),
                 lock: lock.as_deref(),
             };
-            line_view(ui, self.narrow, line, |ui, locked| {
+            let control = |ui: &mut Ui, locked| {
                 if locked {
                     let text = knob.show(now);
                     ui.push(Locked::new(&format!("{id}:locked"), &text, None));
                 } else {
                     knob_control(ui, &id, knob, now, salted.is_some());
+                }
+            };
+            line_view_with(ui, self.narrow, line, control, |ui| {
+                if lock.is_none() {
+                    flag_rows(ui, &id, knob, now);
                 }
             });
         }
@@ -293,6 +443,7 @@ impl Settings {
             return false;
         };
         let (store, path) = place(plugin, key);
+        let flags = matches!(knob.kind, Kind::Flags(_));
         let value = match (&knob.kind, response) {
             (_, Response::Clicked) if id.ends_with(":forget") => None,
             (Kind::Toggle, Response::Toggled(on)) => Some(json!(on)),
@@ -300,6 +451,24 @@ impl Settings {
                 Some((_, value)) => Some(json!(value)),
                 None => return false,
             },
+            (Kind::Flags(_), Response::Toggled(on)) => {
+                let Some(at) = flag_at(id) else {
+                    return false;
+                };
+                let values = match store {
+                    Store::System => &self.system,
+                    _ => &self.alchemist,
+                };
+                let salt = values.as_ref().and_then(|v| v.unlocked().ok());
+                let now = knob.salted(salt.as_ref(), plugin).or(knob.base());
+                match knob.flipped(now, at, on) {
+                    Ok(value) => Some(value),
+                    Err(why) => {
+                        self.knob_error = Some((format!("{PREFIX}{plugin}:{key}"), why));
+                        return true;
+                    }
+                }
+            }
             (
                 Kind::Number {
                     min,
@@ -328,7 +497,8 @@ impl Settings {
         };
         // Ползунок отвечает на каждое движение: одно и то же — не писать.
         let last = (path, value);
-        if last.1.is_some() && self.knob_last.as_ref() == Some(&last) {
+        // Список считается от того, что в Соли сейчас: его пишут всегда.
+        if !flags && last.1.is_some() && self.knob_last.as_ref() == Some(&last) {
             return false;
         }
         match &last.1 {
@@ -341,10 +511,40 @@ impl Settings {
     }
 }
 
+/// Номер варианта из `knob:frames:sides:flag:2`.
+fn flag_at(id: &str) -> Option<usize> {
+    id.rsplit_once(":flag:")?.1.parse().ok()
+}
+
+/// Под строкой «несколько из списка» — по выключателю на вариант.
+fn flag_rows(ui: &mut Ui, id: &str, knob: &KnobInfo, now: Option<&Value>) {
+    let Kind::Flags(options) = &knob.kind else {
+        return;
+    };
+    let chosen = strings(now);
+    for (i, (label, value)) in options.iter().enumerate() {
+        let id = format!("{id}:flag:{i}");
+        let on = chosen.contains(&value.as_str());
+        ui.group(Group::row().shrinkable().inset(0.0, 4.0).gap(12.0), |ui| {
+            // Места знака Соли и «↺» — как у обычной строки, но пустые.
+            let mark = Label::new(&format!("{id}:mark"), "");
+            ui.push(mark.style(TextStyle::SYMBOL.scale(0.6)).reserve("◆"));
+            let mut name = Label::new(&format!("{id}:name"), label).shrink();
+            name.set_strong(on);
+            ui.push(name).spacer();
+            ui.push_kept(Toggle::new(&id, label, on));
+            ui.push(GlyphButton::new(&format!("{id}:none"), "↺", "", false));
+        });
+        super::animations::set_toggle(ui, &id, on);
+    }
+}
+
 /// Выбор справа. Значение могло прийти и не из этого окна, поэтому
 /// переживший пересборку виджет получает его заново.
 fn knob_control(ui: &mut Ui, id: &str, knob: &KnobInfo, now: Option<&Value>, salted: bool) {
     match &knob.kind {
+        // Выключатели — под строкой: [`flag_rows`].
+        Kind::Flags(_) => {}
         Kind::Toggle => {
             let on = now.and_then(Value::as_bool).unwrap_or(false);
             ui.push_kept(Toggle::new(id, &knob.name, on));
@@ -450,6 +650,66 @@ mod tests {
         assert_eq!(whole.show(Some(&json!(3))), "3 px");
         let real = knob(kind, json!(0.5));
         assert_eq!(real.number(3.0), json!(3.0));
+    }
+
+    #[test]
+    fn group_knows_whether_its_category_is_on() {
+        let list = parse(vec![
+            json!({"key": "a.enable", "name": "А", "kind": "toggle", "default": false}),
+            json!({"key": "a.b", "name": "Б", "kind": "toggle", "needs": "a.enable"}),
+            json!({"key": "c.d", "name": "В", "kind": "toggle",
+                "needs": "c.enable", "needs-active": false}),
+        ]);
+        assert!(needed(&list, &list[0], None, SYSTEM));
+        assert!(!needed(&list, &list[1], None, SYSTEM));
+        assert!(!needed(&list, &list[2], None, SYSTEM));
+        // Включили только что, rebuild ещё не было.
+        let salt = json!({"a": {"enable": true}});
+        assert!(needed(&list, &list[1], Some(&salt), SYSTEM));
+    }
+
+    #[test]
+    fn flags_are_parsed() {
+        let kind = json!({"flags": [["а", "a"], ["б", "b"]]});
+        let list = parse(vec![
+            json!({"key": "a", "name": "А", "kind": kind, "min": 1}),
+            json!({"key": "b", "name": "Б", "kind": kind, "min": 3}),
+            json!({"key": "c", "name": "В", "kind": {"flags": []}}),
+        ]);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].min, 1);
+        assert_eq!(list[0].show(Some(&json!(["a", "b"]))), "а, б");
+        assert_eq!(list[0].show(Some(&json!([]))), "ничего");
+        assert_eq!(target("knob:frames:a:flag:1"), Some(("frames", "a")));
+        assert_eq!(flag_at("knob:frames:a:flag:1"), Some(1));
+    }
+
+    #[test]
+    fn flags_keep_the_order_the_last_one_and_unknown_values() {
+        let options = json!({"flags": [["а", "a"], ["б", "b"], ["в", "c"]]});
+        let mut k = knob(options, json!(["a"]));
+        let now = json!(["новое", "c"]);
+        assert_eq!(
+            k.flipped(Some(&now), 0, true),
+            Ok(json!(["a", "c", "новое"]))
+        );
+        assert_eq!(k.flipped(Some(&now), 2, false), Ok(json!(["новое"])));
+        k.min = 1;
+        // Незнакомое значение за включённый вариант не считается.
+        assert!(k.flipped(Some(&now), 2, false).is_err());
+        assert_eq!(k.flipped(None, 1, true), Ok(json!(["b"])));
+    }
+
+    #[test]
+    fn search_looks_at_names_help_groups_and_options() {
+        let list = parse(vec![json!({
+            "key": "a", "group": "Размеры", "name": "Зазор", "help": "Между окнами",
+            "kind": {"flags": [["Сверху", "top"]]},
+        })]);
+        for query in ["ЗАЗОР", "между", "размер", " сверху "] {
+            assert_eq!(matching(&list, query).len(), 1, "{query}");
+        }
+        assert!(matching(&list, "top").is_empty(), "значения не ищутся");
     }
 
     #[test]

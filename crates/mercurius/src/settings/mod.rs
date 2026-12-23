@@ -15,7 +15,11 @@ mod motion_view;
 mod rows;
 mod widgets;
 
-use std::{collections::HashMap, path::PathBuf, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    time::Duration,
+};
 
 use anyhow::{Result, bail};
 use mercurius::{
@@ -131,6 +135,8 @@ struct Settings {
     knob_last: Option<(String, Option<sal::Value>)>,
     /// Ручка, чьё поле не принято, и почему: видно в её строке.
     knob_error: Option<(String, String)>,
+    /// Развёрнутые длинные группы ручек.
+    unfolded: HashSet<String>,
     /// Плагин, чьи ручки раскрыты.
     open_plugin: Option<String>,
     theme_path: Option<PathBuf>,
@@ -241,6 +247,7 @@ impl Settings {
             slid: HashMap::new(),
             knob_last: None,
             knob_error: None,
+            unfolded: HashSet::new(),
             open_plugin: None,
             theme_path,
             section: Section::Look,
@@ -484,6 +491,12 @@ impl Settings {
     ) {
         let searching = !self.query.trim().is_empty();
         let found = filter(&self.query);
+        let knobs = if searching {
+            self.found_knobs()
+        } else {
+            Vec::new()
+        };
+        let count = found.len() + knobs.iter().map(|(.., k)| k.len()).sum::<usize>();
         let (title, subtitle, reset) = if self.freeze.is_some() {
             (
                 "Закрепить в Nix",
@@ -491,7 +504,7 @@ impl Settings {
                 false,
             )
         } else if searching {
-            ("Поиск", format!("найдено: {}", found.len()), false)
+            ("Поиск", format!("найдено: {count}"), false)
         } else {
             let section = self.section;
             let reset = !section.roots().is_empty()
@@ -532,10 +545,25 @@ impl Settings {
         if let Some(freeze) = &self.freeze {
             self.freeze_view(ui, freeze);
         } else if searching {
-            if found.is_empty() {
+            let waiting = matches!(self.plugins, Plugins::Loading);
+            if count == 0 && !waiting {
                 ui.push(Label::new("none", "Ничего не найдено").faint());
             }
             self.rows_view(ui, &found, snap, theme, fonts);
+            for (title, owner, knobs) in &knobs {
+                let inside = Group::column().shrinkable().gap(0.0);
+                ui.group(inside, |ui| {
+                    ui.push(
+                        Label::new(&format!("found:{owner}"), title)
+                            .style(TextStyle::LABEL)
+                            .muted(),
+                    );
+                    self.knobs_view(ui, snap, owner, knobs);
+                });
+            }
+            if waiting {
+                ui.push(Label::new("plugins:wait", "Спрашиваю Alchemist…").faint());
+            }
         } else {
             let rows = rows::rows(self.section);
             let rows: Vec<&Row> = rows.iter().collect();
@@ -1400,6 +1428,10 @@ impl Program for Settings {
                 self.query = text;
                 self.freeze = None;
                 self.new_page(shell, surface);
+                // Ручки плагинов тоже ищутся: спросить, если ещё не.
+                if !self.query.trim().is_empty() && matches!(self.plugins, Plugins::Idle) {
+                    self.fetch_plugins(shell, None);
+                }
                 // Найденная строка — в виду (её имя или пояснение стадии).
                 if !self.query.trim().is_empty()
                     && let Some(row) = filter(&self.query).first()
@@ -1460,6 +1492,13 @@ impl Program for Settings {
                 let name = &id["plugin-open:".len()..];
                 self.open_plugin =
                     (self.open_plugin.as_deref() != Some(name)).then(|| name.to_owned());
+                true
+            }
+            (id, Response::Clicked) if id.starts_with(knobs::FOLD) => {
+                let group = &id[knobs::FOLD.len()..];
+                if !self.unfolded.remove(group) {
+                    self.unfolded.insert(group.to_owned());
+                }
                 true
             }
             (id, response) if id.starts_with(knobs::PREFIX) => {
@@ -1769,17 +1808,48 @@ mod tests {
                 "help": "Пусто — из темы", "kind": "color"}),
             json!({"key": "cmd", "name": "Чем блокировать", "help": "Команда; применить — Enter",
                 "kind": "text", "default": "mercurius lock"}),
+            json!({"key": "a.enable", "group": "программы · графика и звук", "fold": true,
+                "name": "Редактор", "kind": "toggle", "default": true}),
+            json!({"key": "parts", "name": "Что показывать в подписи окна", "min": 1,
+                "help": "Хотя бы одно", "default": ["title"],
+                "kind": {"flags": [["заголовок окна, как его называет сама программа", "title"],
+                ["название программы из её файла запуска", "app"],
+                ["номер рабочего стола и имя монитора", "place"]]}}),
         ])
     }
 
     #[test]
+    fn search_finds_knobs_of_the_system_and_of_plugins() {
+        let mut settings = Settings::new(None);
+        settings.system_knobs = Some(sample_knobs());
+        settings.plugins = Plugins::Ready(vec![PluginInfo {
+            name: "frames".into(),
+            about: String::new(),
+            built: true,
+            enabled: true,
+            layout: false,
+            extension: true,
+            knobs: sample_knobs(),
+        }]);
+        settings.query = "ПРОГРАММА".into();
+        let found = settings.found_knobs();
+        let from: Vec<&str> = found.iter().map(|(title, ..)| *title).collect();
+        assert_eq!(from, ["Система", "frames"]);
+        settings.query = "такого нет".into();
+        assert!(settings.found_knobs().is_empty());
+    }
+
+    #[test]
     fn every_section_fits_the_window() {
-        for section in Section::ALL {
+        for (section, query) in (Section::ALL.map(|s| (s, "")).into_iter())
+            .chain([(Section::Look, "подпис"), (Section::Look, "окн")])
+        {
             let mut settings = Settings::new(None);
             settings.values = None;
             settings.alchemist = None;
             settings.system = None;
             settings.section = section;
+            settings.query = query.into();
             settings.system_knobs = Some(sample_knobs());
             let layer = |name: &str| json!({"name": name, "about": "окно", "base": {"duration": 280}, "config": {}});
             let windows = motion::parse_windows(&json!({
@@ -1827,7 +1897,7 @@ mod tests {
                         let h = a.y1.min(b.y1) - a.y0.max(b.y0);
                         assert!(
                             w <= 0.5 || h <= 0.5,
-                            "{section:?} при {width}: {:?}{:?} лежит на {:?}{:?}",
+                            "{section:?} «{query}» при {width}: {:?}{:?} лежит на {:?}{:?}",
                             node.label(),
                             node.value(),
                             other.label(),

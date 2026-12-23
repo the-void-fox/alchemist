@@ -66,7 +66,10 @@ in
     environment = lib.mkIf cfg.enable {
       systemPackages = [ pkgs.sal ];
       # Что показать в разделе «Система» и что из этого закреплено.
-      etc."sal/system.json".text = builtins.toJSON (map (k: removeAttrs k [ "lock" ]) cfg.system);
+      etc."sal/system.json".text = builtins.toJSON (
+        # Группы — по алфавиту: порядок модулей ничего не говорит.
+        builtins.sort (a: b: a.group < b.group) (map (k: removeAttrs k [ "lock" ]) cfg.system)
+      );
       etc."sal/system.locks.json".text = builtins.toJSON (
         lib.foldl' lib.recursiveUpdate { } (
           map (k: lib.setAttrByPath (lib.splitString "." k.key) k.lock) (

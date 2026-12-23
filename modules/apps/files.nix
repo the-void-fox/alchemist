@@ -5,16 +5,8 @@
 let
   cfg = config.custom.apps.files;
   opts = import ./options.nix { inherit lib; };
-  codeNautilus = pkgs.code-nautilus.overrideAttrs (old: {
-    postPatch = (old.postPatch or "") + ''
-      substituteInPlace code-nautilus.py \
-        --replace-fail "'code'" "'codium'"
-    '';
-  });
-in
-{
-  options.custom.apps.files = {
-    enable = opts.category "расширения файлового менеджера и синхронизацию";
+  sal = import ../system/sal/lib.nix { inherit lib; };
+  programs = {
     nautilus-terminal.enable = opts.item "«Открыть в терминале» для Nautilus";
     sushi.enable = opts.item "просмотр по пробелу (Sushi)";
     gvfs.enable = opts.item "GVfs: корзина, сеть, телефоны";
@@ -24,6 +16,26 @@ in
     ranger.enable = opts.item "ranger";
     syncthing.enable = opts.item "Syncthing";
     fragments.enable = opts.item "Fragments (торренты, Flatpak)";
+  };
+  codeNautilus = pkgs.code-nautilus.overrideAttrs (old: {
+    postPatch = (old.postPatch or "") + ''
+      substituteInPlace code-nautilus.py \
+        --replace-fail "'code'" "'codium'"
+    '';
+  });
+in
+{
+  imports = [
+    # Не выносятся: Syncthing открывает порты, GVfs поднимает udisks2 от root.
+    (sal.system "программы · файлы" (
+      opts.knobs "apps.files" (removeAttrs programs [ "gvfs" "syncthing" ]) {
+        sushi = { name = "Sushi"; help = "просмотр по пробелу"; };
+      }
+    ))
+  ];
+
+  options.custom.apps.files = lib.recursiveUpdate programs {
+    enable = opts.category "расширения файлового менеджера и синхронизацию";
   };
 
   config = lib.mkIf cfg.enable {
