@@ -95,6 +95,52 @@ rec {
       });
     };
 
+  # Ручки модуля NixOS в настройках (раздел «Система»):
+  #   imports = [ (sal.system "терминал" [ { option = "shell.theme"; name = …; kind = …; } ]) ];
+  # option — опция под custom; kind, group и остальное — как у Knob плагинов
+  # Alchemist (crates/alchemist-api). Выбор лежит в sal/system.nix под теми же
+  # путями и действует после rebuild; что модуль умеет сразу — его дело.
+  # Защиту (USBGuard, Secure Boot, подписи модулей) сюда не выносить: файл
+  # Соли пишет любая программа пользователя.
+  system =
+    group: knobs:
+    { config, options, ... }:
+    let
+      values = config.custom.sal.values.system or { };
+      path = knob: lib.splitString "." knob.option;
+      describe =
+        knob:
+        let
+          option = lib.getAttrFromPath (path knob) options.custom;
+          pinned = option.highestPrio < priority;
+        in
+        {
+          inherit group;
+          key = knob.option;
+          help = "";
+          default = option.default or null;
+          config = if pinned then option.value else null;
+          active = option.value;
+          lock =
+            if pinned then relative (builtins.head option.definitionsWithLocations).file else null;
+        }
+        // removeAttrs knob [ "option" ];
+    in
+    {
+      _file = "sal/system.nix";
+      config.custom = lib.mkMerge (
+        [ { sal.system = map describe knobs; } ]
+        ++ map (
+          knob:
+          lib.setAttrByPath (path knob) (
+            lib.mkIf (lib.hasAttrByPath (path knob) values) (
+              lib.mkOverride priority (lib.getAttrFromPath (path knob) values)
+            )
+          )
+        ) knobs
+      );
+    };
+
   # Закреплённое у программы из частей: общие settings и, под именем раздела,
   # settings частей — теми же путями, что в файле Соли (bar.position).
   # options — опции программы (options.custom.<программа>).

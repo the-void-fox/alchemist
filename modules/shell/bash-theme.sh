@@ -1,4 +1,7 @@
 # bash-theme — тема оболочки. PANEL, AVAILABLE и CURRENT приходят из ./default.nix.
+#
+# Выбор лежит в Соли и виден сразу, в новом окне. Строка custom.shell.theme в
+# пульте сильнее: пока она есть, меняется она, и нужен rebuild.
 
 usage() {
   cat <<EOF
@@ -6,10 +9,23 @@ usage() {
 ${c_info}  bash-theme — тема оболочки${c_off}
 
     bash-theme list        все темы
-    bash-theme current     включённая в пульте
+    bash-theme current     включённая
     bash-theme set ТЕМА    сменить
 
 EOF
+}
+
+# Тема из Соли; нет выбора — остаётся CURRENT.
+load_salt() {
+  local value
+  value=$(sal get system shell.theme 2>/dev/null) || return 0
+  value=${value//\"/}
+  if contains "$value" "${AVAILABLE[@]}"; then CURRENT=$value; fi
+}
+
+# Строка темы в пульте.
+pinned() {
+  [[ -f $PANEL ]] && grep -qE '^[[:space:]]*custom\.shell\.theme[[:space:]]*=' "$PANEL"
 }
 
 load_current() {
@@ -33,7 +49,15 @@ list() {
 set_theme() {
   local theme=$1 backup line tmp status=0
   if ! contains "$theme" "${AVAILABLE[@]}"; then list; fail "Темы «$theme» нет."; fi
-  load_current || fail "В $PANEL нет строки custom.shell.theme = \"…\";"
+  if ! pinned; then
+    load_salt
+    if [[ $theme == "$CURRENT" ]]; then warn "ℹ Тема «$theme» уже включена."; return; fi
+    sal set system shell.theme "$theme" || fail "Соль не записала тему."
+    ok "✓ Тема: $CURRENT → $theme"
+    ok "Она уже в новом окне терминала; баннер входа, sudo и VoidDash — после rebuild."
+    return
+  fi
+  load_current || fail "Строку custom.shell.theme в $PANEL не разобрать: нужно custom.shell.theme = \"…\";"
   if [[ $theme == "$CURRENT" ]]; then warn "ℹ Тема «$theme» уже включена."; return; fi
   line='^([[:space:]]*custom\.shell\.theme[[:space:]]*=[[:space:]]*)"[^"]*";'
   backup=$(mktemp)
@@ -48,7 +72,7 @@ set_theme() {
   if ((status != 2)); then rm -f "$backup"; fi
 }
 
-if [[ -f $PANEL ]]; then load_current || true; fi
+if pinned; then load_current || true; else load_salt; fi
 case ${1:-help} in
   list | ls | l) list ;;
   current | c) info "🎨 Тема: $CURRENT" ;;

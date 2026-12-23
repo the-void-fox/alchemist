@@ -13,6 +13,27 @@ use crate::nix::{self, Doc, SyntaxError};
 use crate::watch::Watch;
 use crate::{Error, Result, key};
 
+/// Настройки самой NixOS: ключ — путь опции под `custom` (`shell.theme`).
+/// Какие опции можно менять, описывают модули (`/etc/sal/system.json`).
+pub const SYSTEM: &str = "system";
+
+/// Обойти листья: путь опции и значение.
+fn options<'a>(
+    value: &'a Value,
+    path: &mut Vec<&'a str>,
+    each: &mut impl FnMut(&[&str], &Value) -> Result<()>,
+) -> Result<()> {
+    let Value::Object(map) = value else {
+        return each(path, value);
+    };
+    for (name, value) in map {
+        path.push(name);
+        options(value, path, each)?;
+        path.pop();
+    }
+    Ok(())
+}
+
 /// Значения, выбранные в интерфейсе: `$SAL_DIR/<программа>.nix`, а без
 /// `SAL_DIR` — `~/.config/sal/<программа>.nix`.
 ///
@@ -147,7 +168,19 @@ impl Values {
     /// Строки для `configuration.nix`:
     /// `custom.<программа>.settings = { … };`, а для разделов со своей
     /// опцией — `custom.<программа>.<раздел>.settings = { … };`.
+    ///
+    /// У [`SYSTEM`] ключи — сами опции: `custom.shell.theme = "nixi";`.
     pub fn freeze(&self) -> Result<String> {
+        if self.program == SYSTEM {
+            let mut lines = String::new();
+            let all = self.all()?;
+            options(&all, &mut vec!["custom"], &mut |path, value| {
+                let value = crate::to_nix(value)?;
+                lines += &format!("{} = {value};\n", key::render(path));
+                Ok(())
+            })?;
+            return Ok(lines);
+        }
         let sections: Vec<String> = read_json(self.sections.as_deref())?.unwrap_or_default();
         let mut common = self.all()?;
         let mut own = String::new();
@@ -672,6 +705,18 @@ mod tests {
         assert_eq!(
             values.get::<String>("stage").unwrap().as_deref(),
             Some("albedo")
+        );
+    }
+
+    #[test]
+    fn system_freezes_into_options() {
+        let tmp = TempDir::new();
+        let values = Values::in_dir(SYSTEM, &tmp.0).unwrap();
+        values.set("shell.theme", "nixi").unwrap();
+        values.set("today.autostart", "off").unwrap();
+        assert_eq!(
+            values.freeze().unwrap(),
+            "custom.shell.theme = \"nixi\";\ncustom.today.autostart = \"off\";\n"
         );
     }
 

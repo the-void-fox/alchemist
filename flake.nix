@@ -116,6 +116,7 @@
         custom.mercurius.bar.settings.position = "top";
         custom.desktop.sessions = [ "alchemist" ];
         custom.alchemist.settings.input.focus-follows-mouse = false;
+        custom.today.autostart = "problems";
       };
       scriptNames = [ "bash-theme" "desktop-env" "diag" "luks-header-backup" "rebuild" "secureboot-backup" "space-report" "today" "votv" "vpn" ];
       scripts =
@@ -232,6 +233,8 @@
             bad = builtins.tryEval (builtins.deepSeq (sal.read ./tests/sal "bad") null);
             alchemist = cfg.custom.alchemist.settings;
             alchemistLocks = builtins.fromJSON cfg.environment.etc."sal/alchemist.locks.json".text;
+            knobs = lib.listToAttrs (map (k: lib.nameValuePair k.key k) (builtins.fromJSON cfg.environment.etc."sal/system.json".text));
+            systemLocks = builtins.fromJSON cfg.environment.etc."sal/system.locks.json".text;
           in
           assert theme.colors.accent == "#7aa2f7";
           assert theme.font.size == 14;
@@ -255,6 +258,14 @@
           assert lib.hasPrefix "flake.nix:" alchemistLocks.input.focus-follows-mouse;
           assert !(alchemistLocks ? animations);
           assert cfg.environment.etc."xdg/alchemist/config.toml".enable;
+          # Опции NixOS из интерфейса: Соль ниже строк конфига.
+          assert cfg.custom.shell.theme == "nixi";
+          assert cfg.custom.today.autostart == "problems";
+          assert knobs."shell.theme".active == "nixi" && knobs."shell.theme".default == "minimal";
+          assert knobs."shell.theme".config == null;
+          assert knobs."today.autostart".config == "problems";
+          assert systemLocks == { today.autostart = "flake.nix"; };
+          assert cfg.custom.security.usbguard.enable == example.config.custom.security.usbguard.enable;
           pkgs.runCommand "alchemist-sal-eval" { } "touch $out";
         vm = import ./tests/vm.nix { inherit inputs pkgs; };
       };

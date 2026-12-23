@@ -78,3 +78,36 @@ if watch.changed()? { /* перечитать */ }
 ## Лицензия
 
 GPL-3.0-or-later.
+
+## Опции NixOS
+
+Программа `system` — не программа, а сама система: ключ — путь опции под
+`custom`. Менять можно то, что описал модуль:
+
+```nix
+imports = [
+  (sal.system "терминал" [
+    {
+      option = "shell.theme";          # custom.shell.theme
+      name = "Тема терминала";
+      kind.choice = [ [ "nixi" "nixi" ] [ "hacker" "hacker" ] ];
+    }
+  ])
+];
+```
+
+`sal` здесь — `import modules/system/sal/lib.nix`. Виды ручек те же, что у
+плагинов Alchemist: `"toggle"`, `"text"`, `"color"`, `choice`, `number`.
+`mercurius settings` рисует их в разделе «Система», ничего не зная о модуле,
+выбор ложится в `sal/system.nix` и попадает в систему с `rebuild`; пока не
+попал — строка говорит «ждёт rebuild». Что можно применить сразу, модуль
+читает из Соли сам (тема терминала — при запуске bash).
+
+```sh
+sal set system shell.theme nixi
+sal freeze system                # custom.shell.theme = "nixi";
+```
+
+Берутся только описанные опции: чужой ключ в `sal/system.nix` ни на что не
+влияет. Защиту (USBGuard, Secure Boot, проверку модулей ядра) так не выносят: файл
+Соли может переписать любая программа пользователя.

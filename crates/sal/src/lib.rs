@@ -12,7 +12,7 @@ mod watch;
 pub use key::{parse as parse_key, render as key};
 pub use nix::SyntaxError;
 pub use serde_json::Value;
-pub use store::{State, Values};
+pub use store::{SYSTEM, State, Values};
 pub use watch::Watch;
 
 /// Значение текстом Nix — так, как Соль пишет его в файл.

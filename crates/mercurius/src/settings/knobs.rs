@@ -2,6 +2,10 @@
 //! плагин (`alchemist_api::Knob`). Приложение не знает ни одного плагина:
 //! ключ, имя, пояснение и вид выбора приходят в `alchemist msg plugins`, а
 //! выбор ложится в Соль Alchemist — `<плагин>.<ключ>`.
+//!
+//! Так же описывают себя модули NixOS (`sal.system` в `modules/system/sal`):
+//! их ручки — в `/etc/sal/system.json`, выбор — в Соли `system`, ключ там —
+//! путь опции под `custom`.
 
 use mercurius::{
     layout::Group,
@@ -16,15 +20,36 @@ use serde_json::{Value, json};
 
 use super::{
     Plugins, Settings, Snapshot,
-    animations::{Line, line_view},
-    lists::PluginInfo,
-    motion::Owner,
+    animations::{Line, Store, line_view},
     rows::{decimal, snap},
     widgets::{CONTROL_W, Locked},
 };
 
 /// Начало имён всех виджетов ручек: `knob:frames:ring-width`.
 pub const PREFIX: &str = "knob:";
+/// Вместо имени плагина — у ручек NixOS: у плагина такого имени не бывает.
+const SYSTEM: &str = "@system";
+
+/// Ручки модулей NixOS; `None` — система собрана без них.
+pub fn system() -> Option<Vec<KnobInfo>> {
+    let dir = std::env::var_os("SAL_LOCKS_DIR").unwrap_or_else(|| "/etc/sal".into());
+    let text = std::fs::read_to_string(std::path::Path::new(&dir).join("system.json")).ok()?;
+    match serde_json::from_str(&text) {
+        Ok(list) => Some(parse(list)),
+        Err(e) => {
+            tracing::warn!("system.json: {e}");
+            None
+        }
+    }
+}
+
+/// Где лежит ручка и под каким ключом.
+fn place(owner: &str, key: &str) -> (Store, String) {
+    match owner {
+        SYSTEM => (Store::System, key.to_owned()),
+        plugin => (Store::Alchemist, format!("{plugin}.{key}")),
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct KnobInfo {
@@ -42,6 +67,10 @@ pub struct KnobInfo {
     /// Что задано в файлах конфига.
     #[serde(default)]
     pub config: Option<Value>,
+    /// С чем собрана система: поменяли — ждёт rebuild. У плагинов нет, у
+    /// них всё сразу.
+    #[serde(default)]
+    pub active: Option<Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -80,9 +109,14 @@ impl KnobInfo {
         self.config.as_ref().or(self.default.as_ref())
     }
 
-    fn salted<'a>(&self, salt: Option<&'a Value>, plugin: &str) -> Option<&'a Value> {
-        let table = salt?.get(plugin)?;
-        self.key.split('.').try_fold(table, |v, part| v.get(part))
+    fn salted<'a>(&self, salt: Option<&'a Value>, owner: &str) -> Option<&'a Value> {
+        let (_, path) = place(owner, &self.key);
+        path.split('.').try_fold(salt?, |v, part| v.get(part))
+    }
+
+    /// Выбор ещё не в системе.
+    fn waits(&self, now: Option<&Value>) -> bool {
+        self.active.is_some() && self.active.as_ref() != now
     }
 
     /// Плагин ждёт целое число.
@@ -149,11 +183,46 @@ fn target(id: &str) -> Option<(&str, &str)> {
 }
 
 impl Settings {
+    /// Раздел «Система».
+    pub(super) fn system_view(&self, ui: &mut Ui, snap: &Snapshot) {
+        match self.system_knobs.as_deref() {
+            Some(knobs) if !knobs.is_empty() => {
+                let inside = Group::column().shrinkable().gap(0.0);
+                ui.group(inside, |ui| self.knobs_view(ui, snap, SYSTEM, knobs));
+            }
+            _ => {
+                let text = "Модули NixOS ничего не описали: нет /etc/sal/system.json";
+                ui.push(Label::new("system:none", text).faint().shrink());
+            }
+        }
+    }
+
+    /// Всё, что выбрано в «Системе», — как в конфиге.
+    pub(super) fn forget_system(&mut self) {
+        let keys: Vec<String> = (self.system_knobs.iter().flatten())
+            .map(|k| k.key.clone())
+            .collect();
+        let mut failed = String::new();
+        for key in keys {
+            self.forget_in(Store::System, &key);
+            if !self.status.is_empty() {
+                failed = std::mem::take(&mut self.status);
+            }
+        }
+        self.knob_last = None;
+        self.status = failed;
+    }
+
     /// Строки ручек плагина под его выключателем.
-    pub(super) fn knobs_view(&self, ui: &mut Ui, snap: &Snapshot, plugin: &PluginInfo) {
+    pub(super) fn knobs_view(&self, ui: &mut Ui, snap: &Snapshot, owner: &str, knobs: &[KnobInfo]) {
         let mut group = "";
-        for knob in &plugin.knobs {
-            let id = format!("{PREFIX}{}:{}", plugin.name, knob.key);
+        for knob in knobs {
+            let id = format!("{PREFIX}{owner}:{}", knob.key);
+            let (store, path) = place(owner, &knob.key);
+            let salt = match store {
+                Store::System => snap.system.as_ref(),
+                _ => snap.windows.as_ref(),
+            };
             if knob.group != group {
                 group = &knob.group;
                 let title = Label::new(&format!("{id}:group"), group);
@@ -162,9 +231,14 @@ impl Settings {
                     ui.push(title.style(TextStyle::LABEL).faint());
                 });
             }
-            let salted = knob.salted(snap.windows.as_ref(), &plugin.name);
+            let salted = knob.salted(salt, owner);
             let now = salted.or(knob.base());
-            let mut help = knob.help.clone();
+            // Пока ждёт, важно это, а не пояснение: вместе не помещаются.
+            let mut help = if knob.waits(now) {
+                "ждёт rebuild".to_owned()
+            } else {
+                knob.help.clone()
+            };
             if salted.is_some() {
                 let was = format!("в конфиге {}", knob.show(knob.base()));
                 help = if help.is_empty() {
@@ -176,7 +250,7 @@ impl Settings {
             if let Some((_, why)) = self.knob_error.as_ref().filter(|(of, _)| *of == id) {
                 help.clone_from(why);
             }
-            let lock = self.lock_of(Owner::Alchemist, &format!("{}.{}", plugin.name, knob.key));
+            let lock = self.lock_of(store, &path);
             let line = Line {
                 id: &id,
                 name: &knob.name,
@@ -207,15 +281,18 @@ impl Settings {
         let Some((plugin, key)) = target(id) else {
             return false;
         };
-        let Plugins::Ready(list) = &self.plugins else {
-            return false;
+        let knobs = match (&self.plugins, plugin) {
+            (_, SYSTEM) => self.system_knobs.as_deref(),
+            (Plugins::Ready(list), _) => {
+                (list.iter().find(|p| p.name == plugin)).map(|p| p.knobs.as_slice())
+            }
+            _ => None,
         };
-        let knob = (list.iter().find(|p| p.name == plugin))
-            .and_then(|p| p.knobs.iter().find(|k| k.key == key));
+        let knob = knobs.and_then(|knobs| knobs.iter().find(|k| k.key == key));
         let Some(knob) = knob.cloned() else {
             return false;
         };
-        let path = format!("{plugin}.{key}");
+        let (store, path) = place(plugin, key);
         let value = match (&knob.kind, response) {
             (_, Response::Clicked) if id.ends_with(":forget") => None,
             (Kind::Toggle, Response::Toggled(on)) => Some(json!(on)),
@@ -255,8 +332,8 @@ impl Settings {
             return false;
         }
         match &last.1 {
-            Some(value) => self.put_to(Owner::Alchemist, &last.0, value.clone()),
-            None => self.forget_in(Owner::Alchemist, &last.0),
+            Some(value) => self.put_to(store, &last.0, value.clone()),
+            None => self.forget_in(store, &last.0),
         }
         self.knob_last = Some(last);
         // Не сохранилось — причина внизу окна; прежняя ошибка поля — стереть.
@@ -350,6 +427,19 @@ mod tests {
         assert_eq!(k.salted(Some(&salt), "mercury"), Some(&json!(false)));
         assert_eq!(k.salted(Some(&salt), "frames"), None);
         assert_eq!(k.show(k.base()), "включено");
+    }
+
+    #[test]
+    fn system_knobs_are_options_and_wait_for_rebuild() {
+        let mut k = knob(json!({"choice": [["а", "a"], ["б", "b"]]}), json!("a"));
+        let salt = json!({"a": {"b": "b"}});
+        assert_eq!(k.salted(Some(&salt), SYSTEM), Some(&json!("b")));
+        assert_eq!(place(SYSTEM, "a.b"), (Store::System, "a.b".into()));
+        assert_eq!(place("gap", "a.b"), (Store::Alchemist, "gap.a.b".into()));
+        assert!(!k.waits(Some(&json!("b"))), "у плагинов всё сразу");
+        k.active = Some(json!("a"));
+        assert!(k.waits(Some(&json!("b"))) && !k.waits(Some(&json!("a"))));
+        assert_eq!(target("knob:@system:a.b"), Some((SYSTEM, "a.b")));
     }
 
     #[test]

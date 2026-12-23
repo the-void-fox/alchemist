@@ -217,7 +217,7 @@ Flatpak-приложения тогда не устанавливаются. `cu
 | `rebuild -l hyprstack` | локальная копия входа из `custom.rebuild.localInputs` |
 | `rebuild -H` | одна тяжёлая сборка на все ядра |
 | `desktop-env list` / `add` / `remove` / `set` | сессии в окне входа; читает актуальный пульт |
-| `bash-theme list` / `set` | тема оболочки |
+| `bash-theme list` / `set` | тема терминала: сразу, через Соль; строка `custom.shell.theme` в пульте сильнее |
 | `diag > ~/diag.txt` | состояние системы одним текстом |
 | `space-report` / `space-report --all` | размеры Nix и Flatpak-приложений |
 | `today` | сводка системы и проблем; `--check` и `--json` тоже доступны |
