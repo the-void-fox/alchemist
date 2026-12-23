@@ -3,15 +3,35 @@
 //! Закрытое окно отдаёт место соседу по делению.
 
 use alchemist_api::{
-    Command, Ctx, Edges, Layout, Placement, Plugin, Rect, Response, WindowId, WindowInfo, neighbor,
+    Command, Ctx, Edges, Knob, Layout, Placement, Plugin, Rect, Response, Settings, WindowId,
+    WindowInfo, neighbor,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub static PLUGIN: Plugin = Plugin::new("tiling", "Тайлинг деревом, как dwindle в Hyprland")
     .with_layout(new)
-    .with_commands(&["grow"]);
+    .with_commands(&["grow"])
+    .with_knobs(KNOBS, || Settings::of(&Config::default()));
 
-#[derive(Deserialize)]
+/// Что меняют в приложении настроек.
+const KNOBS: &[Knob] = &[
+    Knob::number(
+        "gap",
+        "Зазор",
+        "Между окнами и от края",
+        (0.0, 64.0, 1.0),
+        "px",
+    ),
+    Knob::number(
+        "ratio",
+        "Доля",
+        "Старому окну при делении",
+        (0.1, 0.9, 0.05),
+        "",
+    ),
+];
+
+#[derive(Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 struct Config {
     /// Зазор между окнами и от края экрана.
@@ -26,12 +46,20 @@ impl Default for Config {
     }
 }
 
-fn new(settings: &alchemist_api::Settings) -> Result<Box<dyn Layout>, String> {
+/// Таблица плагина, проверенная.
+fn config(settings: &Settings) -> Result<Config, String> {
     let config: Config = settings.parse()?;
     if !(0.1..=0.9).contains(&config.ratio) {
         return Err(format!("ratio = {}: нужно от 0.1 до 0.9", config.ratio));
     }
-    Ok(Box::new(Tiling { config, root: None }))
+    Ok(config)
+}
+
+fn new(settings: &Settings) -> Result<Box<dyn Layout>, String> {
+    Ok(Box::new(Tiling {
+        config: config(settings)?,
+        root: None,
+    }))
 }
 
 enum Node {
@@ -214,6 +242,11 @@ impl Tiling {
 }
 
 impl Layout for Tiling {
+    fn configure(&mut self, settings: &Settings) -> Result<(), String> {
+        self.config = config(settings)?;
+        Ok(())
+    }
+
     fn add(&mut self, window: &WindowInfo, ctx: &Ctx) {
         let Some(root) = &mut self.root else {
             self.root = Some(Node::Leaf(window.id));

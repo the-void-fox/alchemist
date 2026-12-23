@@ -7,6 +7,7 @@
 //! Соли, закреплено ли в Nix, поиск) — в [`model`].
 
 mod animations;
+mod knobs;
 mod lists;
 mod model;
 mod motion;
@@ -123,6 +124,12 @@ struct Settings {
     animations: animations::State,
     /// Что ползунок записал последним: чтобы не писать одно и то же.
     slid: HashMap<&'static str, f64>,
+    /// То же у ручек плагинов: ключ и записанное.
+    knob_last: Option<(String, Option<sal::Value>)>,
+    /// Ручка, чьё поле не принято, и почему: видно в её строке.
+    knob_error: Option<(String, String)>,
+    /// Плагин, чьи ручки раскрыты.
+    open_plugin: Option<String>,
     theme_path: Option<PathBuf>,
     section: Section,
     query: String,
@@ -153,8 +160,12 @@ struct Snapshot {
     config_roles: Roles,
     /// `plugins` из Соли Alchemist и где он закреплён в Nix.
     wish: Option<Vec<String>>,
+    /// Вся Соль Alchemist, кроме закреплённого в Nix.
+    windows: Option<sal::Value>,
     /// Сколько анимаций выбрано в Соли Alchemist.
     window_motions: usize,
+    /// Сколько ручек плагинов.
+    knobs: usize,
     plugins_lock: Option<String>,
 }
 
@@ -219,6 +230,9 @@ impl Settings {
             plugins: Plugins::Idle,
             animations: animations::State::default(),
             slid: HashMap::new(),
+            knob_last: None,
+            knob_error: None,
+            open_plugin: None,
             theme_path,
             section: Section::Look,
             query: String::new(),
@@ -245,15 +259,29 @@ impl Settings {
             .map(|all| Salt::new(&all))
             .unwrap_or_default();
         let alchemist = self.alchemist.as_ref();
+        let windows = alchemist.and_then(|v| v.unlocked().ok());
         Snapshot {
             salt,
             config: self.config_theme(),
             roles: load_roles(true),
             config_roles: load_roles(false),
             window_motions: animations::count(animations::salt_of(alchemist).as_ref()),
+            knobs: self.knob_count(windows.as_ref()),
+            windows,
             wish: alchemist.and_then(|v| v.get::<Vec<String>>("plugins").ok().flatten()),
             plugins_lock: alchemist.and_then(|v| v.locked("plugins").ok().flatten()),
         }
+    }
+
+    /// Сколько ручек выбрано: таблицы плагинов в Соли. Чьи они, известно,
+    /// когда Alchemist ответил.
+    fn knob_count(&self, windows: Option<&sal::Value>) -> usize {
+        let Plugins::Ready(list) = &self.plugins else {
+            return 0;
+        };
+        list.iter()
+            .map(|p| animations::count(windows.and_then(|w| w.get(&p.name))))
+            .sum()
     }
 
     fn locked(&self, row: &Row) -> Option<String> {
@@ -284,7 +312,7 @@ impl Settings {
 
     /// Имена виджетов, которые переживают пересборку: поле поиска (текст и
     /// фокус), ползунки и выборы (захват мыши, движение подсветки).
-    fn kept_ids() -> Vec<&'static str> {
+    fn kept_ids<'a>() -> Vec<&'a str> {
         let mut ids = vec!["search"];
         for row in rows::all_rows() {
             if !matches!(row.control, Control::Stage | Control::Font(_)) {
@@ -373,6 +401,9 @@ impl Settings {
                 if section == Section::Animations {
                     count += snap.window_motions;
                 }
+                if section == Section::Plugins {
+                    count += snap.knobs;
+                }
                 ui.push(NavItem::new(
                     &format!("nav:{}", section.id()),
                     section.glyph(),
@@ -406,7 +437,7 @@ impl Settings {
                 "salt-count",
                 &format!(
                     "◆ {} в Соли",
-                    choices(snap.salt.total() + snap.window_motions)
+                    choices(snap.salt.total() + snap.window_motions + snap.knobs)
                 ),
             )
             .style(TextStyle::LABEL),
@@ -445,7 +476,7 @@ impl Settings {
             ("Поиск", format!("найдено: {}", found.len()), false)
         } else {
             let section = self.section;
-            let reset = !section.roots().is_empty();
+            let reset = !section.roots().is_empty() || section == Section::Plugins;
             (section.title(), section.subtitle().to_owned(), reset)
         };
         let title = Label::new("title", title)
@@ -903,11 +934,13 @@ impl Settings {
         };
         // Показано то, что Alchemist применил на самом деле.
         for p in list {
-            self.plugin_row(ui, p, list, snap.plugins_lock.as_deref());
+            self.plugin_row(ui, p, list, snap);
         }
     }
 
-    fn plugin_row(&self, ui: &mut Ui, p: &PluginInfo, shown: &[PluginInfo], lock: Option<&str>) {
+    fn plugin_row(&self, ui: &mut Ui, p: &PluginInfo, shown: &[PluginInfo], snap: &Snapshot) {
+        let lock = snap.plugins_lock.as_deref();
+        let open = self.open_plugin.as_deref() == Some(&p.name);
         let id = format!("plugin:{}", p.name);
         let mut help: Vec<String> = [p.kind(), p.about.as_str()]
             .into_iter()
@@ -921,24 +954,33 @@ impl Settings {
             help.push(lists::Refusal::LastLayout.text().to_owned());
         }
         ui.group(Group::row().shrinkable().inset(0.0, 12.0).gap(16.0), |ui| {
-            ui.group(Group::column().shrinkable().gap(2.0).grow(), |ui| {
-                let mut name = Label::new(&format!("{id}:name"), &p.name).shrink();
-                name.set_strong(p.enabled);
-                if !p.built {
-                    name = name.faint();
-                }
-                ui.push(name);
-                let mut about = Label::new(&format!("{id}:help"), &help.join(" · ")).shrink();
-                about = if p.built {
-                    about.muted()
-                } else {
-                    about.faint()
-                };
-                ui.push(about);
-            });
-            ui.group(Group::column().gap(4.0).align(Align::End), |ui| {
+            let mut name = Label::new(&format!("{id}:name"), &p.name).shrink();
+            name.set_strong(p.enabled);
+            let mut about = Label::new(&format!("{id}:help"), &help.join(" · ")).shrink();
+            if p.built {
+                about = about.muted();
+            } else {
+                name = name.faint();
+                about = about.faint();
+            }
+            named(ui, self.narrow, (name, about), |ui| {
                 if !p.built {
                     return;
+                }
+                if let Some(at) = lock {
+                    ui.push(
+                        Label::new(&format!("{id}:lock"), &format!("закреплено в {at}"))
+                            .style(TextStyle::LABEL)
+                            .faint(),
+                    );
+                }
+                if p.enabled && !p.knobs.is_empty() {
+                    let text = if open {
+                        "Свернуть"
+                    } else {
+                        "Настроить"
+                    };
+                    ui.push(Button::new(&format!("plugin-open:{}", p.name), text).label_style());
                 }
                 if last || lock.is_some() {
                     let text = if p.enabled {
@@ -950,16 +992,13 @@ impl Settings {
                 } else {
                     ui.push(Toggle::new(&id, &p.name, p.enabled));
                 }
-                if let Some(at) = lock {
-                    ui.push(
-                        Label::new(&format!("{id}:lock"), &format!("закреплено в {at}"))
-                            .style(TextStyle::LABEL)
-                            .faint(),
-                    );
-                }
             });
         });
         ui.separator();
+        if open && p.enabled {
+            let inside = Group::column().shrinkable().inset(20.0, 0.0).gap(0.0);
+            ui.group(inside, |ui| self.knobs_view(ui, snap, p));
+        }
     }
 
     /// Спросить Alchemist. `after` — подождать (в потоке) и спросить, не
@@ -1103,8 +1142,13 @@ impl Settings {
     fn sync(&mut self, shell: &mut Shell) {
         let Some(window) = self.window else { return };
         let now = shell.now();
-        let keep = Self::kept_ids();
         if let Some(ui) = shell.ui(window) {
+            let knobs: Vec<String> = (ui.ids())
+                .filter(|id| id.starts_with(knobs::PREFIX))
+                .map(str::to_owned)
+                .collect();
+            let mut keep = Self::kept_ids();
+            keep.extend(knobs.iter().map(String::as_str));
             ui.rebuild(&keep, now, |ui| self.populate(ui));
         }
     }
@@ -1150,6 +1194,22 @@ impl Settings {
             if self.status.is_empty() {
                 self.status = status;
             }
+        }
+        // Какие плагины включены и всё, что выбрано в их ручках.
+        if self.section == Section::Plugins
+            && let Plugins::Ready(list) = &self.plugins
+        {
+            let mut roots: Vec<String> = list.iter().map(|p| p.name.clone()).collect();
+            roots.push("plugins".into());
+            let mut failed = String::new();
+            for root in roots {
+                self.forget_in(Owner::Alchemist, &sal::key(&[&root]));
+                if !self.status.is_empty() {
+                    failed = std::mem::take(&mut self.status);
+                }
+            }
+            self.knob_last = None;
+            self.status = failed;
         }
     }
 
@@ -1365,6 +1425,15 @@ impl Program for Settings {
             (id, Response::Toggled(_)) if id.starts_with("plugin:") => {
                 self.toggle_plugin(shell, &id["plugin:".len()..]);
                 true
+            }
+            (id, Response::Clicked) if id.starts_with("plugin-open:") => {
+                let name = &id["plugin-open:".len()..];
+                self.open_plugin =
+                    (self.open_plugin.as_deref() != Some(name)).then(|| name.to_owned());
+                true
+            }
+            (id, response) if id.starts_with(knobs::PREFIX) => {
+                self.knob_response(shell, surface, id, response)
             }
             (id, Response::Clicked) if id.starts_with("mod:") => {
                 self.edit_modules(id);
@@ -1651,6 +1720,23 @@ mod tests {
         }
     }
 
+    /// Ручки всех видов, с самыми длинными подписями.
+    fn sample_knobs() -> Vec<knobs::KnobInfo> {
+        knobs::parse(vec![
+            json!({"key": "on", "name": "Прятать при смене стола", "kind": "toggle", "default": true}),
+            json!({"key": "gap", "group": "размеры", "name": "Погасить мониторы",
+                "help": "Через сколько; 0 — никогда", "default": 600,
+                "kind": {"number": {"min": 0.0, "max": 3600.0, "step": 30.0, "unit": "мс"}}}),
+            json!({"key": "scope", "name": "Какие окна", "help": "Если сочетание не говорит само",
+                "default": "all", "kind": {"choice": [["все", "all"], ["монитор", "monitor"],
+                ["стол", "workspace"], ["программа", "app"]]}}),
+            json!({"key": "ink", "group": "цвета", "name": "Подпись в фокусе",
+                "help": "Пусто — из темы", "kind": "color"}),
+            json!({"key": "cmd", "name": "Чем блокировать", "help": "Команда; применить — Enter",
+                "kind": "text", "default": "mercurius lock"}),
+        ])
+    }
+
     #[test]
     fn every_section_fits_the_window() {
         for section in Section::ALL {
@@ -1672,6 +1758,7 @@ mod tests {
                     enabled: true,
                     layout: true,
                     extension: false,
+                    knobs: sample_knobs(),
                 },
                 PluginInfo {
                     name: "gaps".into(),
@@ -1680,8 +1767,10 @@ mod tests {
                     enabled: false,
                     layout: false,
                     extension: false,
+                    knobs: Vec::new(),
                 },
             ]);
+            settings.open_plugin = Some("scrolling".into());
             let root = Group::row().gap(0.0).padding(0.0).align(Align::Stretch);
             let mut ui = Ui::new(Theme::default(), "test").root(root);
             // Последние — половина экрана 1920 и ещё уже.

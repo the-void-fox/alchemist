@@ -693,6 +693,11 @@ impl Ui {
         }
     }
 
+    /// Имена виджетов, по порядку.
+    pub fn ids(&self) -> impl Iterator<Item = &str> {
+        self.widgets.iter().map(|w| w.id())
+    }
+
     /// Имя виджета, у которого фокус клавиатуры.
     pub fn focused_id(&self) -> Option<&str> {
         Some(self.widgets.get(self.focus?)?.id())

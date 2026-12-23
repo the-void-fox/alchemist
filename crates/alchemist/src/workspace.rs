@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use alchemist_api::{
     Anchor, Command, Ctx, Direction, Edges, Hint, Insets, Layout, MIN_SIZE, Place, Placement,
-    Point, Rect, Response, Size, TabBar, WindowId, WindowInfo, neighbor,
+    Point, Rect, Response, Settings, Size, TabBar, WindowId, WindowInfo, neighbor,
 };
 
 /// То, что макету нужно знать о мониторе и окнах.
@@ -131,6 +131,14 @@ impl Workspace {
             .get_mut(&self.layout)
             .expect("текущий макет всегда создан")
             .as_mut()
+    }
+
+    /// Новые настройки макету `name`, если стол в нём бывал.
+    pub fn configure_layout(&mut self, name: &str, settings: &Settings) -> Result<(), String> {
+        match self.layouts.get_mut(name) {
+            Some(layout) => layout.configure(settings),
+            None => Ok(()),
+        }
     }
 
     pub fn has_layout(&self, name: &str) -> bool {
@@ -758,7 +766,6 @@ fn centered(area: Rect, size: Size) -> Point {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alchemist_api::Settings;
 
     fn size(_: WindowId) -> Size {
         Size::new(100, 100)

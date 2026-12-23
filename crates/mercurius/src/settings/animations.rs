@@ -133,7 +133,7 @@ impl Settings {
         }
     }
 
-    fn put_to(&mut self, owner: Owner, key: &str, value: Value) {
+    pub(super) fn put_to(&mut self, owner: Owner, key: &str, value: Value) {
         let result = match self.values_of(owner) {
             Some(values) => values.set(key, &value).map_err(|e| e.to_string()),
             None => Err("Соль недоступна".into()),
@@ -156,7 +156,7 @@ impl Settings {
         };
     }
 
-    fn lock_of(&self, owner: Owner, key: &str) -> Option<String> {
+    pub(super) fn lock_of(&self, owner: Owner, key: &str) -> Option<String> {
         self.values_of(owner)?.locked(key).ok().flatten()
     }
 
@@ -829,16 +829,21 @@ impl Field {
     }
 }
 
-struct Line<'a> {
-    id: &'a str,
-    name: &'a str,
-    help: &'a str,
-    salted: bool,
-    lock: Option<&'a str>,
+pub(super) struct Line<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub help: &'a str,
+    pub salted: bool,
+    pub lock: Option<&'a str>,
 }
 
 /// Строка справа от списка: ◆, подпись, выбор, ↺.
-fn line_view(ui: &mut Ui, narrow: bool, line: Line, control: impl FnOnce(&mut Ui, bool)) {
+pub(super) fn line_view(
+    ui: &mut Ui,
+    narrow: bool,
+    line: Line,
+    control: impl FnOnce(&mut Ui, bool),
+) {
     let id = line.id;
     ui.group(Group::row().shrinkable().inset(0.0, 12.0).gap(12.0), |ui| {
         ui.push(
@@ -875,7 +880,7 @@ fn pointer_top(salt: Option<&Value>, key: &str) -> bool {
     salt.and_then(|s| s.get(key)).is_some()
 }
 
-fn set_toggle(ui: &mut Ui, id: &str, on: bool) {
+pub(super) fn set_toggle(ui: &mut Ui, id: &str, on: bool) {
     if let Some(toggle) = ui.get_mut::<Toggle>(id)
         && toggle.is_on() != on
     {
@@ -883,7 +888,7 @@ fn set_toggle(ui: &mut Ui, id: &str, on: bool) {
     }
 }
 
-fn set_choice(ui: &mut Ui, id: &str, at: usize) {
+pub(super) fn set_choice(ui: &mut Ui, id: &str, at: usize) {
     if let Some(choice) = ui.get_mut::<Choice>(id)
         && choice.selected() != at
     {

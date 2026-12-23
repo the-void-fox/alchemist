@@ -5,16 +5,35 @@
 use std::collections::HashMap;
 
 use alchemist_api::{
-    Command, Ctx, Edges, Layout, Placement, Plugin, Point, Rect, Response, Size, WindowId,
-    WindowInfo, neighbor,
+    Command, Ctx, Edges, Knob, Layout, Placement, Plugin, Point, Rect, Response, Settings, Size,
+    WindowId, WindowInfo, neighbor,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub static PLUGIN: Plugin = Plugin::new("floating", "Плавающие окна, как в обычном столе")
     .with_layout(new)
-    .with_commands(&["center"]);
+    .with_commands(&["center"])
+    .with_knobs(KNOBS, || Settings::of(&Config::default()));
 
-#[derive(Deserialize)]
+/// Что меняют в приложении настроек.
+const KNOBS: &[Knob] = &[
+    Knob::number(
+        "cascade",
+        "Лесенка",
+        "Сдвиг каждого нового окна",
+        (0.0, 128.0, 4.0),
+        "px",
+    ),
+    Knob::number(
+        "step",
+        "Шаг",
+        "Сдвиг окна клавишами",
+        (1.0, 200.0, 1.0),
+        "px",
+    ),
+];
+
+#[derive(Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 struct Config {
     /// Сдвиг каждого следующего нового окна от центра.
@@ -32,7 +51,7 @@ impl Default for Config {
     }
 }
 
-fn new(settings: &alchemist_api::Settings) -> Result<Box<dyn Layout>, String> {
+fn new(settings: &Settings) -> Result<Box<dyn Layout>, String> {
     Ok(Box::new(Floating {
         config: settings.parse()?,
         order: Vec::new(),
@@ -92,6 +111,11 @@ impl Floating {
 }
 
 impl Layout for Floating {
+    fn configure(&mut self, settings: &Settings) -> Result<(), String> {
+        self.config = settings.parse()?;
+        Ok(())
+    }
+
     fn add(&mut self, window: &WindowInfo, _ctx: &Ctx) {
         self.order.push(window.id);
         // Лесенка в восемь ступенек, потом снова с центра.

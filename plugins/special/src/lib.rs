@@ -18,20 +18,70 @@ use std::{
 };
 
 use alchemist_api::{
-    Core, Extension, Key, Opened, Overlay, Plugin, Point, Settings, WindowId, WindowInfo,
+    Core, Extension, Key, Knob, Opened, Overlay, Plugin, Point, Settings, WindowId, WindowInfo,
     WorkspaceId,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub static PLUGIN: Plugin = Plugin::new("special", "Спецстолы поверх открытого стола")
     .with_extension(new)
     .with_actions(&["special", "move-to-special", "move-from-special"])
-    .with_rule_keys(&["special"]);
+    .with_rule_keys(&["special"])
+    .with_knobs(KNOBS, || Settings::of(&Config::default()));
+
+/// Что меняют в приложении настроек.
+const KNOBS: &[Knob] = &[
+    Knob::text(
+        "layout",
+        "Макет",
+        "Имя макета спецстолов; применить — Enter",
+    ),
+    Knob::number(
+        "margin",
+        "Отступ",
+        "Вокруг виден стол под ним",
+        (0.0, 200.0, 4.0),
+        "px",
+    ),
+    Knob::number(
+        "dim",
+        "Затемнение",
+        "Стол под спецстолом",
+        (0.0, 1.0, 0.05),
+        "",
+    ),
+    Knob::toggle("hide-on-switch", "Прятать при смене стола", ""),
+    Knob::toggle(
+        "hide-when-empty",
+        "Прятать пустой",
+        "Когда ушло последнее окно",
+    ),
+    Knob::choice(
+        "escape",
+        "Esc прячет",
+        "Двойной: первый Esc получает окно",
+        &[
+            ("нет", "never"),
+            ("пустой", "empty"),
+            ("двойной", "double"),
+            ("всегда", "always"),
+        ],
+    )
+    .group("клавиша Esc"),
+    Knob::number(
+        "double-escape",
+        "Ждать второй",
+        "Для двойного Esc",
+        (100.0, 1000.0, 50.0),
+        "мс",
+    )
+    .group("клавиша Esc"),
+];
 
 /// Имя спецстола, если в действии его не назвали.
 pub const SCRATCH: &str = "scratch";
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 struct Config {
     /// Макет спецстолов; нет такого — макет по умолчанию.
@@ -52,7 +102,7 @@ struct Config {
 
 /// Узнать, нужна ли программе клавиша, нельзя: Wayland отдаёт клавишу окну
 /// и ответа не ждёт. Поэтому выбирает пользователь.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "kebab-case")]
 enum Escape {
     /// Никогда: Esc всегда получает окно.

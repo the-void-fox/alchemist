@@ -14,6 +14,7 @@ mod color;
 mod decor;
 mod extension;
 mod geometry;
+mod knob;
 mod layout;
 mod place;
 mod settings;
@@ -24,6 +25,7 @@ pub use color::Color;
 pub use decor::{Decorated, Ornament, Picture};
 pub use extension::{Core, Extension, Key, Opened, Overlay, WorkspaceId};
 pub use geometry::{Direction, Edges, Insets, Point, Rect, Size};
+pub use knob::{Kind, Knob};
 pub use layout::{
     Command, Ctx, Hint, Layout, Placement, Response, TabBar, WindowId, WindowInfo, neighbor,
 };
@@ -62,6 +64,8 @@ pub struct Plugin {
     actions: &'static [&'static str],
     rule_keys: &'static [&'static str],
     cli: &'static [Cli],
+    knobs: &'static [Knob],
+    defaults: Option<fn() -> Settings>,
 }
 
 impl Plugin {
@@ -77,6 +81,8 @@ impl Plugin {
             actions: &[],
             rule_keys: &[],
             cli: &[],
+            knobs: &[],
+            defaults: None,
         }
     }
 
@@ -117,6 +123,14 @@ impl Plugin {
         self
     }
 
+    /// Что из таблицы плагина меняют в приложении настроек. `defaults` —
+    /// вся таблица по умолчанию: `|| Settings::of(&Config::default())`.
+    pub const fn with_knobs(mut self, knobs: &'static [Knob], defaults: fn() -> Settings) -> Self {
+        self.knobs = knobs;
+        self.defaults = Some(defaults);
+        self
+    }
+
     pub fn name(&self) -> &'static str {
         self.name
     }
@@ -147,5 +161,14 @@ impl Plugin {
 
     pub fn cli(&self) -> &'static [Cli] {
         self.cli
+    }
+
+    pub fn knobs(&self) -> &'static [Knob] {
+        self.knobs
+    }
+
+    /// Таблица плагина по умолчанию; без ручек — пустая.
+    pub fn defaults(&self) -> Settings {
+        self.defaults.map(|f| f()).unwrap_or_default()
     }
 }
