@@ -1,6 +1,8 @@
+#[cfg(feature = "syncobj")]
+use smithay::wayland::drm_syncobj::{DrmSyncobjCachedState, DrmSyncobjHandler, DrmSyncobjState};
 use smithay::{
     backend::renderer::utils::on_commit_buffer_handler,
-    delegate_compositor, delegate_drm_syncobj, delegate_presentation, delegate_shm,
+    delegate_compositor, delegate_shm,
     input::pointer::{CursorImageStatus, CursorImageSurfaceData},
     reexports::{
         calloop::{EventSource, Interest},
@@ -17,11 +19,9 @@ use smithay::{
             with_states,
         },
         dmabuf::get_dmabuf,
-        drm_syncobj::{DrmSyncobjCachedState, DrmSyncobjHandler, DrmSyncobjState},
         shm::{ShmHandler, ShmState},
     },
 };
-use tracing::debug;
 
 use crate::state::{Alchemist, ClientState};
 
@@ -84,14 +84,8 @@ impl Alchemist {
     /// acquire (явная синхронизация, linux-drm-syncobj), а без неё — сам
     /// dmabuf. Буферы в памяти (shm) готовы сразу.
     fn wait_for_buffer(&mut self, surface: &WlSurface) {
-        let (dmabuf, acquire) = with_states(surface, |states| {
-            let acquire = states
-                .cached_state
-                .get::<DrmSyncobjCachedState>()
-                .pending()
-                .acquire_point
-                .clone();
-            let dmabuf = match &states
+        let dmabuf = with_states(surface, |states| {
+            match &states
                 .cached_state
                 .get::<SurfaceAttributes>()
                 .pending()
@@ -99,13 +93,16 @@ impl Alchemist {
             {
                 Some(BufferAssignment::NewBuffer(buffer)) => get_dmabuf(buffer).cloned().ok(),
                 _ => None,
-            };
-            (dmabuf, acquire)
+            }
         });
         let (Some(dmabuf), Some(client)) = (dmabuf, surface.client()) else {
             return;
         };
-        if let Some(acquire) = acquire {
+        #[cfg(feature = "syncobj")]
+        if let Some(acquire) = with_states(surface, |states| {
+            let mut state = states.cached_state.get::<DrmSyncobjCachedState>();
+            state.pending().acquire_point.clone()
+        }) {
             match acquire.generate_blocker() {
                 Ok((blocker, source)) => {
                     if self.unblock_on(source, client) {
@@ -113,7 +110,7 @@ impl Alchemist {
                     }
                     return;
                 }
-                Err(e) => debug!("точка acquire: {e}; ждём сам буфер"),
+                Err(e) => tracing::debug!("точка acquire: {e}; ждём сам буфер"),
             }
         }
         // Уже готов — ждать нечего.
@@ -181,6 +178,7 @@ impl ShmHandler for Alchemist {
 /// Явная синхронизация: программа сама говорит, когда видеокарта дорисовала
 /// кадр и когда композитор его отпустил. Нужна Vulkan-играм и Xwayland;
 /// есть только на мониторах (udev) и если драйвер умеет syncobj eventfd.
+#[cfg(feature = "syncobj")]
 impl DrmSyncobjHandler for Alchemist {
     fn drm_syncobj_state(&mut self) -> Option<&mut DrmSyncobjState> {
         self.syncobj_state.as_mut()
@@ -188,6 +186,6 @@ impl DrmSyncobjHandler for Alchemist {
 }
 
 delegate_compositor!(Alchemist);
-delegate_drm_syncobj!(Alchemist);
-delegate_presentation!(Alchemist);
+#[cfg(feature = "syncobj")]
+smithay::delegate_drm_syncobj!(Alchemist);
 delegate_shm!(Alchemist);

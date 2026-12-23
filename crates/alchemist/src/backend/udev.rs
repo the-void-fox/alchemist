@@ -19,8 +19,7 @@ use smithay::{
             gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
         },
         drm::{
-            DrmDevice, DrmDeviceFd, DrmError, DrmEvent, DrmEventMetadata, DrmEventTime, DrmNode,
-            VrrSupport,
+            DrmDevice, DrmDeviceFd, DrmError, DrmEvent, DrmEventMetadata, DrmNode, VrrSupport,
             compositor::{FrameError, FrameFlags, RenderFrameError},
             exporter::gbm::GbmFramebufferExporter,
             output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
@@ -42,7 +41,6 @@ use smithay::{
         session::{Event as SessionEvent, Session, libseat::LibSeatSession},
         udev::{UdevBackend, UdevEvent, primary_gpu},
     },
-    desktop::utils::OutputPresentationFeedback,
     input::pointer::{CursorIcon, CursorImageStatus, CursorImageSurfaceData},
     output::{Mode as WlMode, Output, PhysicalProperties},
     reexports::{
@@ -53,24 +51,22 @@ use smithay::{
         drm::control::{Device as ControlDevice, Mode as DrmMode, ModeTypeFlags, connector, crtc},
         input::{self, Libinput},
         rustix::fs::OFlags,
-        wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind as Presented,
-        wayland_server::{backend::GlobalId, protocol::wl_buffer::WlBuffer},
+        wayland_server::backend::GlobalId,
     },
-    utils::{Buffer, Clock, DeviceFd, IsAlive, Monotonic, Point, Rectangle, Scale, Size},
-    wayland::{
-        compositor::with_states,
-        dmabuf::DmabufGlobal,
-        drm_syncobj::{DrmSyncobjState, supports_syncobj_eventfd},
-        presentation::Refresh,
-    },
+    utils::{DeviceFd, IsAlive, Point, Rectangle, Scale, Size},
+    wayland::{compositor::with_states, dmabuf::DmabufGlobal},
 };
 use smithay_drm_extras::drm_scanner::{DrmScanEvent, DrmScanner};
 use tracing::{debug, info, warn};
 
 use super::{BACKGROUND, Backend, WindowElement, cursor::Cursors};
+#[cfg(feature = "syncobj")]
+use smithay::wayland::drm_syncobj;
+
 use crate::{
     config::{AccelProfile, ModeSpec, OutputConfig},
     outputs::{self, Placed},
+    presentation,
     state::Alchemist,
 };
 
@@ -89,7 +85,7 @@ const COLOR_FORMATS: [Fourcc; 4] = [
 type Allocator = GbmAllocator<DrmDeviceFd>;
 type Exporter = GbmFramebufferExporter<DrmDeviceFd>;
 /// Что едет с кадром до VBlank: кому сказать, что он показан.
-type Feedback = Option<OutputPresentationFeedback>;
+type Feedback = Option<presentation::Feedback>;
 
 render_elements! {
     OutputElement<=GlesRenderer>;
@@ -234,16 +230,19 @@ impl Udev {
     }
 
     /// Режимы монитора, как их записать в конфиг, без повторов.
+    #[cfg(feature = "ipc")]
     pub fn modes(&self, output: &Output) -> Vec<String> {
         let surface = self.surfaces.values().find(|s| s.output == *output);
         surface.map_or_else(Vec::new, |s| written(&s.modes))
     }
 
+    #[cfg(feature = "ipc")]
     pub fn vrr(&self, output: &Output) -> Option<bool> {
         self.surfaces.values().find(|s| s.output == *output)?.vrr
     }
 
     /// Выключенные: разъём, модель и режимы.
+    #[cfg(feature = "ipc")]
     pub fn dark(&self) -> Vec<(String, String, Vec<String>)> {
         let mut dark: Vec<_> = (self.dark.values())
             .map(|d| (d.name(), d.joined(), written(d.connector.modes())))
@@ -260,6 +259,7 @@ impl Udev {
 }
 
 /// Режимы, как их записать в конфиг, без повторов.
+#[cfg(feature = "ipc")]
 fn written(modes: &[DrmMode]) -> Vec<String> {
     let mut out = Vec::new();
     for mode in modes {
@@ -313,6 +313,7 @@ pub fn init(event_loop: &mut EventLoop<'static, Alchemist>, state: &mut Alchemis
         .map_err(|e| anyhow!("{}: {e}", path.display()))?;
     let fd = DrmDeviceFd::new(DeviceFd::from(fd));
     let (drm, drm_events) = DrmDevice::new(fd.clone(), true).context("DRM")?;
+    #[cfg(feature = "syncobj")]
     let syncobj_fd = fd.clone();
     let gbm = GbmDevice::new(fd).context("GBM")?;
 
@@ -377,10 +378,11 @@ pub fn init(event_loop: &mut EventLoop<'static, Alchemist>, state: &mut Alchemis
         powered_off: false,
         _dmabuf_global: dmabuf_global,
     })));
+    #[cfg(feature = "syncobj")]
     if !state.render.explicit_sync {
         info!("явная синхронизация выключена: [render] explicit-sync = false");
-    } else if supports_syncobj_eventfd(&syncobj_fd) {
-        state.syncobj_state = Some(DrmSyncobjState::new::<Alchemist>(
+    } else if drm_syncobj::supports_syncobj_eventfd(&syncobj_fd) {
+        state.syncobj_state = Some(drm_syncobj::DrmSyncobjState::new::<Alchemist>(
             &state.display_handle,
             syncobj_fd,
         ));
@@ -998,13 +1000,14 @@ impl Alchemist {
     }
 
     /// Снимок экрана: тот же кадр, что монитору, — в буфер клиента.
+    #[cfg(feature = "screencopy")]
     pub(super) fn capture_udev(
         &self,
         udev: &mut Udev,
         output: &Output,
         cursor: bool,
-        region: Rectangle<i32, Buffer>,
-        buffer: &WlBuffer,
+        region: Rectangle<i32, smithay::utils::Buffer>,
+        buffer: &smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer,
     ) -> anyhow::Result<()> {
         let renderer = &mut udev.renderer;
         let mut elements = if cursor {
@@ -1096,7 +1099,7 @@ impl Alchemist {
         match surface.drm.frame_submitted() {
             Ok(Some(Some(mut feedback))) => {
                 let vrr = surface.vrr == Some(true);
-                presented(&mut feedback, &surface.output, vrr, meta);
+                presentation::on_vblank(&mut feedback, frame_duration(&surface.output), vrr, meta);
             }
             Ok(_) => {}
             Err(e) => warn!("{}: {e}", surface.output.name()),
@@ -1206,38 +1209,6 @@ fn frame_duration(output: &Output) -> Duration {
         .map_or(60_000, |mode| mode.refresh)
         .max(1_000);
     Duration::from_nanos(1_000_000_000_000 / refresh as u64)
-}
-
-/// Кадр на экране: сказать программам, когда это случилось. Время и номер
-/// VBlank — от видеокарты; если она их не дала — время сейчас.
-fn presented(
-    feedback: &mut OutputPresentationFeedback,
-    output: &Output,
-    vrr: bool,
-    meta: Option<DrmEventMetadata>,
-) {
-    let frame = frame_duration(output);
-    let refresh = if vrr {
-        Refresh::variable(frame)
-    } else {
-        Refresh::fixed(frame)
-    };
-    let seq = meta.as_ref().map_or(0, |m| u64::from(m.sequence));
-    match meta.map(|m| m.time) {
-        Some(DrmEventTime::Monotonic(time)) if !time.is_zero() => feedback
-            .presented::<_, Monotonic>(
-                time,
-                refresh,
-                seq,
-                Presented::Vsync | Presented::HwClock | Presented::HwCompletion,
-            ),
-        _ => feedback.presented(
-            Clock::<Monotonic>::new().now(),
-            refresh,
-            seq,
-            Presented::Vsync,
-        ),
-    }
 }
 
 impl Alchemist {

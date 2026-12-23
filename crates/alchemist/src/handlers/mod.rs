@@ -3,12 +3,18 @@
 #[cfg(feature = "xdg-activation")]
 mod activation;
 mod compositor;
+#[cfg(feature = "data-control")]
+mod data_control;
 #[cfg(feature = "idle-protocol")]
 mod idle_protocol;
 #[cfg(not(feature = "idle-protocol"))]
 #[path = "idle_protocol_off.rs"]
 mod idle_protocol;
 mod layer_shell;
+#[cfg(feature = "pointer-extras")]
+mod pointer;
+#[cfg(not(feature = "pointer-extras"))]
+#[path = "pointer_off.rs"]
 mod pointer;
 #[cfg(feature = "primary-selection")]
 mod primary_selection;
@@ -27,8 +33,7 @@ pub mod xdg_shell;
 #[cfg(feature = "viewporter")]
 use smithay::delegate_viewporter;
 use smithay::{
-    delegate_cursor_shape, delegate_data_control, delegate_data_device, delegate_ext_data_control,
-    delegate_output, delegate_seat, delegate_xdg_decoration,
+    delegate_data_device, delegate_output, delegate_seat, delegate_xdg_decoration,
     input::{Seat, SeatHandler, SeatState, pointer::CursorImageStatus},
     reexports::{
         wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode,
@@ -46,10 +51,8 @@ use smithay::{
                 ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
                 set_data_device_focus,
             },
-            ext_data_control, wlr_data_control,
         },
         shell::xdg::{ToplevelSurface, decoration::XdgDecorationHandler},
-        tablet_manager::TabletSeatHandler,
     },
 };
 
@@ -92,26 +95,6 @@ impl DataDeviceHandler for Alchemist {
         &self.data_device_state
     }
 }
-
-// Буфер обмена без фокуса (data-control): менеджеры истории, wl-copy и
-// wl-paste. Кому из программ глобал виден — решает [permissions] clipboard
-// (permissions.rs). Новый вариант протокола и старый, wlr: программы знают
-// кто какой.
-impl wlr_data_control::DataControlHandler for Alchemist {
-    fn data_control_state(&self) -> &wlr_data_control::DataControlState {
-        &self.wlr_data_control_state
-    }
-}
-
-delegate_data_control!(Alchemist);
-
-impl ext_data_control::DataControlHandler for Alchemist {
-    fn data_control_state(&self) -> &ext_data_control::DataControlState {
-        &self.ext_data_control_state
-    }
-}
-
-delegate_ext_data_control!(Alchemist);
 
 // Обрезка и масштаб буфера (wp_viewporter): нужен satellite и видеоплеерам.
 #[cfg(feature = "viewporter")]
@@ -184,6 +167,8 @@ delegate_xdg_decoration!(Alchemist);
 
 // Курсоры по имени (cursor-shape): программа просит «текст», «рука»,
 // «растянуть», а картинку берём из темы. Протокол требует планшетов.
-impl TabletSeatHandler for Alchemist {}
+#[cfg(feature = "cursor-shape")]
+impl smithay::wayland::tablet_manager::TabletSeatHandler for Alchemist {}
 
-delegate_cursor_shape!(Alchemist);
+#[cfg(feature = "cursor-shape")]
+smithay::delegate_cursor_shape!(Alchemist);

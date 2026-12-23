@@ -50,6 +50,7 @@ pub fn built() -> Vec<&'static Plugin> {
 /// Имена плагинов, не вошедших в сборку: интерфейс покажет, что такие
 /// бывают и как их собрать.
 #[allow(unused_mut, clippy::vec_init_then_push)]
+#[cfg(feature = "ipc")]
 pub fn missing() -> Vec<&'static str> {
     let mut list: Vec<&'static str> = Vec::new();
     #[cfg(not(feature = "floating"))]
@@ -138,6 +139,10 @@ const RESERVED: &[&str] = &[
     "binds",
     "permissions",
     "workspaces",
+    "render",
+    "modes",
+    "config",
+    "session",
 ];
 
 /// Макеты из таблицы [layout], сверенные с загруженными плагинами.

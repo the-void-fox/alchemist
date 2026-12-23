@@ -23,6 +23,14 @@ default = [
   "xdg-activation",
   "primary-selection",
   "shortcuts-inhibit",
+  "screencopy",
+  "presentation",
+  "syncobj",
+  "cursor-shape",
+  "pointer-extras",
+  "data-control",
+  "ipc",
+  "tabs",
   "floating",
   "scrolling",
   "tiling",
@@ -38,7 +46,7 @@ default = [
 ]
 # Satellite без wp_viewporter не запускается.
 x11 = ["viewporter"]
-script-input = []
+script-input = ["ipc"]
 # Экран блокировки (ext-session-lock): без него mercurius lock и swaylock не работают.
 session-lock = []
 # ext-idle-notify для swayidle и idle-inhibit (видео просит не гасить экран).
@@ -51,6 +59,24 @@ xdg-activation = []
 primary-selection = []
 # Программа забирает сочетания себе (keyboard-shortcuts-inhibit): ВМ, удалённый стол.
 shortcuts-inhibit = []
+# Снимки и трансляция экрана (wlr-screencopy): grim, портал wlroots.
+screencopy = []
+# Когда кадр показан на самом деле (wp_presentation): видео и игры.
+presentation = []
+# Явная синхронизация (linux-drm-syncobj): Vulkan-игры и Xwayland.
+syncobj = []
+# Курсор по имени (cursor-shape): картинку выбирает композитор.
+cursor-shape = []
+# Относительное движение и пойманный курсор (relative-pointer и
+# pointer-constraints): без них в играх не покрутить камеру.
+pointer-extras = []
+# Буфер обмена без фокуса (data-control): wl-copy, wl-paste, история.
+data-control = []
+# Сокет для скриптов и панели (alchemist msg): без него панель Mercurius не
+# видит столов, а его настройки — плагинов и мониторов.
+ipc = []
+# Полоски вкладок, которые просят макеты.
+tabs = []
 floating = ["dep:alchemist-floating"]
 scrolling = ["dep:alchemist-scrolling"]
 tiling = ["dep:alchemist-tiling"]

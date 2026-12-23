@@ -34,17 +34,12 @@ use smithay::{
             protocol::{wl_shm, wl_surface::WlSurface},
         },
     },
-    utils::{ClockSource, Logical, Monotonic, Point as LogicalPoint, Rectangle, SERIAL_COUNTER},
+    utils::{Logical, Point as LogicalPoint, Rectangle, SERIAL_COUNTER},
     wayland::{
         compositor::{CompositorClientState, CompositorState, with_states},
-        cursor_shape::CursorShapeManagerState,
         dmabuf::DmabufState,
-        drm_syncobj::DrmSyncobjState,
         output::OutputManagerState,
-        pointer_constraints::PointerConstraintsState,
-        presentation::PresentationState,
-        relative_pointer::RelativePointerManagerState,
-        selection::{data_device::DataDeviceState, ext_data_control, wlr_data_control},
+        selection::data_device::DataDeviceState,
         shell::xdg::SurfaceCachedState,
         shell::{
             wlr_layer::{Layer, WlrLayerShellState},
@@ -58,6 +53,8 @@ use tracing::{debug, info, trace, warn};
 
 #[cfg(feature = "session-lock")]
 use crate::handlers::session_lock::{Lock, LockSurfaces};
+#[cfg(feature = "screencopy")]
+use crate::screencopy::Screencopy;
 use crate::{
     animation::{AnimationConfig, Animator},
     backend::Backend,
@@ -72,15 +69,20 @@ use crate::{
     permissions::{self, Identity, PermissionsConfig},
     plugins::{self, Layouts, Registry},
     rules::Rules,
-    screencopy::Screencopy,
     session,
     workspace::{Cover, Env, Kind, Workspace},
     xwayland::Xwayland,
 };
+#[cfg(feature = "cursor-shape")]
+use smithay::wayland::cursor_shape::CursorShapeManagerState;
+#[cfg(feature = "syncobj")]
+use smithay::wayland::drm_syncobj::DrmSyncobjState;
 #[cfg(feature = "shortcuts-inhibit")]
 use smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState;
 #[cfg(feature = "primary-selection")]
 use smithay::wayland::selection::primary_selection::PrimarySelectionState;
+#[cfg(feature = "data-control")]
+use smithay::wayland::selection::{ext_data_control, wlr_data_control};
 #[cfg(feature = "session-lock")]
 use smithay::wayland::session_lock::SessionLockManagerState;
 #[cfg(feature = "viewporter")]
@@ -89,6 +91,15 @@ use smithay::wayland::viewporter::ViewporterState;
 use smithay::wayland::xdg_activation::XdgActivationState;
 #[cfg(feature = "idle-protocol")]
 use smithay::wayland::{idle_inhibit::IdleInhibitManagerState, idle_notify::IdleNotifierState};
+#[cfg(feature = "pointer-extras")]
+use smithay::wayland::{
+    pointer_constraints::PointerConstraintsState, relative_pointer::RelativePointerManagerState,
+};
+#[cfg(feature = "presentation")]
+use smithay::{
+    utils::{ClockSource, Monotonic},
+    wayland::presentation::PresentationState,
+};
 
 /// Таблицы конфига, которые применяются на ходу.
 const LIVE: [&str; 9] = [
@@ -171,9 +182,11 @@ pub struct Alchemist {
     pub dmabuf_state: DmabufState,
     /// Явная синхронизация: есть только на мониторах (udev) и если драйвер
     /// её умеет.
+    #[cfg(feature = "syncobj")]
     pub syncobj_state: Option<DrmSyncobjState>,
     /// Не читается, но держит живым глобал wp_presentation: программы
     /// узнают, когда их кадр показан на самом деле.
+    #[cfg(feature = "presentation")]
     pub _presentation_state: PresentationState,
     /// Как кадры попадают на монитор, `[render]`.
     pub render: RenderConfig,
@@ -181,6 +194,7 @@ pub struct Alchemist {
     pub hidden_frames_armed: bool,
     pub layer_shell_state: WlrLayerShellState,
     pub _xdg_decoration_state: XdgDecorationState,
+    #[cfg(feature = "cursor-shape")]
     pub _cursor_shape_state: CursorShapeManagerState,
     /// Слой, забравший клавиатуру целиком (лаунчер): пока он есть, окна её
     /// не получают.
@@ -212,7 +226,9 @@ pub struct Alchemist {
     pub primary_selection_state: PrimarySelectionState,
     /// Буфер обмена без фокуса — для менеджеров истории; кому можно,
     /// решает `permissions`.
+    #[cfg(feature = "data-control")]
     pub wlr_data_control_state: wlr_data_control::DataControlState,
+    #[cfg(feature = "data-control")]
     pub ext_data_control_state: ext_data_control::DataControlState,
     pub permissions: permissions::Shared,
     /// Программа в фокусе может забрать сочетания себе (shortcuts.rs).
@@ -220,11 +236,14 @@ pub struct Alchemist {
     pub keyboard_shortcuts_inhibit_state: KeyboardShortcutsInhibitState,
     #[cfg(feature = "viewporter")]
     pub _viewporter_state: ViewporterState,
+    #[cfg(feature = "pointer-extras")]
     pub _pointer_constraints_state: PointerConstraintsState,
+    #[cfg(feature = "pointer-extras")]
     pub _relative_pointer_state: RelativePointerManagerState,
     /// X-дисплей для X11-программ, если есть satellite.
     pub xwayland: Option<Xwayland>,
     /// Снимки экрана, ждущие кадра.
+    #[cfg(feature = "screencopy")]
     pub screencopy: Screencopy,
     /// Сокет для скриптов и панели.
     pub ipc: Option<Ipc>,
@@ -308,7 +327,9 @@ pub struct Alchemist {
     /// Затемнение открытого стола под столом поверх, по имени монитора.
     pub dims: HashMap<String, SolidColorBuffer>,
     /// Полоски вкладок над окнами-вкладками и цвета их отрезков (tabs.rs).
+    #[cfg(feature = "tabs")]
     pub tabs: HashMap<WindowId, crate::tabs::Tabs>,
+    #[cfg(feature = "tabs")]
     pub tab_colors: HashMap<WindowId, SolidColorBuffer>,
     /// Куда встанет окно, которое тащат: монитор и прямоугольник.
     pub drop_hint: Option<(String, Rect)>,
@@ -340,6 +361,7 @@ impl Alchemist {
         let data_device_state = DataDeviceState::new::<Self>(&dh);
         let layer_shell_state = WlrLayerShellState::new::<Self>(&dh);
         let xdg_decoration_state = XdgDecorationState::new::<Self>(&dh);
+        #[cfg(feature = "cursor-shape")]
         let cursor_shape_state = CursorShapeManagerState::new::<Self>(&dh);
         #[cfg(feature = "session-lock")]
         let session_lock_state = SessionLockManagerState::new::<Self, _>(&dh, |_| true);
@@ -352,16 +374,18 @@ impl Alchemist {
         #[cfg(feature = "primary-selection")]
         let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
         // Без фичи data-control отдаёт только обычный буфер.
-        #[cfg(feature = "primary-selection")]
+        #[cfg(all(feature = "data-control", feature = "primary-selection"))]
         let primary = Some(&primary_selection_state);
-        #[cfg(not(feature = "primary-selection"))]
+        #[cfg(all(feature = "data-control", not(feature = "primary-selection")))]
         let primary = None;
         let permissions: permissions::Shared = Arc::new(RwLock::new(setup.permissions));
+        #[cfg(feature = "data-control")]
         let wlr_data_control_state = wlr_data_control::DataControlState::new::<Self, _>(
             &dh,
             primary,
             permissions::clipboard_filter(permissions.clone()),
         );
+        #[cfg(feature = "data-control")]
         let ext_data_control_state = ext_data_control::DataControlState::new::<Self, _>(
             &dh,
             primary,
@@ -371,10 +395,14 @@ impl Alchemist {
         let keyboard_shortcuts_inhibit_state = KeyboardShortcutsInhibitState::new::<Self>(&dh);
         #[cfg(feature = "viewporter")]
         let viewporter_state = ViewporterState::new::<Self>(&dh);
+        #[cfg(feature = "pointer-extras")]
         let pointer_constraints_state = PointerConstraintsState::new::<Self>(&dh);
+        #[cfg(feature = "pointer-extras")]
         let relative_pointer_state = RelativePointerManagerState::new::<Self>(&dh);
-        let screencopy = Screencopy::new::<Self>(&dh);
+        #[cfg(feature = "screencopy")]
+        let screencopy = Screencopy::new(&dh, permissions.clone());
         // Время показа кадров — по тем же часам, что у DRM.
+        #[cfg(feature = "presentation")]
         let presentation_state = PresentationState::new::<Self>(&dh, Monotonic::ID as u32);
         let mut seat_state = SeatState::new();
 
@@ -418,12 +446,15 @@ impl Alchemist {
             data_device_state,
             seat,
             dmabuf_state: DmabufState::new(),
+            #[cfg(feature = "syncobj")]
             syncobj_state: None,
+            #[cfg(feature = "presentation")]
             _presentation_state: presentation_state,
             render: setup.render,
             hidden_frames_armed: false,
             layer_shell_state,
             _xdg_decoration_state: xdg_decoration_state,
+            #[cfg(feature = "cursor-shape")]
             _cursor_shape_state: cursor_shape_state,
             exclusive_layer: None,
             decorations: setup.decorations,
@@ -446,16 +477,21 @@ impl Alchemist {
             xdg_activation_state,
             #[cfg(feature = "primary-selection")]
             primary_selection_state,
+            #[cfg(feature = "data-control")]
             wlr_data_control_state,
+            #[cfg(feature = "data-control")]
             ext_data_control_state,
             permissions,
             #[cfg(feature = "shortcuts-inhibit")]
             keyboard_shortcuts_inhibit_state,
             #[cfg(feature = "viewporter")]
             _viewporter_state: viewporter_state,
+            #[cfg(feature = "pointer-extras")]
             _pointer_constraints_state: pointer_constraints_state,
+            #[cfg(feature = "pointer-extras")]
             _relative_pointer_state: relative_pointer_state,
             xwayland: None,
+            #[cfg(feature = "screencopy")]
             screencopy,
             ipc: None,
             mouse: setup.input.mouse.clone(),
@@ -478,7 +514,9 @@ impl Alchemist {
             marks: HashMap::new(),
             still: None,
             dims: HashMap::new(),
+            #[cfg(feature = "tabs")]
             tabs: HashMap::new(),
+            #[cfg(feature = "tabs")]
             tab_colors: HashMap::new(),
             drop_hint: None,
             hint_buffer: SolidColorBuffer::default(),
@@ -2032,6 +2070,7 @@ impl Alchemist {
     }
 
     /// Раскладки клавиатуры по порядку и какая включена: для панели.
+    #[cfg(feature = "ipc")]
     pub fn keyboard_layouts(&mut self) -> (Vec<String>, usize) {
         let Some(keyboard) = self.seat.get_keyboard() else {
             return (Vec::new(), 0);
@@ -2054,8 +2093,12 @@ impl Alchemist {
 
     pub fn spawn(&self, mut process: Process) {
         // X11 — через свой satellite. Нет его — и DISPLAY нет: X11-программы
-        // не должны уйти во внешний сеанс.
-        process.env_remove("DISPLAY").stdin(Stdio::null());
+        // не должны уйти во внешний сеанс. Так же и с сокетом: без своего
+        // `alchemist msg` управлял бы внешним.
+        process
+            .env_remove("DISPLAY")
+            .env_remove(ipc::SOCKET_VAR)
+            .stdin(Stdio::null());
         process.envs(self.session_env());
         crate::signals::unblock_on_exec(&mut process);
         match process.spawn() {

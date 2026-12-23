@@ -17,20 +17,17 @@ use smithay::{
         winit::{self, WinitEvent, WinitGraphicsBackend},
     },
     output::{Mode, Output, PhysicalProperties, Subpixel},
-    reexports::{
-        calloop::{
-            EventLoop, LoopHandle,
-            timer::{TimeoutAction, Timer},
-        },
-        wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind as Presented,
+    reexports::calloop::{
+        EventLoop, LoopHandle,
+        timer::{TimeoutAction, Timer},
     },
-    utils::{Clock, Monotonic, Rectangle, Transform},
-    wayland::{dmabuf::DmabufGlobal, presentation::Refresh},
+    utils::{Rectangle, Transform},
+    wayland::dmabuf::DmabufGlobal,
 };
 use tracing::{trace, warn};
 
 use super::{BACKGROUND, Backend};
-use crate::state::Alchemist;
+use crate::{presentation, state::Alchemist};
 
 /// Сколько ждать кадра от внешнего композитора, прежде чем дать программам
 /// рисовать дальше без него.
@@ -210,23 +207,8 @@ impl Alchemist {
             warn!("кадр не показан: {e:?}");
             return;
         }
-        // Когда внешний композитор покажет кадр, не узнать: считаем, что
-        // сейчас.
         if let Some(mut feedback) = feedback {
-            let refresh = winit
-                .output
-                .current_mode()
-                .map_or(Refresh::Unknown, |mode| {
-                    Refresh::fixed(Duration::from_nanos(
-                        1_000_000_000_000 / mode.refresh.max(1_000) as u64,
-                    ))
-                });
-            feedback.presented(
-                Clock::<Monotonic>::new().now(),
-                refresh,
-                winit.frames,
-                Presented::empty(),
-            );
+            presentation::nested(&mut feedback, &winit.output, winit.frames);
         }
     }
 }

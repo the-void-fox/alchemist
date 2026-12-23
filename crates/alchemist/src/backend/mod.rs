@@ -22,7 +22,7 @@ use smithay::{
         renderer::{
             Bind, Color32F, Frame, ImportDma, Offscreen, Renderer, Texture,
             element::{
-                AsRenderElements, Kind, RenderElementStates,
+                AsRenderElements, Kind,
                 memory::MemoryRenderBufferRenderElement,
                 solid::SolidColorRenderElement,
                 surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
@@ -37,14 +37,7 @@ use smithay::{
         },
     },
     delegate_dmabuf,
-    desktop::{
-        Window, layer_map_for_output,
-        utils::{
-            OutputPresentationFeedback, send_frames_surface_tree,
-            surface_presentation_feedback_flags_from_states,
-            take_presentation_feedback_surface_tree,
-        },
-    },
+    desktop::{Window, layer_map_for_output, utils::send_frames_surface_tree},
     input::pointer::CursorImageStatus,
     output::Output,
     render_elements,
@@ -132,6 +125,7 @@ impl Alchemist {
     }
 
     /// Нарисовать монитор `output` в буфер клиента (снимок экрана).
+    #[cfg(feature = "screencopy")]
     pub fn render_capture(
         &mut self,
         output: &Output,
@@ -465,37 +459,6 @@ impl Alchemist {
         push_window(elements, renderer, window, loc, scale, alpha, zoom, stretch);
     }
 
-    /// Полоска вкладок над окном `window`, если она у него есть. `loc` — где
-    /// рисуется окно (его поверхность), в координатах монитора.
-    fn push_tabs(
-        &self,
-        elements: &mut Vec<WindowElement>,
-        window: &Window,
-        loc: Point<f64, Logical>,
-        scale: f64,
-        alpha: f64,
-    ) {
-        let Some(tabs) = Alchemist::window_id(window).and_then(|id| self.tabs.get(&id)) else {
-            return;
-        };
-        let start = loc
-            + window.geometry().loc.to_f64()
-            + Point::from((tabs.offset.x as f64, tabs.offset.y as f64));
-        for (id, rect) in &tabs.segments {
-            let Some(buffer) = self.tab_colors.get(id) else {
-                continue;
-            };
-            let at = start + Point::from((rect.x as f64, rect.y as f64));
-            elements.push(WindowElement::Solid(SolidColorRenderElement::from_buffer(
-                buffer,
-                at.to_physical(scale).to_i32_round(),
-                scale,
-                alpha as f32,
-                Kind::Unspecified,
-            )));
-        }
-    }
-
     /// Снимки закрывающихся окон стола `ws`: тают и уменьшаются.
     fn push_closing(
         &self,
@@ -628,7 +591,7 @@ impl Alchemist {
     /// Окна, видные на мониторе: им — сигнал рисовать дальше и отчёт о
     /// показе. Окна вне экрана (другой стол, край ленты) кадров не получают
     /// и не перерисовываются впустую.
-    fn windows_on(&self, output: &Output) -> Vec<&Window> {
+    pub fn windows_on(&self, output: &Output) -> Vec<&Window> {
         let mut windows = Vec::new();
         let (Some((ws, _)), Some(geometry)) = (
             self.output_workspace(output),
@@ -734,38 +697,6 @@ impl Alchemist {
                 send_frames_surface_tree(surface.wl_surface(), output, time, throttle, nobody);
             }
         }
-    }
-
-    /// Кадр ушёл на монитор: собрать с видного на нём просьбы сказать, когда
-    /// кадр окажется на экране (wp_presentation). Ответ — по VBlank, а
-    /// вложенно — сразу. По ним игры и видео ровняют свои кадры.
-    pub fn presentation_feedback(
-        &self,
-        output: &Output,
-        states: &RenderElementStates,
-    ) -> OutputPresentationFeedback {
-        let mut feedback = OutputPresentationFeedback::new(output);
-        let primary = |_: &_, _: &_| Some(output.clone());
-        let flags =
-            |surface: &_, _: &_| surface_presentation_feedback_flags_from_states(surface, states);
-        if self.is_locked() {
-            if let Some(surface) = self.lock_surface(&output.name()) {
-                take_presentation_feedback_surface_tree(
-                    surface.wl_surface(),
-                    &mut feedback,
-                    primary,
-                    flags,
-                );
-            }
-            return feedback;
-        }
-        for window in self.windows_on(output) {
-            window.take_presentation_feedback(&mut feedback, primary, flags);
-        }
-        for layer in layer_map_for_output(output).layers() {
-            layer.take_presentation_feedback(&mut feedback, primary, flags);
-        }
-        feedback
     }
 
     /// Значок перетаскивания у курсора, если курсор на этом мониторе.

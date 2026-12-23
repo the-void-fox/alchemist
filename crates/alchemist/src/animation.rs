@@ -30,6 +30,7 @@ pub const KINDS: [&str; 6] = ["move", "resize", "open", "close", "workspace", "o
 pub const WINDOW_KINDS: [&str; 4] = ["move", "resize", "open", "close"];
 
 /// Что за анимация, одной строкой: для `alchemist msg animations`.
+#[cfg(feature = "ipc")]
 pub fn about(kind: &str) -> &'static str {
     match kind {
         "move" => "окно едет на новое место",
