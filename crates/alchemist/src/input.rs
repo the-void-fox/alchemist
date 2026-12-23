@@ -279,7 +279,12 @@ impl Alchemist {
         start: GrabStartData<Self>,
         serial: Serial,
     ) {
-        let Some(initial) = self.windows.get(&id).and_then(|w| self.window_loc(w)) else {
+        let Some(initial) = self
+            .windows
+            .get(&id)
+            .and_then(|w| self.window_geometry(w))
+            .map(|g| alchemist_api::Point::new(g.loc.x, g.loc.y))
+        else {
             return;
         };
         if !self.drag_window(id, initial) && !self.lift_window(id) {
@@ -293,6 +298,7 @@ impl Alchemist {
             drag: Drag::Move(initial),
         };
         pointer.set_grab(self, grab, serial, Focus::Clear);
+        self.dragged = Some(id);
         self.cursor_status = CursorImageStatus::Named(CursorIcon::Grabbing);
     }
 

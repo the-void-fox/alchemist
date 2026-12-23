@@ -271,13 +271,15 @@ impl Alchemist {
     }
 
     /// Колесо мыши: `v120` — сдвиг, 120 — один щелчок. Сочетание
-    /// срабатывает на каждый полный щелчок. `true` — прокрутку забрали.
+    /// срабатывает на каждый полный щелчок. `true` — прокрутку забрали. Пока
+    /// окно тащат, работают только сочетания, меняющие стол: окно едет туда.
     pub fn wheel_bind(&mut self, axis: Axis, v120: f64) -> bool {
         if v120 == 0.0 {
             return false;
         }
         self.held.tap = None;
-        if self.seat.get_pointer().is_some_and(|p| p.is_grabbed()) {
+        let dragged = self.dragged.is_some();
+        if !dragged && self.seat.get_pointer().is_some_and(|p| p.is_grabbed()) {
             return false;
         }
         let (i, back, forth) = match axis {
@@ -287,6 +289,7 @@ impl Alchemist {
         let wheel = if v120 > 0.0 { forth } else { back };
         let Some(bind) = self
             .find_bind(Trigger::Wheel(wheel), self.current_mods())
+            .filter(|b| !dragged || b.actions.iter().all(|a| matches!(a, Action::Workspace(_))))
             .cloned()
         else {
             self.held.wheel[i] = 0.0;
