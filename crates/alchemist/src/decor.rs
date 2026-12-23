@@ -36,6 +36,7 @@ pub enum Part {
     Image {
         rect: Rect,
         picture: Arc<Picture>,
+        opacity: f32,
         buffer: MemoryRenderBuffer,
     },
 }
@@ -59,7 +60,11 @@ impl Part {
                 buffer.update((rect.w.max(0), rect.h.max(0)), [r * a, g * a, b * a, a]);
                 Self::Solid { rect, buffer }
             }
-            Ornament::Image { rect, picture } => {
+            Ornament::Image {
+                rect,
+                picture,
+                opacity,
+            } => {
                 let buffer = match old {
                     Some(Part::Image {
                         picture: old,
@@ -79,6 +84,7 @@ impl Part {
                 Self::Image {
                     rect,
                     picture,
+                    opacity,
                     buffer,
                 }
             }
@@ -124,12 +130,14 @@ pub fn push(
                     element, center, zoom,
                 )));
             }
-            Part::Image { buffer, .. } => {
+            Part::Image {
+                buffer, opacity, ..
+            } => {
                 let element = MemoryRenderBufferRenderElement::from_buffer(
                     renderer,
                     loc,
                     buffer,
-                    Some(alpha as f32),
+                    Some(alpha as f32 * opacity),
                     None,
                     Some((r.w, r.h).into()),
                     Kind::Unspecified,
@@ -145,14 +153,20 @@ pub fn push(
     }
 }
 
+fn at_point(p: Point<f64, Logical>) -> alchemist_api::Point {
+    alchemist_api::Point::new(p.x.floor() as i32, p.y.floor() as i32)
+}
+
 impl Alchemist {
     /// Спросить у дополнений украшения видных окон на этот кадр.
     pub fn update_decorations(&mut self) {
         let mut old = std::mem::take(&mut self.ornaments);
+        self.ornaments_move = false;
         if self.extensions.is_empty() {
             return;
         }
         let now = self.now();
+        let cursor = self.seat.get_pointer().map(|p| p.current_location());
         let mut covered = HashSet::new();
         let mut asked: Vec<Decorated> = Vec::new();
         for monitor in self.monitors.iter() {
@@ -178,12 +192,22 @@ impl Alchemist {
                     if size.w <= 0 || size.h <= 0 {
                         continue;
                     }
+                    let pointer = cursor
+                        .filter(|p| monitor.area.contains(at_point(*p)))
+                        .zip(self.space.element_location(window))
+                        .map(|(p, loc)| {
+                            let (dx, dy) = self.animator.offset(id, now);
+                            let corner = (loc + window.geometry().loc).to_f64();
+                            at_point(p - corner - Point::from((dx, dy)))
+                        });
                     asked.push(Decorated {
                         info: self.info(id),
                         size,
                         focused: ws == self.active && self.workspaces[ws].focused == Some(id),
                         floating: self.workspaces[ws].is_floating(id),
                         scale,
+                        pointer,
+                        now,
                     });
                 }
             }
@@ -199,6 +223,7 @@ impl Alchemist {
                 self.ornaments.insert(id, parts);
             }
         }
+        self.ornaments_move = (self.extensions.iter()).any(|l| l.extension.decorations_move());
         // Окна уходящего стола ещё едут по экрану: украшения — прежние.
         old.retain(|id, _| self.windows.contains_key(id) && !covered.contains(id));
         for (id, parts) in old {

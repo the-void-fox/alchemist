@@ -150,6 +150,7 @@ opacity = 0.3
 #                                       трея под курсором
 #   tray.icon                           значок трея появляется и уходит
 #   workspaces.move                     черта под показанным столом
+#   frames.dodge                        имя окна на рамке уступает курсору
 # И вид.focus у всего, что берёт фокус, — рамка фокуса: button.focus,
 # toggle.focus, list.focus и так далее.
 #   lock.enter, lock.leave              экран блокировки: часы, знак и поле

@@ -328,11 +328,13 @@ mod tests {
         assert_eq!(layout.center, strings(&["clock"]));
         assert_eq!(layout.left.first().map(String::as_str), Some("sigil"));
         assert!(layout.side(Side::Right).iter().any(|m| m == "tray"));
-        // Встроенная панель ставит всё, что знает.
-        assert!(layout.absent().is_empty(), "{:?}", layout.absent());
+        // Встроенная панель ставит всё, кроме имени окна: оно на рамке.
+        assert_eq!(layout.absent(), ["title"]);
         let mut less = layout.clone();
         less.right.retain(|m| m != "vpn");
-        assert_eq!(less.absent(), ["vpn"]);
+        let mut absent = less.absent();
+        absent.sort_unstable();
+        assert_eq!(absent, ["title", "vpn"]);
         assert_eq!(Side::from_id("center"), Some(Side::Center));
         assert_eq!(Side::Right.key(), "bar.right");
     }

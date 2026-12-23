@@ -242,6 +242,8 @@ pub struct Alchemist {
     pub views: crate::views::Views,
     /// Украшения окон на этот кадр (decor.rs) и место под них.
     pub ornaments: HashMap<WindowId, Vec<crate::decor::Part>>,
+    /// Украшения ещё движутся: нужен следующий кадр.
+    pub ornaments_move: bool,
     pub insets: alchemist_api::Insets,
     /// Дополнение, взявшее клавиатуру и мышь себе.
     pub grab: Option<&'static str>,
@@ -477,6 +479,7 @@ impl Alchemist {
             },
             views: Default::default(),
             ornaments: HashMap::new(),
+            ornaments_move: false,
             insets: Default::default(),
             grab: None,
             focus_history: Vec::new(),

@@ -530,7 +530,10 @@ impl Alchemist {
     /// следующий. Закончившиеся анимации убираются.
     pub fn animations_continue(&mut self) -> bool {
         self.animator.prune(self.now());
-        self.animator.active() || self.effects.active() || self.views.animating()
+        self.animator.active()
+            || self.effects.active()
+            || self.views.animating()
+            || self.ornaments_move
     }
 
     /// Снять картинку окна, пока оно ещё на экране: по ней окно растает,

@@ -138,6 +138,7 @@ dependencies = [
  "mercurius",
  "serde",
  "toml",
+ "transmutatio",
 ]
 
 [[package]]

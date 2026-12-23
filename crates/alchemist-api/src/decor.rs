@@ -2,9 +2,9 @@
 //! окна. Они стоят в его месте по глубине, едут, тают и растягиваются вместе
 //! с ним. Место под них в макете — `Extension::insets`.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
-use crate::{Color, Rect, Size, WindowInfo};
+use crate::{Color, Point, Rect, Size, WindowInfo};
 
 /// Готовая картинка дополнения. Ядро держит её текстуру, пока дополнение
 /// отдаёт тот же `Arc`: не поменялось — отдавайте прежний.
@@ -44,8 +44,16 @@ impl Picture {
 /// которые рисует программа), в логических пикселях.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ornament {
-    Solid { rect: Rect, color: Color },
-    Image { rect: Rect, picture: Arc<Picture> },
+    Solid {
+        rect: Rect,
+        color: Color,
+    },
+    Image {
+        rect: Rect,
+        picture: Arc<Picture>,
+        /// 0 — не видно, 1 — как есть.
+        opacity: f32,
+    },
 }
 
 impl Ornament {
@@ -66,6 +74,10 @@ pub struct Decorated {
     pub floating: bool,
     /// Масштаб монитора: во сколько раз картинка больше своего `rect`.
     pub scale: f64,
+    /// Где курсор, от угла окна; `None` — на другом мониторе.
+    pub pointer: Option<Point>,
+    /// Время кадра, по нему украшения движутся.
+    pub now: Duration,
 }
 
 #[cfg(test)]

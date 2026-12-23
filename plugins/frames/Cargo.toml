@@ -12,6 +12,8 @@ serde.workspace = true
 # Тема, шрифты и рисование — те же, что у оболочки, без её ролей: рамка
 # меняет стадию вместе с панелью, а второго разбора темы нет.
 mercurius.workspace = true
+# Анимация подписи.
+transmutatio.workspace = true
 
 [dev-dependencies]
 toml.workspace = true
