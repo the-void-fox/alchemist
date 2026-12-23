@@ -89,11 +89,12 @@ use smithay::wayland::xdg_activation::XdgActivationState;
 use smithay::wayland::{idle_inhibit::IdleInhibitManagerState, idle_notify::IdleNotifierState};
 
 /// Таблицы конфига, которые применяются на ходу.
-const LIVE: [&str; 8] = [
+const LIVE: [&str; 9] = [
     "animations",
     "binds",
     "input",
     "modes",
+    "outputs",
     "permissions",
     "render",
     "rules",
@@ -886,6 +887,7 @@ impl Alchemist {
         let new = &self.config_table;
         let changed = |key: &str| old.get(key) != new.get(key);
         let plugins_changed = changed("plugins");
+        let outputs_changed = changed("outputs");
         let mut relayout = false;
         let input =
             |table: &toml::Table, key: &str| table.get("input").and_then(|i| i.get(key)).cloned();
@@ -987,6 +989,9 @@ impl Alchemist {
         }
         if let Ok(mut permissions) = self.permissions.write() {
             *permissions = config.permissions;
+        }
+        if outputs_changed {
+            self.configure_outputs(config.outputs);
         }
         if pointers_changed {
             self.mouse = config.input.mouse.clone();
@@ -1139,6 +1144,7 @@ impl Alchemist {
             self.monitors.set_area(&output.name(), area);
         }
         layer_map_for_output(output).arrange();
+        self.resize_lock_surface(output);
         self.update_work_area(output);
         self.relayout();
     }

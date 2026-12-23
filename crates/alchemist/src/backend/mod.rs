@@ -168,6 +168,8 @@ impl Alchemist {
             udev.set_power(on, &self.loop_handle);
         }
         if on {
+            // Конфиг мог поменяться, пока мониторы были погашены.
+            self.apply_outputs();
             self.queue_redraw();
         } else if self.lock_pending() {
             // Тёмный экран ничего не показывает: блокировка уже надёжна.

@@ -11,6 +11,7 @@
 //! {"focus-workspace": {"monitor": "DP-3", "number": 2}}
 //! "keyboard"  раскладки клавиатуры и какая включена
 //! "plugins"   плагины: собран ли, включён ли, что делает
+//! "outputs"   мониторы для настроек: режимы, масштаб, место, конфиг
 //! "input"     ручки `[input]`, тем же видом, что у плагинов
 //! "animations" слои анимаций: что в коде, в конфиге и что вышло
 //! "events"    поток: сразу всё состояние, дальше — что изменилось
@@ -51,6 +52,7 @@ use tracing::{debug, info, warn};
 use crate::{
     animation::{self, AnimationConfig, Curve, MotionConfig, Slide},
     binds,
+    outputs::OutputState,
     state::Alchemist,
     workspace::Cover,
 };
@@ -73,6 +75,7 @@ pub enum Request {
         number: usize,
     },
     Monitors,
+    Outputs,
     Workspaces,
     Windows,
     Focus,
@@ -513,6 +516,7 @@ impl Alchemist {
                 Value::Null
             }
             Request::Monitors => serde_json::to_value(self.monitor_states())?,
+            Request::Outputs => serde_json::to_value(self.output_states())?,
             Request::Workspaces => serde_json::to_value(self.workspace_states())?,
             Request::Windows => {
                 let mut windows = self.window_states();
@@ -770,6 +774,7 @@ pub const MSG_HELP: &str = "\
 alchemist msg [--json] ЗАПРОС — спросить запущенный Alchemist или отдать команду
 
   windows | workspaces | monitors | focus   что сейчас есть
+  outputs            режимы, масштаб и место мониторов
   action ДЕЙСТВИЕ…                          действие, как в [binds]: action workspace 3
   focus-window ID | close-window ID         окно по номеру из windows
   focus-workspace МОНИТОР НОМЕР             стол на этом мониторе
@@ -921,6 +926,7 @@ fn ask(args: &[String]) -> Result<()> {
         ["windows"] => Request::Windows,
         ["workspaces"] => Request::Workspaces,
         ["monitors"] => Request::Monitors,
+        ["outputs"] => Request::Outputs,
         ["focus"] => Request::Focus,
         ["mode"] => Request::Mode,
         ["keyboard"] => Request::Keyboard,
@@ -1039,6 +1045,19 @@ fn ask(args: &[String]) -> Result<()> {
                     "{}:{}  {}  окон: {}{mark}",
                     ws.monitor, ws.number, ws.layout, ws.windows
                 )?;
+            }
+        }
+        Request::Outputs => {
+            for o in serde_json::from_value::<Vec<OutputState>>(value)? {
+                let mode = o.mode.as_deref().unwrap_or("без режима");
+                writeln!(
+                    stdout,
+                    "{}  {mode}  масштаб {}  место {},{}",
+                    o.name, o.scale, o.x, o.y
+                )?;
+                for mode in o.modes {
+                    writeln!(stdout, "    {mode}")?;
+                }
             }
         }
         Request::Monitors => {

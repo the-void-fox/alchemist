@@ -155,6 +155,21 @@ impl Alchemist {
         self.lock_surfaces.remove(name);
     }
 
+    /// У монитора сменился режим или масштаб: блокировщик должен закрыть
+    /// его целиком.
+    pub fn resize_lock_surface(&self, output: &Output) {
+        let (Some(surface), Some(area)) = (
+            self.lock_surfaces.get(&output.name()),
+            self.space.output_geometry(output),
+        ) else {
+            return;
+        };
+        surface.with_pending_state(|state| {
+            state.size = Some((area.size.w as u32, area.size.h as u32).into());
+        });
+        surface.send_configure();
+    }
+
     /// Вернуть клавиатуру и окна после блокировки.
     fn end_lock(&mut self) {
         self.lock = None;
