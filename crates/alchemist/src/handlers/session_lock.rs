@@ -85,6 +85,16 @@ impl SessionLockHandler for Alchemist {
     }
 
     fn new_surface(&mut self, surface: LockSurface, output: WlOutput) {
+        // Второй блокировщик получил отказ, но поверхности завести успел:
+        // на место живых им нельзя — остался бы чёрный экран без пароля.
+        let owner = match &self.lock {
+            Some(Lock::Locking { locker, .. }) => locker.ext_session_lock(),
+            Some(Lock::Locked { lock }) => lock,
+            None => return,
+        };
+        if !surface.wl_surface().id().same_client_as(&owner.id()) {
+            return;
+        }
         let Some(output) = Output::from_resource(&output) else {
             return;
         };
