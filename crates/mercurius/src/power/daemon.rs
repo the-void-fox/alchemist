@@ -1,6 +1,5 @@
 //! Режимы питания — у power-profiles-daemon (или tuned-ppd) по системной
-//! шине. Зовётся из потока карточки, пока она открыта; службы нет —
-//! режимов нет.
+//! шине. Зовётся не из потока рисования; службы нет — режимов нет.
 
 use std::{collections::HashMap, time::Duration};
 
@@ -10,7 +9,7 @@ use zbus::{
     zvariant::{Array, Dict, OwnedValue, Value},
 };
 
-use super::battery::Profiles;
+use super::Profiles;
 
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 /// Новое имя службы и прежнее: имя, оно же интерфейс, и путь.

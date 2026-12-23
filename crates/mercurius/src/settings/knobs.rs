@@ -276,6 +276,16 @@ fn is_color(text: &str) -> bool {
 fn with_unit(n: f64, unit: &str) -> String {
     match unit {
         "" => decimal(n),
+        // 10800 с никто не читает: «3 ч».
+        "с" if n >= 60.0 => {
+            let n = n.round() as u64;
+            [(n / 3600, "ч"), (n / 60 % 60, "мин"), (n % 60, "с")]
+                .into_iter()
+                .filter(|(n, _)| *n > 0)
+                .map(|(n, unit)| format!("{n} {unit}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        }
         unit => format!("{} {unit}", decimal(n)),
     }
 }
@@ -671,7 +681,11 @@ fn knob_control(ui: &mut Ui, id: &str, knob: &KnobInfo, now: Option<&Value>, sal
                     Label::new(&format!("{id}:value"), &label)
                         .style(TextStyle::MONO)
                         .strong()
-                        .reserve("0000 мс"),
+                        .reserve(if unit == "с" {
+                            "0 ч 00 мин"
+                        } else {
+                            "0000 мс"
+                        }),
                 );
             });
         }
@@ -738,6 +752,15 @@ mod tests {
         k.active = Some(json!("a"));
         assert!(k.waits(Some(&json!("b"))) && !k.waits(Some(&json!("a"))));
         assert_eq!(target("knob:@system:a.b"), Some((SYSTEM, "a.b")));
+    }
+
+    #[test]
+    fn long_times_are_told_in_hours_and_minutes() {
+        assert_eq!(with_unit(30.0, "с"), "30 с");
+        assert_eq!(with_unit(600.0, "с"), "10 мин");
+        assert_eq!(with_unit(90.0, "с"), "1 мин 30 с");
+        assert_eq!(with_unit(5400.0, "с"), "1 ч 30 мин");
+        assert_eq!(with_unit(600.0, "мс"), "600 мс");
     }
 
     #[test]

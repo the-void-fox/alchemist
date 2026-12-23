@@ -442,6 +442,11 @@ height = 270
 # [idle]
 # lock = 0                       # запустить lock-command
 # screen-off = 600               # погасить мониторы; любой ввод зажжёт
+# suspend = 0                    # усыпить компьютер. Музыка сама по себе
+#                                # сну не мешает: плеер должен попросить
+# suspend-lock = true            # перед этим сном запереть; не заперлось —
+#                                # не засыпает
+# suspend-command = "systemctl suspend"
 # Блокировщик с ext-session-lock: mercurius lock (свой, нужна служба PAM
 # mercurius-lock — custom.mercurius.lock.enable), swaylock, hyprlock,
 # gtklock. Пока сеанс заблокирован, сочетания не работают (кроме

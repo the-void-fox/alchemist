@@ -18,11 +18,12 @@ pub enum Section {
     Input,
     Monitors,
     Sound,
+    Power,
     System,
 }
 
 impl Section {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Look,
         Self::Wallpaper,
         Self::Bar,
@@ -33,6 +34,7 @@ impl Section {
         Self::Input,
         Self::Monitors,
         Self::Sound,
+        Self::Power,
         Self::System,
     ];
 
@@ -49,6 +51,7 @@ impl Section {
             Self::Input => "input",
             Self::Monitors => "monitors",
             Self::Sound => "sound",
+            Self::Power => "power",
             Self::System => "system",
         }
     }
@@ -69,6 +72,7 @@ impl Section {
             Self::Input => "Клавиши и мышь",
             Self::Monitors => "Мониторы",
             Self::Sound => "Звук",
+            Self::Power => "Питание и сон",
             Self::System => "Система",
         }
     }
@@ -86,6 +90,7 @@ impl Section {
             Self::Input => "♂",
             Self::Monitors => "♃",
             Self::Sound => "♀",
+            Self::Power => "♄",
             Self::System => "🜔",
         }
     }
@@ -103,6 +108,7 @@ impl Section {
             Self::Input => "Alchemist · [input]",
             Self::Monitors => "Alchemist · [outputs]",
             Self::Sound => "PipeWire · указатель — osd.toml",
+            Self::Power => "Alchemist · [idle]",
             Self::System => "опции NixOS · custom",
         }
     }
@@ -126,13 +132,10 @@ impl Section {
             Self::Notify => &["notify"],
             Self::Launcher => &["launcher"],
             Self::Sound => &["osd"],
-            Self::Plugins | Self::Input | Self::Monitors | Self::System => &[],
+            Self::Plugins | Self::Input | Self::Monitors | Self::Power | Self::System => &[],
         }
     }
 }
-
-/// Системные разделы: пока только в списке, бледно и без щелчка.
-pub const LATER: [(&str, &str); 1] = [("♄", "Питание и сон")];
 
 /// Чему принадлежит ключ Соли; `None` — никому.
 pub fn section_of(root: &str) -> Option<Section> {

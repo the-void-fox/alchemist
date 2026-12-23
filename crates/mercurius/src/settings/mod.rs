@@ -13,6 +13,7 @@ mod model;
 mod monitors;
 mod motion;
 mod motion_view;
+mod power;
 #[cfg(feature = "settings-rebuild")]
 mod rebuild;
 mod rows;
@@ -39,7 +40,7 @@ use mercurius::{
 use serde_json::json;
 
 use lists::{Edit, Layout, PluginInfo, RULE, Side};
-use model::{LATER, Salt, Section, choices, family_value, filter, first_family, number, pinned};
+use model::{Salt, Section, choices, family_value, filter, first_family, number, pinned};
 use motion::Owner;
 use rows::{
     BUILTIN, Control, FontKind, Reader, Roles, Row, config_note, decimal, find, option_of, snap,
@@ -148,6 +149,8 @@ struct Settings {
     monitors_ticking: bool,
     #[cfg(feature = "settings-sound")]
     sound: sound::State,
+    #[cfg(feature = "settings-power")]
+    power: power::State,
     /// Что ползунок записал последним: чтобы не писать одно и то же.
     slid: HashMap<&'static str, f64>,
     /// То же у ручек плагинов: ключ и записанное.
@@ -291,6 +294,8 @@ impl Settings {
             monitors_ticking: false,
             #[cfg(feature = "settings-sound")]
             sound: sound::State::default(),
+            #[cfg(feature = "settings-power")]
+            power: power::State::default(),
             slid: HashMap::new(),
             knob_last: None,
             knob_error: None,
@@ -474,6 +479,10 @@ impl Settings {
                 if section == Section::Monitors {
                     count += snap.monitors_count();
                 }
+                if section == Section::Power {
+                    let idle = snap.windows.as_ref().and_then(|w| w.get(power::PLUGIN));
+                    count += animations::count(idle);
+                }
                 if section == Section::System {
                     count += animations::count(snap.system.as_ref());
                 }
@@ -484,23 +493,6 @@ impl Settings {
                     count,
                     selected,
                     true,
-                ));
-            }
-        });
-        ui.push(
-            Label::new("nav-later", "система · позже")
-                .style(TextStyle::LABEL)
-                .faint(),
-        );
-        ui.group(Group::column().gap(2.0), |ui| {
-            for (i, (glyph, title)) in LATER.into_iter().enumerate() {
-                ui.push(NavItem::new(
-                    &format!("later:{i}"),
-                    glyph,
-                    title,
-                    0,
-                    false,
-                    false,
                 ));
             }
         });
@@ -572,7 +564,11 @@ impl Settings {
             let reset = !section.roots().is_empty()
                 || matches!(
                     section,
-                    Section::Plugins | Section::Input | Section::Monitors | Section::System
+                    Section::Plugins
+                        | Section::Input
+                        | Section::Monitors
+                        | Section::Power
+                        | Section::System
                 );
             (section.title(), section.subtitle().to_owned(), reset)
         };
@@ -662,6 +658,7 @@ impl Settings {
                 Section::Plugins => self.plugins_view(ui, snap),
                 Section::Input => self.input_view(ui, snap),
                 Section::Monitors => self.monitors_view(ui, snap),
+                Section::Power => self.power_view(ui, snap),
                 Section::System => self.system_view(ui, snap),
                 _ => {}
             }
@@ -1294,7 +1291,7 @@ impl Settings {
         if let Some(ui) = shell.ui(window) {
             let knobs: Vec<String> = (ui.ids())
                 .filter(|id| {
-                    [knobs::PREFIX, monitors::PREFIX, "snd:"]
+                    [knobs::PREFIX, monitors::PREFIX, "snd:", "power:"]
                         .iter()
                         .any(|prefix| id.starts_with(prefix))
                 })
@@ -1343,6 +1340,9 @@ impl Settings {
         }
         if self.section == Section::Input {
             return self.forget_input();
+        }
+        if self.section == Section::Power {
+            return self.forget_power();
         }
         if self.section == Section::Monitors {
             return self.forget_monitors();
@@ -1622,6 +1622,8 @@ impl Program for Settings {
             (id, response) if id.starts_with(sound::PREFIX) => {
                 self.sound_response(shell, surface, id, response)
             }
+            #[cfg(feature = "settings-power")]
+            (power::PROFILE, response) => self.power_response(shell, &response),
             (id, response) if id.starts_with(knobs::PREFIX) => {
                 self.knob_response(shell, surface, id, response)
             }
@@ -1637,11 +1639,13 @@ impl Program for Settings {
                     if section == Section::System {
                         self.rebuild_attach(shell);
                     }
-                    if matches!(section, Section::Plugins | Section::Input)
+                    if matches!(section, Section::Plugins | Section::Input | Section::Power)
                         && matches!(self.plugins, Plugins::Idle)
                     {
                         self.fetch_plugins(shell, None);
                     }
+                    #[cfg(feature = "settings-power")]
+                    self.power_opened(shell);
                     if section == Section::Monitors {
                         self.fetch_monitors(shell, None);
                     }
@@ -1714,6 +1718,14 @@ impl Program for Settings {
         #[cfg(feature = "settings-sound")]
         let message = match message.downcast::<sound::News>() {
             Ok(news) => return self.sound_news(shell, *news),
+            Err(message) => message,
+        };
+        #[cfg(feature = "settings-power")]
+        let message = match message.downcast::<power::Reply>() {
+            Ok(reply) => {
+                self.power_reply(*reply);
+                return self.sync(shell);
+            }
             Err(message) => message,
         };
         let message = match message.downcast::<monitors::Reply>() {
@@ -2067,6 +2079,15 @@ mod tests {
                     knobs: Vec::new(),
                 },
             ]);
+            if let Plugins::Ready(list) = &mut settings.plugins {
+                let mut idle = list[0].clone();
+                idle.name = power::PLUGIN.into();
+                list.push(idle);
+            }
+            #[cfg(feature = "settings-power")]
+            {
+                settings.power = power::tests::sample();
+            }
             settings.open_plugin = Some("scrolling".into());
             settings.input_knobs = Ok(input_knobs());
             settings.monitors.known = monitors::tests::sample();
