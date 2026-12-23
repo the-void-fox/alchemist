@@ -87,7 +87,15 @@ impl Section {
     /// разделу: по ним считают «◆ N» и сбрасывают «всё как в конфиге».
     pub fn roots(self) -> &'static [&'static str] {
         match self {
-            Self::Look => &["stage", "colors", "font", "shape", "icons"],
+            Self::Look => &[
+                "stage",
+                "colors",
+                "font",
+                "shape",
+                "icons",
+                "appear",
+                "construct",
+            ],
             Self::Wallpaper => &["wallpaper"],
             Self::Bar => &["bar"],
             Self::Animations => &["motion"],

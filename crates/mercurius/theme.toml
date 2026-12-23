@@ -75,6 +75,30 @@ theme = "Adwaita"
 # Размер значка в логических точках.
 size = 16.0
 
+# Как появляются поверхности: "fade" — проявляются со сдвигом; "construct" —
+# «построением»: знак поворачивается, от него к краям частей идут
+# построительные линии, части проявляются вслед за ними, линии стираются.
+# style — у всех, ниже — свой у одной: settings, lock, launcher, menu (меню и
+# карточки панели), notification, center (центр уведомлений), osd.
+[appear]
+style = "fade"
+settings = "construct"
+lock = "construct"
+
+# Линии «построения». Время шагов — слои "construct.…" в [motion].
+[construct]
+# На сколько градусов поворачивается знак.
+turn = 180.0
+# Линии пошли, когда знак прошёл эту долю своего времени (0–1).
+lines-start = 0.45
+# Толщина; штрих и пробел, точек (0 — сплошная); насколько видны (0–1).
+width = 1.0
+dash = 4.0
+gap = 5.0
+opacity = 0.3
+# Цвет: не задан — как у текста.
+# color = "#e0d0ab"
+
 # Анимации — слоями, каждый следующий главнее предыдущего:
 #
 #   default  →  вид ("button")  →  вид.что ("button.hover")  →  "#id"  →  "#id.что"
@@ -133,6 +157,9 @@ size = 16.0
 #                                       проверяет пароль (один пробег)
 #   lock.shake                          пароль не подошёл: поле вздрагивает,
 #                                       ромбы стираются справа налево
+#   construct.sign, construct.lines,    «построение»: знак, линии, части и
+#   construct.items, construct.erase    стирание линий; у одной поверхности —
+#                                       "#launcher.lines", "#menu" и так далее
 # Три скорости: щелчок — 90 мс, сдвиг — 170, перестановка — 210.
 [motion.default]
 duration = 170
@@ -187,6 +214,67 @@ curve = "ease-in-out-cubic"
 [motion."lock.shake"]
 duration = 480
 curve = "linear"
+
+# «Построение»: у окон и экрана — спокойно, у частых и мелких — быстро.
+[motion."construct.sign"]
+duration = 300
+
+[motion."construct.lines"]
+duration = 420
+
+[motion."construct.items"]
+duration = 170
+
+[motion."construct.erase"]
+duration = 260
+
+[motion."#launcher.sign"]
+duration = 140
+
+[motion."#launcher.lines"]
+duration = 200
+
+[motion."#launcher.items"]
+duration = 110
+
+[motion."#launcher.erase"]
+duration = 160
+
+[motion."#menu.sign"]
+duration = 90
+
+[motion."#menu.lines"]
+duration = 170
+
+[motion."#menu.items"]
+duration = 90
+
+[motion."#menu.erase"]
+duration = 140
+
+[motion."#osd.sign"]
+duration = 80
+
+[motion."#osd.lines"]
+duration = 140
+
+[motion."#osd.items"]
+duration = 90
+
+[motion."#osd.erase"]
+duration = 120
+
+[motion."#notification.sign"]
+duration = 120
+
+[motion."#notification.lines"]
+duration = 220
+
+[motion."#notification.items"]
+duration = 120
+
+[motion."#notification.erase"]
+duration = 160
 
 # Примеры:
 # [motion.default]

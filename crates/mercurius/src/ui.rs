@@ -21,6 +21,8 @@ use accesskit::{
 use transmutatio::{Motion, Tween};
 use vello_cpu::kurbo::{Point, Rect};
 
+#[cfg(feature = "construct")]
+use crate::construct::{Plan, Timing};
 use crate::{
     dnd::Drag,
     icons::Icons,
@@ -129,6 +131,9 @@ pub struct Ui {
     /// настройку поверхности композитором и на первую вёрстку, и на экране
     /// остаётся только хвост анимации.
     reveal_waits: Option<(f64, Motion)>,
+    /// Появляется «построением».
+    #[cfg(feature = "construct")]
+    building: Option<Building>,
     /// Кадр уже отдан композитору хоть раз.
     committed: bool,
     /// На сколько точек ниже, когда совсем не видна.
@@ -150,6 +155,106 @@ pub struct Ui {
     /// Виджеты, что пережили [`Ui::rebuild`], — ждут своего
     /// [`Ui::push_kept`].
     kept: Vec<Box<dyn Widget>>,
+}
+
+/// Идущее «построение» ([`Ui::construct`]).
+#[cfg(feature = "construct")]
+struct Building {
+    timing: Timing,
+    /// Виджет-знак: от него линии, он поворачивается. Нет — линии от угла
+    /// первой плашки.
+    sign: Option<String>,
+    /// Всплывающее: затемнение и плашка тоже проявляются.
+    popup: bool,
+    /// Когда началось; до первого кадра — `None`.
+    start: Option<Duration>,
+}
+
+/// Построение в одном кадре.
+#[cfg(feature = "construct")]
+struct Stage {
+    timing: Timing,
+    plan: Plan,
+    origin: Point,
+    sign: Option<usize>,
+    popup: bool,
+    at: Duration,
+}
+
+#[cfg(feature = "construct")]
+impl Stage {
+    /// Насколько видна подложка: всплывающего — вместе со знаком, окна —
+    /// вся сразу.
+    fn ground(&self) -> f64 {
+        if self.popup {
+            self.timing.sign(self.at)
+        } else {
+            1.0
+        }
+    }
+
+    fn is_sign(&self, i: usize) -> bool {
+        self.sign == Some(i)
+    }
+
+    /// Знак: проявляется быстрее, чем доворачивается.
+    fn paint_sign(&self, painter: &mut Painter, pivot: Point, draw: impl FnOnce(&mut Painter)) {
+        let shown = (self.timing.sign(self.at) * 2.0).min(1.0);
+        painter.faded(shown, |p| p.turned(pivot, self.timing.turn(self.at), draw));
+    }
+
+    /// Плашка. Та, на которой знак, — вместе с ним.
+    fn plate(&self, painter: &mut Painter, rect: Rect, draw: impl FnOnce(&mut Painter)) {
+        if rect.contains(self.origin) {
+            painter.faded(self.timing.sign(self.at), draw);
+        } else {
+            self.part(painter, rect, draw);
+        }
+    }
+
+    fn paint_lines(&self, painter: &mut Painter) {
+        self.timing.paint_lines(painter, &self.plan, self.at);
+    }
+
+    /// Нарисовать часть настолько, насколько до неё дошли линии.
+    fn part(&self, painter: &mut Painter, rect: Rect, draw: impl FnOnce(&mut Painter)) {
+        let shown = self.timing.item(self.at, self.plan.arrival(rect));
+        if shown <= 0.0 {
+            return;
+        }
+        let travel = self.timing.travel(self.at);
+        if travel >= 1.0 {
+            return painter.faded(shown, draw);
+        }
+        let passed = self.plan.passed(rect, travel);
+        painter.clipped(passed, |p| p.faded(shown, draw));
+    }
+}
+
+/// Без фичи построения не бывает.
+#[cfg(not(feature = "construct"))]
+struct Stage(std::convert::Infallible);
+
+#[cfg(not(feature = "construct"))]
+impl Stage {
+    fn ground(&self) -> f64 {
+        match self.0 {}
+    }
+    fn is_sign(&self, _: usize) -> bool {
+        match self.0 {}
+    }
+    fn paint_sign(&self, _: &mut Painter, _: Point, _: impl FnOnce(&mut Painter)) {
+        match self.0 {}
+    }
+    fn plate(&self, _: &mut Painter, _: Rect, _: impl FnOnce(&mut Painter)) {
+        match self.0 {}
+    }
+    fn part(&self, _: &mut Painter, _: Rect, _: impl FnOnce(&mut Painter)) {
+        match self.0 {}
+    }
+    fn paint_lines(&self, _: &mut Painter) {
+        match self.0 {}
+    }
 }
 
 /// Подложка во всю поверхность: под плашками и виджетами, мышь не ловит
@@ -223,6 +328,8 @@ impl Ui {
             source: None,
             reveal: Tween::new(1.0),
             reveal_waits: None,
+            #[cfg(feature = "construct")]
+            building: None,
             committed: false,
             rise: 0.0,
             frame: Frame::None,
@@ -317,6 +424,121 @@ impl Ui {
         }
     }
 
+    /// Появиться впервые так, как велит `[appear]` темы для `name`: обычно —
+    /// [`Ui::reveal`] с нуля или «построением» от виджета `sign`.
+    /// Выключенная `motion` — сразу, каким бы вид ни был.
+    pub fn appear(
+        &mut self,
+        name: &str,
+        sign: Option<&str>,
+        rise: f64,
+        motion: &Motion,
+        now: Duration,
+    ) {
+        if !motion.length().is_zero() && self.start_construct(name, sign, true, now) {
+            self.rise = rise;
+            self.set_revealed(1.0);
+            return;
+        }
+        self.set_revealed(0.0);
+        self.reveal(1.0, rise, motion, now);
+    }
+
+    /// Содержимое окна появляется «построением» от виджета `sign`, если
+    /// так в `[appear]` темы для `name`; иначе — сразу всё.
+    pub fn construct(&mut self, name: &str, sign: &str, now: Duration) {
+        self.start_construct(name, Some(sign), false, now);
+    }
+
+    #[cfg(feature = "construct")]
+    fn start_construct(
+        &mut self,
+        name: &str,
+        sign: Option<&str>,
+        popup: bool,
+        now: Duration,
+    ) -> bool {
+        self.building = Timing::new(&self.theme, name).map(|timing| Building {
+            timing,
+            sign: sign.map(str::to_owned),
+            popup,
+            start: self.committed.then_some(now),
+        });
+        self.building.is_some()
+    }
+
+    #[cfg(not(feature = "construct"))]
+    fn start_construct(&mut self, _: &str, _: Option<&str>, _: bool, _: Duration) -> bool {
+        false
+    }
+
+    /// Построение ещё идёт; кончилось — забыть.
+    fn constructing(&mut self, now: Duration) -> bool {
+        #[cfg(feature = "construct")]
+        {
+            let over = |b: &Building| {
+                b.start
+                    .is_some_and(|start| now.saturating_sub(start) >= b.timing.length())
+            };
+            if self.building.as_ref().is_some_and(over) {
+                self.building = None;
+            }
+            self.building.is_some()
+        }
+        #[cfg(not(feature = "construct"))]
+        {
+            let _ = now;
+            false
+        }
+    }
+
+    /// За работу взялись, не дожидаясь: части — сразу все, линии стираются.
+    fn hurry(&mut self, now: Duration) {
+        #[cfg(feature = "construct")]
+        if let Some(b) = &mut self.building
+            && let Some(start) = &mut b.start
+        {
+            *start = (*start).min(now.saturating_sub(b.timing.settled()));
+        }
+        #[cfg(not(feature = "construct"))]
+        let _ = now;
+    }
+
+    /// Что от построения видно в этом кадре.
+    #[cfg(feature = "construct")]
+    fn stage(&self, now: Duration) -> Option<Stage> {
+        let b = self.building.as_ref()?;
+        let sign =
+            (b.sign.as_deref()).and_then(|id| self.widgets.iter().position(|w| w.id() == id));
+        let mut supports: Vec<Rect> = (self.groups.iter().zip(&self.group_rects))
+            .filter(|(g, r)| g.card || g.plate_shown(**r) > 0.0)
+            .map(|(_, r)| *r)
+            .collect();
+        supports.extend(&self.separators);
+        for (widget, rect) in self.widgets.iter().zip(&self.rects) {
+            supports.extend(widget.supports(*rect));
+        }
+        let (w, h) = self.size;
+        let whole = Rect::new(0.0, 0.0, w, h);
+        let origin = match sign {
+            Some(i) => self.widgets[i].pivot(self.rects[i]),
+            None => supports.first().unwrap_or(&whole).origin(),
+        };
+        // Всплывающее строится на своей плашке, а не по всему экрану.
+        let area = match supports.first() {
+            Some(plate) if b.popup => *plate,
+            _ => whole,
+        };
+        Some(Stage {
+            timing: b.timing.clone(),
+            plan: Plan::new(origin, area, &supports),
+            origin,
+            sign,
+            popup: b.popup,
+            at: b.start.map_or(Duration::ZERO, |s| now.saturating_sub(s)),
+        })
+    }
+
     /// Сразу видна или нет, без анимации.
     pub fn set_revealed(&mut self, to: f64) {
         self.reveal = Tween::new(to);
@@ -330,11 +552,15 @@ impl Ui {
         if let Some((to, motion)) = self.reveal_waits.take() {
             self.reveal.go(to, &motion, now);
         }
+        #[cfg(feature = "construct")]
+        if let Some(b) = &mut self.building {
+            b.start.get_or_insert(now);
+        }
     }
 
     /// Поверхность ещё появляется или уходит ([`Ui::reveal`]).
     pub(crate) fn revealing(&mut self, now: Duration) -> bool {
-        self.reveal.moving(now) || self.reveal_waits.is_some()
+        self.reveal.moving(now) || self.reveal_waits.is_some() || self.constructing(now)
     }
 
     /// Кадр уже отдан композитору хоть раз: поверхность была на экране.
@@ -734,25 +960,37 @@ impl Ui {
         self.layout(now);
         let shown = self.reveal.value(now).clamp(0.0, 1.0);
         let rise = (1.0 - shown) * self.rise;
+        self.constructing(now);
+        #[cfg(feature = "construct")]
+        let stage = self.stage(now);
+        #[cfg(not(feature = "construct"))]
+        let stage: Option<Stage> = None;
+        let ground = stage.as_ref().map_or(1.0, Stage::ground);
         painter.faded(shown, |painter| {
             if self.scrim {
                 let (w, h) = self.size;
-                painter.fill(Rect::new(0.0, 0.0, w, h), 0.0, self.theme.colors.scrim);
+                let scrim = self.theme.colors.scrim.fade(ground);
+                painter.fill(Rect::new(0.0, 0.0, w, h), 0.0, scrim);
             }
-            painter.shifted(0.0, rise, |painter| self.paint_all(painter, now));
+            painter.shifted(0.0, rise, |painter| {
+                self.paint_all(painter, now, stage.as_ref())
+            });
         });
     }
 
-    fn paint_all(&mut self, painter: &mut Painter, now: Duration) {
+    fn paint_all(&mut self, painter: &mut Painter, now: Duration, stage: Option<&Stage>) {
+        let ground = stage.map_or(1.0, Stage::ground);
         let (w, h) = self.size;
         if !self.transparent {
             let c = &self.theme.colors;
             let fill = if self.sheet { c.card } else { c.background };
-            painter.fill(Rect::new(0.0, 0.0, w, h), 0.0, fill);
+            painter.fill(Rect::new(0.0, 0.0, w, h), 0.0, fill.fade(ground));
         }
         if let Some(mut backdrop) = self.backdrop.take() {
             let (mut cx, _) = self.cx(now);
-            backdrop.paint(&mut cx, painter, Rect::new(0.0, 0.0, w, h));
+            painter.faded(ground, |p| {
+                backdrop.paint(&mut cx, p, Rect::new(0.0, 0.0, w, h));
+            });
             self.backdrop = Some(backdrop);
         }
         let c = &self.theme.colors;
@@ -763,7 +1001,10 @@ impl Ui {
             .zip(&self.group_rects)
             .zip(&self.group_clips);
         for ((group, rect), clip) in groups {
-            within(painter, *clip, *rect, |painter| {
+            if !group.card && group.plate_shown(*rect) <= 0.0 {
+                continue;
+            }
+            let draw = |painter: &mut Painter| {
                 if group.card {
                     painter.fill(*rect, radius, c.card);
                     if group.outline {
@@ -778,10 +1019,18 @@ impl Ui {
                     let edge = rect.inset(-0.5);
                     painter.stroke(edge, (radius - 0.5).max(0.0), 1.0, c.line.fade(shown));
                 }
+            };
+            within(painter, *clip, *rect, |p| match stage {
+                Some(s) => s.plate(p, *rect, draw),
+                None => draw(p),
             });
         }
         for (line, clip) in self.separators.iter().zip(&self.separator_clips) {
-            within(painter, *clip, *line, |p| p.fill(*line, 0.0, c.separator));
+            let draw = |p: &mut Painter| p.fill(*line, 0.0, c.separator);
+            within(painter, *clip, *line, |p| match stage {
+                Some(s) => s.part(p, *line, draw),
+                None => draw(p),
+            });
         }
         let rects = self.rects.clone();
         let clips = self.clips.clone();
@@ -790,14 +1039,21 @@ impl Ui {
         let resizing = self.resizing.clone();
         let (mut cx, widgets) = self.cx(now);
         let all = widgets.iter_mut().zip(&rects).zip(&clips).zip(resizing);
-        for (((widget, rect), clip), sizing) in all {
+        for (i, (((widget, rect), clip), sizing)) in all.enumerate() {
             cx.resizing = sizing;
             if sizing {
                 let cell = Rect::new(rect.x0, 0.0, rect.x1, h);
                 let cell = clip.map_or(cell, |c| c.intersect(cell));
                 painter.clipped(cell, |p| widget.paint(&mut cx, p, *rect));
             } else {
-                within(painter, *clip, *rect, |p| widget.paint(&mut cx, p, *rect));
+                within(painter, *clip, *rect, |p| match stage {
+                    Some(s) if s.is_sign(i) => {
+                        let pivot = widget.pivot(*rect);
+                        s.paint_sign(p, pivot, |p| widget.paint(&mut cx, p, *rect));
+                    }
+                    Some(s) => s.part(p, *rect, |p| widget.paint(&mut cx, p, *rect)),
+                    None => widget.paint(&mut cx, p, *rect),
+                });
             }
         }
         let focus = self.theme.colors.focus;
@@ -814,12 +1070,16 @@ impl Ui {
             }
         }
         self.paint_bars(painter, now);
+        if let Some(s) = stage {
+            s.paint_lines(painter);
+        }
         let soft = self.theme.colors.separator;
         match self.frame {
             Frame::None => {}
             Frame::All => {
                 let line = self.theme.colors.line;
-                painter.stroke(Rect::new(0.5, 0.5, w - 0.5, h - 0.5), radius, 1.0, line);
+                let edge = Rect::new(0.5, 0.5, w - 0.5, h - 0.5);
+                painter.stroke(edge, radius, 1.0, line.fade(ground));
             }
             Frame::Bottom => painter.fill(Rect::new(0.0, h - 1.0, w, h), 0.0, soft),
             Frame::Top => painter.fill(Rect::new(0.0, 0.0, w, 1.0), 0.0, soft),
@@ -893,6 +1153,7 @@ impl Ui {
         if let Some(backdrop) = &mut self.backdrop {
             any |= backdrop.animating(now);
         }
+        any |= self.constructing(now);
         any | self.sizing | self.reveal.moving(now) | self.reveal_waits.is_some()
     }
 
@@ -1097,6 +1358,9 @@ impl Ui {
             input,
             Input::Press(_) | Input::Release(_) | Input::Scroll(_)
         );
+        if matches!(input, Input::Press(_) | Input::Scroll(_)) {
+            self.hurry(now);
+        }
         match input {
             Input::Enter(p) | Input::Move(p) | Input::Press(p) | Input::Release(p) => {
                 self.pointer_at = Some(p);
@@ -1524,6 +1788,7 @@ impl Ui {
     /// Клавиша: Tab и Shift+Tab ведут фокус, остальное — виджету в фокусе.
     pub fn key(&mut self, key: &Key, now: Duration) -> Vec<(String, Response)> {
         self.layout(now);
+        self.hurry(now);
         self.focus_visible = true;
         if key.name == KeyName::Tab && !key.mods.ctrl && !key.mods.alt && !key.mods.logo {
             self.move_focus(key.mods.shift, now);
@@ -2109,6 +2374,111 @@ mod tests {
         ui.layout(MS);
         assert_eq!(ui.rects[0].width(), 60.0);
         assert!(!ui.animating(MS));
+    }
+
+    /// Окно со знаком и чертой, которое появляется «построением».
+    #[cfg(feature = "construct")]
+    fn building(theme: &str) -> Ui {
+        let theme = Theme::parse(Some(theme)).unwrap();
+        let mut ui = Ui::new(theme, "test").root(Group::column());
+        ui.push(Label::new("sign", "◆")).separator();
+        ui.push(Label::new("far", "дальняя часть"));
+        ui.resize(600.0, 400.0);
+        ui.construct("settings", "sign", Duration::ZERO);
+        ui
+    }
+
+    /// Сколько пикселей не цвета фона.
+    #[cfg(feature = "construct")]
+    fn inked(ui: &mut Ui, now: Duration) -> usize {
+        let mut painter = Painter::new();
+        painter.begin(600, 400, 1.0);
+        ui.paint(&mut painter, now);
+        let mut buffer = vec![0; 600 * 400 * 4];
+        painter.finish(&mut buffer);
+        let ground = buffer[buffer.len() - 4..].to_vec();
+        buffer.chunks_exact(4).filter(|px| *px != ground).count()
+    }
+
+    #[cfg(feature = "construct")]
+    #[test]
+    fn construct_waits_for_the_first_frame_builds_and_ends() {
+        let ms = Duration::from_millis;
+        let mut ui = building("");
+        assert_eq!(inked(&mut ui, ms(5000)), 0, "до первого кадра время стоит");
+        ui.committed(ms(5000));
+        assert!(ui.animating(ms(5000)));
+        let middle = inked(&mut ui, ms(5500));
+        assert!(ui.animating(ms(6000)) || middle > 0);
+        let end = inked(&mut ui, ms(7000));
+        assert!(!ui.animating(ms(7000)));
+        assert!(middle > end, "посередине видно и линии: {middle}, {end}");
+        assert!(end > 0);
+    }
+
+    /// За работу взялись раньше: все части видны сразу.
+    #[cfg(feature = "construct")]
+    #[test]
+    fn key_or_click_hurries_construct() {
+        let ms = Duration::from_millis;
+        let mut ui = building("");
+        ui.committed(ms(1000));
+        ui.layout(ms(1000));
+        assert!(ui.stage(ms(1010)).unwrap().timing.travel(ms(10)) < 1.0);
+        ui.pointer(Input::Press(Point::new(5.0, 5.0)), ms(1010));
+        let stage = ui.stage(ms(1010)).unwrap();
+        assert_eq!(stage.timing.item(stage.at, 1.0), 1.0);
+    }
+
+    #[cfg(feature = "construct")]
+    #[test]
+    fn appear_follows_the_theme() {
+        let fade = Theme::default();
+        let build = Theme::parse(Some("[appear]\nlauncher = \"construct\"")).unwrap();
+        let motion = Motion::default();
+        for (theme, built) in [(fade, false), (build, true)] {
+            let mut ui = Ui::new(theme, "test");
+            ui.appear("launcher", None, 10.0, &motion, Duration::ZERO);
+            assert_eq!(ui.building.is_some(), built);
+            assert_eq!(ui.revealed(Duration::ZERO), if built { 1.0 } else { 0.0 });
+        }
+        let off = Motion {
+            enabled: false,
+            ..motion
+        };
+        let mut ui = Ui::new(
+            Theme::parse(Some("[appear]\nstyle = \"construct\"")).unwrap(),
+            "t",
+        );
+        ui.appear("launcher", None, 10.0, &off, Duration::ZERO);
+        assert!(ui.building.is_none(), "выключено — сразу на месте");
+        assert_eq!(ui.revealed(Duration::ZERO), 1.0);
+    }
+
+    /// Цена кадра: cargo test --release construct_cost -- --ignored --nocapture
+    #[cfg(feature = "construct")]
+    #[test]
+    #[ignore]
+    fn construct_cost() {
+        let (w, h) = (2560u16, 1440u16);
+        let mut ui = building("");
+        for i in 0..14 {
+            ui.separator();
+            ui.push(Label::new(&format!("r{i}"), "Строка настроек с пояснением"));
+        }
+        ui.resize(w.into(), h.into());
+        ui.committed(Duration::ZERO);
+        let mut painter = Painter::new();
+        let mut buffer = vec![0; usize::from(w) * usize::from(h) * 4];
+        for ms in [0, 200, 350, 500, 700, 2000] {
+            let start = std::time::Instant::now();
+            for _ in 0..20 {
+                painter.begin(w, h, 1.0);
+                ui.paint(&mut painter, Duration::from_millis(ms));
+                painter.finish(&mut buffer);
+            }
+            println!("{ms} мс: {:?} на кадр", start.elapsed() / 20);
+        }
     }
 
     #[test]

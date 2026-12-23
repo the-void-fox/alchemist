@@ -186,6 +186,7 @@ impl Osd {
     fn show(&mut self, shell: &mut Shell, label: &str, value: f64, text: String, muted: bool) {
         let now = shell.now();
         let motion = shell.theme().motion("osd", "open", "osd");
+        let mut fresh = false;
         if self.surface.is_none() {
             let mut ui = Ui::new(shell.theme().clone(), "Указатель")
                 .root(
@@ -213,6 +214,7 @@ impl Osd {
                     .reserve("100"),
             );
             ui.set_revealed(0.0);
+            fresh = true;
             let (edges, margin) = match self.config.position {
                 Position::Bottom => (
                     Edges {
@@ -259,7 +261,11 @@ impl Osd {
             } else {
                 8.0
             };
-            ui.reveal(1.0, rise, &motion, now);
+            if fresh {
+                ui.appear("osd", None, rise, &motion, now);
+            } else {
+                ui.reveal(1.0, rise, &motion, now);
+            }
         }
         if let Some(l) = ui.get_mut::<Label>("label") {
             l.set_text(label);

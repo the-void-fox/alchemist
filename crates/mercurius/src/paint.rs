@@ -148,6 +148,23 @@ impl Painter {
         self.ctx.set_transform(was);
     }
 
+    /// Всё, что нарисует `draw`, — повёрнутым на `angle` радиан вокруг
+    /// `center`.
+    pub fn turned(&mut self, center: Point, angle: f64, draw: impl FnOnce(&mut Self)) {
+        let was = *self.ctx.transform();
+        self.ctx
+            .set_transform(was * Affine::rotate_about(angle, center));
+        draw(self);
+        self.ctx.set_transform(was);
+    }
+
+    /// Рисовать только внутри `path`.
+    pub fn clipped_path(&mut self, path: &BezPath, draw: impl FnOnce(&mut Self)) {
+        self.ctx.push_clip_path(path);
+        draw(self);
+        self.ctx.pop_clip();
+    }
+
     /// Картинку — в `rect`, растянув (пропорции — забота вызывающего).
     pub fn image(&mut self, pixmap: &Arc<Pixmap>, rect: Rect, alpha: f32) {
         self.image_with(pixmap, rect, alpha, ImageQuality::Medium);

@@ -479,8 +479,7 @@ impl Launcher {
         let motion = shell.theme().motion("launcher", "open", "launcher");
         if let Some(ui) = self.surface.and_then(|id| shell.ui(id)) {
             // Начнётся с первым кадром: см. `Ui::reveal`.
-            ui.set_revealed(0.0);
-            ui.reveal(1.0, RISE, &motion, now);
+            ui.appear("launcher", None, RISE, &motion, now);
         }
     }
 

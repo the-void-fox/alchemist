@@ -74,7 +74,7 @@ const ALCHEMIST: [(&str, &str, Figure); 7] = [
     ("overlay", "Спецстол", Figure::Fade),
 ];
 
-const MERCURIUS: [(&str, &str, Figure); 26] = [
+const MERCURIUS: [(&str, &str, Figure); 30] = [
     (DEFAULT, "Общее", Figure::Move),
     ("button", "Кнопка", Figure::Fade),
     ("slider.move", "Ползунок", Figure::Move),
@@ -84,6 +84,10 @@ const MERCURIUS: [(&str, &str, Figure); 26] = [
     ("scroll.bar", "Полоса прокрутки", Figure::Fade),
     ("cell.text", "Текст на панели", Figure::Fade),
     ("bar.wave", "Волна панели", Figure::Fade),
+    ("construct.sign", "Построение · знак", Figure::Appear),
+    ("construct.lines", "Построение · линии", Figure::Move),
+    ("construct.items", "Построение · части", Figure::Fade),
+    ("construct.erase", "Построение · стирание", Figure::Vanish),
     ("calendar.move", "Календарь", Figure::Move),
     ("launcher.open", "Лаунчер · появление", Figure::Appear),
     ("launcher.close", "Лаунчер · закрытие", Figure::Vanish),

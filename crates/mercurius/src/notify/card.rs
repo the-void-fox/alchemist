@@ -343,6 +343,9 @@ impl Widget for Card {
         }
         None
     }
+    fn supports(&self, rect: Rect) -> Vec<Rect> {
+        vec![rect]
+    }
     fn animating(&mut self, now: Duration) -> bool {
         self.hover.moving(now)
     }

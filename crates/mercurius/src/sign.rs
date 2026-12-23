@@ -25,7 +25,7 @@ use parley::Layout;
 use serde::Deserialize;
 use vello_cpu::{
     Pixmap,
-    kurbo::{Affine, BezPath, Cap, Circle, Join, Point, Rect, Shape, Stroke, Vec2},
+    kurbo::{Affine, Arc as Sweep, BezPath, Cap, Circle, Join, Point, Rect, Shape, Stroke, Vec2},
 };
 
 /// Радиус пояса девиза в макете: от него считается масштаб.
@@ -726,12 +726,29 @@ impl SignArt {
         turn: Turn,
         sign: f64,
     ) {
+        self.paint_drawn(painter, c, rect, center, turn, sign, 1.0);
+    }
+
+    /// Как [`SignArt::paint_turned`], но круг обведён только на долю
+    /// `drawn` — от верха вниз в обе стороны; подписи — настолько же
+    /// прозрачны.
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_drawn(
+        &self,
+        painter: &mut Painter,
+        c: &Colors,
+        rect: Rect,
+        center: Point,
+        turn: Turn,
+        sign: f64,
+        drawn: f64,
+    ) {
         let k = self.k;
         let sc = (rect.width().min(rect.height()) / 1440.0).clamp(0.5, 2.0);
         if let Some(tile) = &self.grain {
             paint_grain(painter, tile, rect);
         }
-        painter.shifted(center.x, center.y, |p| {
+        let circle = |p: &mut Painter| {
             p.stroke_path(&self.circles, Stroke::new(1.0), c.line);
             // Шкалы: поворачиваются только они.
             p.stroke_path(
@@ -767,7 +784,32 @@ impl SignArt {
             if let Some(motto) = &self.motto {
                 p.fill_path(motto, c.text_faint);
             }
+        };
+        painter.shifted(center.x, center.y, |p| {
+            if drawn >= 1.0 {
+                return circle(p);
+            }
+            if drawn <= 0.0 {
+                return;
+            }
+            let far = rect.width() + rect.height();
+            let sweep = std::f64::consts::PI * drawn;
+            let up = -std::f64::consts::FRAC_PI_2;
+            let mut wedge = BezPath::new();
+            wedge.move_to((0.0, 0.0));
+            let from = up - sweep;
+            wedge.line_to((far * from.cos(), far * from.sin()));
+            wedge.extend(
+                Sweep::new((0.0, 0.0), (far, far), from, 2.0 * sweep, 0.0).append_iter(0.1),
+            );
+            wedge.close_path();
+            p.clipped_path(&wedge, circle);
         });
+        painter.faded(drawn, |painter| self.paint_notes(painter, c, rect, sc));
+    }
+
+    /// Подпись знака и метка стадии на полях.
+    fn paint_notes(&self, painter: &mut Painter, c: &Colors, rect: Rect, sc: f64) {
         if let Some(cap) = &self.caption {
             let x = rect.x0 + 64.0 * sc;
             let y = rect.y1 - 260.0 * sc;

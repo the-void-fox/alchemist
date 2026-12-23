@@ -82,7 +82,34 @@ pub const AIR: Control = Control::Segments(&[
     seg("просторно", &[("shape.padding", 12), ("shape.spacing", 18)]),
 ]);
 
-static LOOK: [Row; 7] = [
+macro_rules! row {
+    ($key:literal, $group:literal, $name:literal, $help:literal, $control:expr) => {
+        Row {
+            id: $key,
+            group: $group,
+            name: $name,
+            help: $help,
+            keys: &[$key],
+            control: $control,
+        }
+    };
+}
+
+const fn slider(min: i64, max: i64) -> Control {
+    Control::Slider { min, max }
+}
+
+const fn range(min: f64, max: f64, step: f64) -> Control {
+    Control::Range { min, max, step }
+}
+
+const fn options(list: &'static [Opt]) -> Control {
+    Control::Options(list)
+}
+
+const APPEAR: Control = options(&[opt("проявиться", "fade"), opt("построением", "construct")]);
+
+static LOOK: &[Row] = &[
     Row {
         id: "stage",
         group: "стадия",
@@ -139,32 +166,91 @@ static LOOK: [Row; 7] = [
         keys: &["shape.padding", "shape.spacing"],
         control: AIR,
     },
+    row!(
+        "appear.style",
+        "появление",
+        "Как появляются",
+        "Проявиться со сдвигом или «построением»: линии от знака к частям",
+        APPEAR
+    ),
+    row!(
+        "appear.settings",
+        "появление",
+        "Окно настроек",
+        "Пока не выбрано своё — как у всех",
+        APPEAR
+    ),
+    row!(
+        "appear.lock",
+        "появление",
+        "Экран блокировки",
+        "Знак дня, от него круг, часы и поле",
+        APPEAR
+    ),
+    row!(
+        "appear.launcher",
+        "появление",
+        "Лаунчер",
+        "Быстрее, чем у окон",
+        APPEAR
+    ),
+    row!(
+        "appear.menu",
+        "появление",
+        "Меню и карточки панели",
+        "Быстрее, чем у окон",
+        APPEAR
+    ),
+    row!(
+        "appear.notification",
+        "появление",
+        "Уведомления",
+        "Карточка в углу",
+        APPEAR
+    ),
+    row!(
+        "appear.center",
+        "появление",
+        "Центр уведомлений",
+        "Открывается знаком ☽",
+        APPEAR
+    ),
+    row!(
+        "appear.osd",
+        "появление",
+        "Громкость и яркость",
+        "Полоса при нажатии клавиш",
+        APPEAR
+    ),
+    row!(
+        "construct.opacity",
+        "линии построения",
+        "Насколько видны",
+        "0 — линий не видно, части всё равно идут друг за другом",
+        range(0.0, 1.0, 0.05)
+    ),
+    row!(
+        "construct.dash",
+        "линии построения",
+        "Штрих",
+        "В точках; 0 — сплошная линия",
+        slider(0, 24)
+    ),
+    row!(
+        "construct.gap",
+        "линии построения",
+        "Пробел между штрихами",
+        "В точках; 0 — сплошная линия",
+        slider(0, 24)
+    ),
+    row!(
+        "construct.turn",
+        "линии построения",
+        "Поворот знака",
+        "На сколько градусов; 0 — только проявляется",
+        slider(0, 360)
+    ),
 ];
-
-macro_rules! row {
-    ($key:literal, $group:literal, $name:literal, $help:literal, $control:expr) => {
-        Row {
-            id: $key,
-            group: $group,
-            name: $name,
-            help: $help,
-            keys: &[$key],
-            control: $control,
-        }
-    };
-}
-
-const fn slider(min: i64, max: i64) -> Control {
-    Control::Slider { min, max }
-}
-
-const fn range(min: f64, max: f64, step: f64) -> Control {
-    Control::Range { min, max, step }
-}
-
-const fn options(list: &'static [Opt]) -> Control {
-    Control::Options(list)
-}
 
 static WALLPAPER: &[Row] = &[
     row!(
@@ -657,7 +743,7 @@ static LAUNCHER: &[Row] = &[
 /// порядок модулей.
 pub fn rows(section: Section) -> &'static [Row] {
     match section {
-        Section::Look => &LOOK,
+        Section::Look => LOOK,
         Section::Wallpaper => WALLPAPER,
         Section::Bar => BAR,
         Section::Notify => NOTIFY,
@@ -690,6 +776,10 @@ pub fn theme_number(theme: &Theme, key: &str) -> Option<f64> {
         "shape.padding" => theme.shape.padding,
         "shape.spacing" => theme.shape.spacing,
         "font.size" => f64::from(theme.font.size),
+        "construct.turn" => theme.construct.turn,
+        "construct.dash" => theme.construct.dash,
+        "construct.gap" => theme.construct.gap,
+        "construct.opacity" => theme.construct.opacity,
         _ => return None,
     })
 }
@@ -721,7 +811,11 @@ impl Reader<'_> {
     }
 
     pub fn text(&self, key: &str) -> Option<&str> {
-        self.roles.get(key)?.as_str()
+        match key.strip_prefix("appear.") {
+            // `style` — не поверхность: общий вид.
+            Some(name) => Some(self.theme.appear.look(name).name()),
+            None => self.roles.get(key)?.as_str(),
+        }
     }
 
     pub fn flag(&self, key: &str) -> Option<bool> {

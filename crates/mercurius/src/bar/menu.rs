@@ -351,6 +351,15 @@ impl Widget for Menu {
         }
         None
     }
+    fn supports(&self, _: Rect) -> Vec<Rect> {
+        let rules = (self.row_rects.iter().zip(&self.rows))
+            .filter(|(_, r)| r.separator)
+            .map(|(row, _)| {
+                let y = row.center().y.floor();
+                Rect::new(row.x0 + 6.0, y, row.x1 - 6.0, y + 1.0)
+            });
+        std::iter::once(self.card).chain(rules).collect()
+    }
     fn animating(&mut self, _: Duration) -> bool {
         false
     }
