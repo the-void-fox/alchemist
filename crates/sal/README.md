@@ -97,7 +97,21 @@ imports = [
 ```
 
 `sal` здесь — `import modules/system/sal/lib.nix`. Виды ручек те же, что у
-плагинов Alchemist: `"toggle"`, `"text"`, `"color"`, `choice`, `number`.
+плагинов Alchemist: `"toggle"`, `"text"`, `"color"`, `choice`, `number`,
+`flags`.
+
+`flags` — несколько из списка: значение — список строк (`listOf (enum …)`),
+пишется в порядке описания. `min` рядом с `kind` не даёт выключить последние:
+
+```nix
+{
+  option = "shell.parts";
+  name = "Что в подсказке";
+  kind.flags = [ [ "путь" "path" ] [ "ветка git" "branch" ] ];
+  min = 1;
+}
+```
+
 `mercurius settings` рисует их в разделе «Система», ничего не зная о модуле,
 выбор ложится в `sal/system.nix` и попадает в систему с `rebuild`; пока не
 попал — строка говорит «ждёт rebuild». Что можно применить сразу, модуль

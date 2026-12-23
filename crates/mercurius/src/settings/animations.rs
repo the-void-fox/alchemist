@@ -863,6 +863,17 @@ pub(super) fn line_view(
     line: Line,
     control: impl FnOnce(&mut Ui, bool),
 ) {
+    line_view_with(ui, narrow, line, control, |_| {});
+}
+
+/// То же, с тем, что стоит под строкой, до черты.
+pub(super) fn line_view_with(
+    ui: &mut Ui,
+    narrow: bool,
+    line: Line,
+    control: impl FnOnce(&mut Ui, bool),
+    below: impl FnOnce(&mut Ui),
+) {
     let id = line.id;
     ui.group(Group::row().shrinkable().inset(0.0, 12.0).gap(12.0), |ui| {
         ui.push(
@@ -887,6 +898,7 @@ pub(super) fn line_view(
             line.salted && line.lock.is_none(),
         ));
     });
+    below(ui);
     ui.separator();
 }
 
