@@ -11,7 +11,8 @@
   networking.hostName = "nixos";
   custom.user = "nixos";
   custom.desktop.sessions = [ "niri" ];
-  custom.shell.theme = "minimal";
+  # Тема терминала — в настройках («Система») или `bash-theme set`; строка
+  # здесь закрепит её: custom.shell.theme = "minimal";
 
   # На новой машине сначала выключи Secure Boot, пока нет своих ключей.
   custom.secureBoot.enable = false;

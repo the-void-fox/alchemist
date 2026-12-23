@@ -16,6 +16,7 @@
 
 let
   cfg = config.custom.today;
+  sal = import ../sal/lib.nix { inherit lib; };
 
   look = config.custom.voiddash.look.today;
 
@@ -23,8 +24,6 @@ let
   # Правила — в hyprstack/extra.lua и niri/config.kdl, а монитор — рядом, в их
   # default.nix; там он назван по имени.
   appId = "alchemist.today";
-
-  themeLook = ../../shell/themes/${config.custom.shell.theme}/today.sh;
 
   today = pkgs.writeShellApplication {
     name = "today";
@@ -42,12 +41,40 @@ let
     bashOptions = [ ];
     # Тема — первой: вид по умолчанию добавляет только то, чего в ней нет.
     text =
-      lib.optionalString (builtins.pathExists themeLook) (builtins.readFile themeLook)
+      ''
+        ${config.custom.shell.pickTheme}
+        # shellcheck source=/dev/null
+        if [[ -f $__theme_dir/today.sh ]]; then source "$__theme_dir/today.sh"; fi
+      ''
       + builtins.readFile ./look.sh
       + builtins.readFile ./today.sh;
   };
 in
 {
+  imports = [
+    (sal.system "сводка today" [
+      {
+        option = "today.autostart";
+        name = "Окно при входе";
+        help = "Коротко о машине и что сломалось";
+        kind.choice = [
+          [
+            "всегда"
+            "always"
+          ]
+          [
+            "если сломалось"
+            "problems"
+          ]
+          [
+            "никогда"
+            "off"
+          ]
+        ];
+      }
+    ])
+  ];
+
   options.custom.today.autostart = lib.mkOption {
     type = lib.types.enum [
       "always"

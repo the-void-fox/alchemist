@@ -48,4 +48,25 @@ run_theme set hacker >/dev/null
 [[ $(stat -c %a "$tmp/configuration.nix") == 600 ]]
 [[ -z $(find "$tmp" -name '.alchemist-panel.*' -print) ]]
 grep -q 'custom.shell.theme = "hacker"' "$tmp/configuration.nix"
+# Без строки в пульте выбор идёт в Соль, а пульт не меняется.
+panel=$tmp/free.nix
+printf '{\n  # custom.shell.theme = "minimal";\n}\n' > "$panel"
+cp "$panel" "$tmp/free.before"
+mkdir "$tmp/bin"
+cat > "$tmp/bin/sal" <<'EOF'
+#!/usr/bin/env bash
+case $1 in
+  get) [[ -s $SALT ]] && printf '"%s"\n' "$(<"$SALT")" ;;
+  set) printf '%s' "$4" > "$SALT" ;;
+esac
+EOF
+chmod +x "$tmp/bin/sal"
+export SALT=$tmp/salt PATH=$tmp/bin:$PATH
+[[ $(run_theme current) == *minimal* ]]
+run_theme set nixi >/dev/null
+[[ $(<"$SALT") == nixi ]]
+[[ $(run_theme current) == *nixi* ]]
+cmp -s "$panel" "$tmp/free.before"
+if run_theme set unknown >/dev/null 2>&1; then echo 'неизвестная тема не отклонена' >&2; exit 1; fi
+[[ $(<"$SALT") == nixi ]]
 echo 'desktop-env/bash-theme: все тесты пройдены'

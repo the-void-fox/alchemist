@@ -7,6 +7,7 @@
 {
   config,
   lib,
+  options,
   pkgs,
   ...
 }:
@@ -14,12 +15,48 @@
 let
   themes = lib.attrNames (lib.filterAttrs (_: type: type == "directory") (builtins.readDir ./themes));
   theme = ./themes/${config.custom.shell.theme};
+  sal = import ../system/sal/lib.nix { inherit lib; };
+
+  option = options.custom.shell.theme;
+  # Строка в конфиге сильнее Соли: тогда спрашивать её незачем.
+  pinned = !config.custom.sal.enable || option.highestPrio < sal.priority;
 in
 {
+  imports = [
+    (sal.system "терминал" [
+      {
+        option = "shell.theme";
+        name = "Тема терминала";
+        help = "Терминал — сразу, баннер и VoidDash — после rebuild";
+        kind.choice = map (name: [
+          name
+          name
+        ]) themes;
+      }
+    ])
+  ];
+
   options.custom.shell.theme = lib.mkOption {
     type = lib.types.enum themes;
     default = "minimal";
     description = "Тема bash. Доступны: ${lib.concatStringsSep ", " themes}.";
+  };
+
+  # Кусок bash: кладёт каталог выбранной темы в __theme_dir. Тема берётся из
+  # Соли при запуске, без rebuild; годится только та, что есть в системе.
+  options.custom.shell.pickTheme = lib.mkOption {
+    type = lib.types.str;
+    readOnly = true;
+    internal = true;
+    default =
+      if pinned then
+        "__theme_dir=${theme}\n"
+      else
+        ''
+          __theme_dir=${./themes}/${option.default}
+          case $(${pkgs.sal}/bin/sal get system shell.theme 2>/dev/null) in
+          ${lib.concatMapStrings (name: "  '\"${name}\"') __theme_dir=${./themes}/${name} ;;\n") themes}esac
+        '';
   };
 
   config = {
@@ -27,6 +64,7 @@ in
       (pkgs.writeShellApplication {
         name = "bash-theme";
         runtimeInputs = with pkgs; [
+          pkgs.sal
           coreutils
           gnugrep
           gnused
@@ -34,7 +72,7 @@ in
         runtimeEnv = {
           PANEL = "${config.custom.repo}/configuration.nix";
           AVAILABLE = themes;
-          CURRENT = config.custom.shell.theme;
+          CURRENT = if pinned then config.custom.shell.theme else option.default;
         };
         text = builtins.readFile ../system/rebuild/ui.sh + builtins.readFile ./bash-theme.sh;
       })
@@ -42,7 +80,11 @@ in
 
     programs.bash = {
       completion.enable = true;
-      promptInit = builtins.readFile (theme + "/theme.sh");
+      promptInit = ''
+        ${config.custom.shell.pickTheme}
+        source "$__theme_dir/theme.sh"
+        unset __theme_dir
+      '';
     };
 
     # Общее для всех тем; подключается после темы.
