@@ -47,6 +47,10 @@ pub struct Winit {
 }
 
 impl Winit {
+    pub fn output(&self) -> &Output {
+        &self.output
+    }
+
     pub fn renderer(&mut self) -> &mut GlesRenderer {
         self.graphics.renderer()
     }

@@ -16,11 +16,12 @@ pub enum Section {
     Launcher,
     Plugins,
     Input,
+    Monitors,
     System,
 }
 
 impl Section {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Look,
         Self::Wallpaper,
         Self::Bar,
@@ -29,6 +30,7 @@ impl Section {
         Self::Launcher,
         Self::Plugins,
         Self::Input,
+        Self::Monitors,
         Self::System,
     ];
 
@@ -43,6 +45,7 @@ impl Section {
             Self::Launcher => "launcher",
             Self::Plugins => "plugins",
             Self::Input => "input",
+            Self::Monitors => "monitors",
             Self::System => "system",
         }
     }
@@ -61,6 +64,7 @@ impl Section {
             Self::Launcher => "Лаунчер",
             Self::Plugins => "Плагины",
             Self::Input => "Клавиши и мышь",
+            Self::Monitors => "Мониторы",
             Self::System => "Система",
         }
     }
@@ -76,6 +80,7 @@ impl Section {
             Self::Launcher => "🜂",
             Self::Plugins => "🜍",
             Self::Input => "♂",
+            Self::Monitors => "♃",
             Self::System => "🜔",
         }
     }
@@ -91,6 +96,7 @@ impl Section {
             Self::Launcher => "лаунчер · launcher.toml",
             Self::Plugins => "плагины Alchemist",
             Self::Input => "Alchemist · [input]",
+            Self::Monitors => "Alchemist · [outputs]",
             Self::System => "опции NixOS · custom",
         }
     }
@@ -113,13 +119,13 @@ impl Section {
             Self::Animations => &["motion"],
             Self::Notify => &["notify"],
             Self::Launcher => &["launcher"],
-            Self::Plugins | Self::Input | Self::System => &[],
+            Self::Plugins | Self::Input | Self::Monitors | Self::System => &[],
         }
     }
 }
 
 /// Системные разделы: пока только в списке, бледно и без щелчка.
-pub const LATER: [(&str, &str); 3] = [("♀", "Звук"), ("♃", "Мониторы"), ("♄", "Питание и сон")];
+pub const LATER: [(&str, &str); 2] = [("♀", "Звук"), ("♄", "Питание и сон")];
 
 /// Чему принадлежит ключ Соли; `None` — никому (указатель `osd`).
 pub fn section_of(root: &str) -> Option<Section> {

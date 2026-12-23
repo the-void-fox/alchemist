@@ -43,7 +43,7 @@ use smithay::{
     },
     desktop::utils::OutputPresentationFeedback,
     input::pointer::{CursorIcon, CursorImageStatus, CursorImageSurfaceData},
-    output::{Mode as WlMode, Output, PhysicalProperties, Scale as OutputScale},
+    output::{Mode as WlMode, Output, PhysicalProperties},
     reexports::{
         calloop::{
             EventLoop, InsertError, LoopHandle, RegistrationToken,
@@ -69,14 +69,15 @@ use tracing::{debug, info, warn};
 use super::{BACKGROUND, Backend, WindowElement, cursor::Cursors};
 use crate::{
     config::{AccelProfile, ModeSpec, OutputConfig},
+    outputs::{self, Placed},
     state::Alchemist,
 };
 
-/// Форматы кадра: 8 бит на канал, их умеет любая видеокарта.
 /// Насколько далеко от монитора может быть точка курсора, чтобы его
 /// картинка ещё заходила на монитор, в логических пикселях.
 const CURSOR_REACH: f64 = 128.0;
 
+/// Форматы кадра: 8 бит на канал, их умеет любая видеокарта.
 const COLOR_FORMATS: [Fourcc; 4] = [
     Fourcc::Xrgb8888,
     Fourcc::Xbgr8888,
@@ -119,6 +120,9 @@ pub struct Udev {
 struct Surface {
     output: Output,
     global: GlobalId,
+    /// Разъём: по нему мониторы без места в конфиге стоят в одном порядке.
+    connector: connector::Handle,
+    modes: Vec<DrmMode>,
     drm: DrmOutput<Allocator, Exporter, Feedback, DrmDeviceFd>,
     redraw: Redraw,
     /// Кадр вышел пустым, VBlank не будет, а окна ждут сигнала рисовать
@@ -202,6 +206,19 @@ impl Udev {
                 warn!("{}: не погас: {e}", surface.output.name());
             }
         }
+    }
+
+    /// Режимы монитора, как их записать в конфиг, без повторов.
+    pub fn modes(&self, output: &Output) -> Vec<String> {
+        let mut modes = Vec::new();
+        let surface = self.surfaces.values().find(|s| s.output == *output);
+        for mode in surface.iter().flat_map(|s| &s.modes) {
+            let mode = outputs::spec(WlMode::from(*mode)).to_string();
+            if !modes.contains(&mode) {
+                modes.push(mode);
+            }
+        }
+        modes
     }
 
     pub fn change_vt(&mut self, vt: i32) {
@@ -476,8 +493,112 @@ impl Alchemist {
                 DrmScanEvent::Disconnected { .. } => {}
             }
         }
+        // Пока мониторы были погашены или не наши, конфиг мог поменяться.
+        self.apply_outputs();
         self.relayout();
         self.queue_redraw();
+    }
+
+    /// `[outputs]` поменялись: режим, масштаб и место — на ходу.
+    pub fn configure_outputs(&mut self, config: BTreeMap<String, OutputConfig>) {
+        match &mut self.backend {
+            Some(Backend::Udev(udev)) => {
+                udev.config = config;
+                self.apply_outputs();
+            }
+            // Режим и место окна решает внешний композитор.
+            Some(Backend::Winit(winit)) => {
+                let output = winit.output().clone();
+                let scale = config.get(&output.name()).map_or(1.0, |c| c.scale);
+                if output.current_scale().fractional_scale() != scale {
+                    output.change_current_state(None, None, Some(outputs::scale(scale)), None);
+                    self.monitor_changed(&output);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Привести мониторы к `[outputs]`. Погашенные и на чужой консоли не
+    /// трогает: их черёд — когда зажгутся или вернутся.
+    pub fn apply_outputs(&mut self) {
+        let Some(Backend::Udev(udev)) = &mut self.backend else {
+            return;
+        };
+        if udev.powered_off || !udev.session.is_active() {
+            return;
+        }
+        let Udev {
+            surfaces,
+            renderer,
+            config,
+            ..
+        } = &mut **udev;
+        let mut changed: Vec<Output> = Vec::new();
+        let mut switched = false;
+        for surface in surfaces.values_mut() {
+            let output = &surface.output;
+            let name = output.name();
+            let config = config.get(&name).cloned().unwrap_or_default();
+            let infos: Vec<ModeInfo> = surface.modes.iter().map(ModeInfo::from).collect();
+            let mode = pick_mode(&infos, config.mode, &name).map(|i| surface.modes[i]);
+            if let Some(mode) = mode.filter(|m| Some(WlMode::from(*m)) != output.current_mode()) {
+                let elements = DrmOutputRenderElements::<_, OutputElement>::default();
+                match surface.drm.use_mode(mode, renderer, &elements) {
+                    Ok(()) => {
+                        let mode = WlMode::from(mode);
+                        info!("{name}: режим {}", outputs::spec(mode));
+                        output.change_current_state(Some(mode), None, None, None);
+                        changed.push(output.clone());
+                        switched = true;
+                    }
+                    Err(e) => warn!("{name}: режим не сменить, остаётся прежний: {e}"),
+                }
+            }
+            if output.current_scale().fractional_scale() != config.scale {
+                let scale = outputs::scale(config.scale);
+                output.change_current_state(None, None, Some(scale), None);
+                changed.push(output.clone());
+            }
+        }
+        if switched {
+            // Смена режима могла перерисовать и соседей: ждать прежних
+            // VBlank нельзя, их может не быть.
+            for surface in surfaces.values_mut() {
+                if let Some(timer) = surface.frame_timer.take() {
+                    self.loop_handle.remove(timer);
+                }
+                surface.redraw = Redraw::Idle;
+                surface.drm.reset_buffers();
+            }
+        }
+
+        let mut row: Vec<&Surface> = surfaces.values().collect();
+        row.sort_by_key(|s| u32::from(s.connector));
+        let (row, wanted): (Vec<Output>, Vec<Placed>) = (row.into_iter())
+            .map(|s| {
+                let at = config.get(&s.output.name()).and_then(|c| c.position);
+                let placed = Placed {
+                    size: logical_size(&s.output),
+                    at: at.map(|[x, y]| (x, y)),
+                };
+                (s.output.clone(), placed)
+            })
+            .unzip();
+        for (output, at) in row.into_iter().zip(outputs::place(&wanted)) {
+            if output.current_location() != at.into() {
+                output.change_current_state(None, None, None, Some(at.into()));
+                self.space.map_output(&output, at);
+                changed.push(output);
+            }
+        }
+        let mut told: Vec<Output> = Vec::new();
+        for output in changed {
+            if !told.contains(&output) {
+                self.monitor_changed(&output);
+                told.push(output);
+            }
+        }
     }
 
     fn connector_connected(&mut self, connector: connector::Info, crtc: crtc::Handle) {
@@ -506,12 +627,9 @@ impl Alchemist {
                 model: "Unknown".into(),
             },
         );
-        let scale = if config.scale.fract() == 0.0 {
-            OutputScale::Integer(config.scale as i32)
-        } else {
-            OutputScale::Fractional(config.scale)
-        };
-        // Без позиции в конфиге — справа от остальных мониторов.
+        let scale = outputs::scale(config.scale);
+        // Без позиции в конфиге — пока справа от остальных мониторов;
+        // окончательно — в `place_outputs`, когда известны все.
         let position = match config.position {
             Some([x, y]) => (x, y).into(),
             None => {
@@ -549,6 +667,8 @@ impl Alchemist {
             Surface {
                 output: output.clone(),
                 global,
+                connector: connector.handle(),
+                modes: connector.modes().to_vec(),
                 drm,
                 redraw: Redraw::Idle,
                 frame_timer: None,
@@ -903,6 +1023,14 @@ impl Alchemist {
         self.scan_outputs();
         debug!("мониторы после паузы: {}", self.space.outputs().count());
     }
+}
+
+/// Размер монитора в логических пикселях.
+fn logical_size(output: &Output) -> (i32, i32) {
+    let scale = output.current_scale().fractional_scale();
+    let size = output.current_mode().map(|m| m.size).unwrap_or_default();
+    let size = size.to_f64().to_logical(scale).to_i32_ceil::<i32>();
+    (size.w, size.h)
 }
 
 /// Сколько длится один кадр монитора.

@@ -14,6 +14,7 @@ mod input;
 mod input_knobs;
 mod ipc;
 mod monitors;
+mod outputs;
 mod permissions;
 mod plugins;
 mod rules;
@@ -195,6 +196,7 @@ fn main() -> Result<()> {
     let mut state = Alchemist::new(&mut event_loop, display, setup)?;
     if nested {
         backend::winit::init(&mut event_loop, &mut state)?;
+        state.configure_outputs(config.outputs);
     } else {
         backend::udev::init(&mut event_loop, &mut state, config.outputs)?;
     }

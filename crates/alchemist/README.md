@@ -277,6 +277,7 @@ alchemist msg action workspace 3      # любое действие, как в [
 alchemist msg focus-workspace DP-3 2  # стол 2 на мониторе DP-3 (кнопка панели)
 alchemist msg --json focus | jq .title
 alchemist msg mode                    # режим клавиш: «обычный» или имя из [modes]
+alchemist msg outputs                 # мониторы: режимы, масштаб, место
 alchemist msg input                   # [input]: что задано в конфиге
 alchemist msg animations              # виды анимаций: длительность, кривая, замедление
 alchemist msg events                  # всё состояние, дальше — изменения

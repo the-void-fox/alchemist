@@ -2,6 +2,7 @@
 //! ext-session-lock нет, сеанс никогда не заблокирован.
 
 use smithay::{
+    output::Output,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Logical, Point},
     wayland::session_lock::LockSurface,
@@ -31,6 +32,8 @@ impl Alchemist {
     }
 
     pub fn forget_lock_surface(&mut self, _name: &str) {}
+
+    pub fn resize_lock_surface(&self, _output: &Output) {}
 
     pub fn lock_frame_shown(&mut self, _name: &str) {}
 

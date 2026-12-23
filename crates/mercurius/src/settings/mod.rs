@@ -10,6 +10,7 @@ mod animations;
 mod knobs;
 mod lists;
 mod model;
+mod monitors;
 mod motion;
 mod motion_view;
 #[cfg(feature = "settings-rebuild")]
@@ -71,6 +72,8 @@ const INDENT_MAX: usize = 40;
 
 /// Таймер: Соль поменялась, пора перестроить окно.
 const SYNC: u64 = 1;
+/// Таймер: прошла секунда пробы режима монитора.
+const TICK: u64 = 2;
 /// Подождать, пока тема подхватит новый файл Соли: иначе окно на миг
 /// покажет старые значения.
 const SYNC_DELAY: Duration = Duration::from_millis(60);
@@ -135,6 +138,9 @@ struct Settings {
     /// Ручки `[input]`; приходят вместе с плагинами.
     input_knobs: Result<Vec<knobs::KnobInfo>, String>,
     animations: animations::State,
+    monitors: monitors::State,
+    /// Таймер пробы режима уже идёт.
+    monitors_ticking: bool,
     /// Что ползунок записал последним: чтобы не писать одно и то же.
     slid: HashMap<&'static str, f64>,
     /// То же у ручек плагинов: ключ и записанное.
@@ -190,6 +196,10 @@ impl Snapshot {
     /// Сколько выбрано в «Клавишах и мыши».
     fn input_count(&self) -> usize {
         animations::count(self.windows.as_ref().and_then(|w| w.get("input")))
+    }
+
+    fn monitors_count(&self) -> usize {
+        animations::count(self.windows.as_ref().and_then(|w| w.get("outputs")))
     }
 }
 
@@ -270,6 +280,8 @@ impl Settings {
             plugins: Plugins::Idle,
             input_knobs: Ok(Vec::new()),
             animations: animations::State::default(),
+            monitors: monitors::State::default(),
+            monitors_ticking: false,
             slid: HashMap::new(),
             knob_last: None,
             knob_error: None,
@@ -450,6 +462,9 @@ impl Settings {
                 if section == Section::Input {
                     count += snap.input_count();
                 }
+                if section == Section::Monitors {
+                    count += snap.monitors_count();
+                }
                 if section == Section::System {
                     count += animations::count(snap.system.as_ref());
                 }
@@ -538,7 +553,10 @@ impl Settings {
         } else {
             let section = self.section;
             let reset = !section.roots().is_empty()
-                || matches!(section, Section::Plugins | Section::Input | Section::System);
+                || matches!(
+                    section,
+                    Section::Plugins | Section::Input | Section::Monitors | Section::System
+                );
             (section.title(), section.subtitle().to_owned(), reset)
         };
         // Рядом с кнопкой такой заголовок в узком окне обрезался бы.
@@ -587,7 +605,7 @@ impl Settings {
             self.freeze_view(ui, freeze);
         } else if searching {
             let waiting = matches!(self.plugins, Plugins::Loading);
-            if count == 0 && !waiting {
+            if count == 0 && !waiting && !self.monitors_found() {
                 ui.push(Label::new("none", "Ничего не найдено").faint());
             }
             self.rows_view(ui, &found, snap, theme, fonts);
@@ -602,6 +620,9 @@ impl Settings {
                     self.knobs_view(ui, snap, owner, knobs);
                 });
             }
+            if self.monitors_found() {
+                self.monitors_view(ui, snap);
+            }
             if waiting {
                 ui.push(Label::new("plugins:wait", "Спрашиваю Alchemist…").faint());
             }
@@ -614,6 +635,7 @@ impl Settings {
                 Section::Animations => self.animations_view(ui, snap),
                 Section::Plugins => self.plugins_view(ui, snap),
                 Section::Input => self.input_view(ui, snap),
+                Section::Monitors => self.monitors_view(ui, snap),
                 Section::System => self.system_view(ui, snap),
                 _ => {}
             }
@@ -1243,7 +1265,7 @@ impl Settings {
         let now = shell.now();
         if let Some(ui) = shell.ui(window) {
             let knobs: Vec<String> = (ui.ids())
-                .filter(|id| id.starts_with(knobs::PREFIX))
+                .filter(|id| id.starts_with(knobs::PREFIX) || id.starts_with(monitors::PREFIX))
                 .map(str::to_owned)
                 .collect();
             let mut keep = Self::kept_ids();
@@ -1289,6 +1311,9 @@ impl Settings {
         }
         if self.section == Section::Input {
             return self.forget_input();
+        }
+        if self.section == Section::Monitors {
+            return self.forget_monitors();
         }
         for root in self.section.roots() {
             self.forget(&sal::key(&[root]));
@@ -1482,6 +1507,11 @@ impl Program for Settings {
                 if !self.query.trim().is_empty() && matches!(self.plugins, Plugins::Idle) {
                     self.fetch_plugins(shell, None);
                 }
+                if !self.query.trim().is_empty()
+                    && matches!(self.monitors.known, monitors::Known::Idle)
+                {
+                    self.fetch_monitors(shell, None);
+                }
                 // Найденная строка — в виду (её имя или пояснение стадии).
                 if !self.query.trim().is_empty()
                     && let Some(row) = filter(&self.query).first()
@@ -1553,6 +1583,9 @@ impl Program for Settings {
                 }
                 true
             }
+            (id, response) if id.starts_with(monitors::PREFIX) => {
+                self.monitors_response(shell, id, response)
+            }
             (id, response) if id.starts_with(knobs::PREFIX) => {
                 self.knob_response(shell, surface, id, response)
             }
@@ -1572,6 +1605,9 @@ impl Program for Settings {
                         && matches!(self.plugins, Plugins::Idle)
                     {
                         self.fetch_plugins(shell, None);
+                    }
+                    if section == Section::Monitors {
+                        self.fetch_monitors(shell, None);
                     }
                     if section == Section::Animations {
                         self.fetch_animations(shell);
@@ -1639,6 +1675,13 @@ impl Program for Settings {
             Ok(reply) => return self.rebuild_reply(shell, *reply),
             Err(message) => message,
         };
+        let message = match message.downcast::<monitors::Reply>() {
+            Ok(reply) => {
+                self.monitors_reply(*reply);
+                return self.sync(shell);
+            }
+            Err(message) => message,
+        };
         match message.downcast::<PluginsReply>() {
             Ok(reply) => {
                 self.input_knobs = reply.1;
@@ -1665,6 +1708,8 @@ impl Program for Settings {
     }
 
     fn closed(&mut self, shell: &mut Shell, _: SurfaceId) {
+        // Режим не подтвердили: прежний.
+        self.end_trial();
         shell.exit();
     }
 
@@ -1673,11 +1718,19 @@ impl Program for Settings {
             self.sync_pending = true;
             shell.after(SYNC_DELAY, SYNC);
         }
+        // Соль или конфиг поменяли не здесь: мониторы могли стать другими.
+        if self.section == Section::Monitors {
+            self.fetch_monitors(shell, Some(RECHECK));
+        }
     }
 
     fn timer(&mut self, shell: &mut Shell, token: u64) {
         if token == SYNC {
             self.sync_pending = false;
+            self.sync(shell);
+        }
+        if token == TICK {
+            self.trial_tick(shell);
             self.sync(shell);
         }
     }
@@ -1930,9 +1983,11 @@ mod tests {
 
     #[test]
     fn every_section_fits_the_window() {
-        for (section, query) in (Section::ALL.map(|s| (s, "")).into_iter())
-            .chain([(Section::Look, "подпис"), (Section::Look, "окн")])
-        {
+        for (section, query) in (Section::ALL.map(|s| (s, "")).into_iter()).chain([
+            (Section::Look, "подпис"),
+            (Section::Look, "окн"),
+            (Section::Look, "масштаб"),
+        ]) {
             let mut settings = Settings::new(None);
             settings.values = None;
             settings.alchemist = None;
@@ -1968,6 +2023,8 @@ mod tests {
             ]);
             settings.open_plugin = Some("scrolling".into());
             settings.input_knobs = Ok(input_knobs());
+            settings.monitors.known = monitors::tests::sample();
+            settings.monitors.open_for_test("out:DP-3:rate");
             let root = Group::row().gap(0.0).padding(0.0).align(Align::Stretch);
             let mut ui = Ui::new(Theme::default(), "test").root(root);
             // Последние — половина экрана 1920 и ещё уже.
