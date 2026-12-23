@@ -478,6 +478,9 @@ height = 270
 # tag = false              # ярлык с app-id слева
 # offset = 16              # от угла до подписи
 # max-label = 0.45         # подпись не шире этой доли окна, дальше — «…»
+# dodge = "side"           # курсор подошёл: "side" — подпись отъезжает по
+#                          # черте, "up" — вверх, "hide" — гаснет, "off"
+# dodge-distance = 12      # за сколько до курсора
 # color = "#e0d0ab29"      # черта; в теме — line
 # active-color = "#e0d0ab66"   # у окна в фокусе; line-strong
 # text = "#e0d0ab6b"       # имя; text-faint

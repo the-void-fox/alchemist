@@ -6,14 +6,18 @@
 //! Цвета и шрифт — из темы Mercurius (`theme.toml`, стадия, Соль) и меняются
 //! вместе с ней на ходу; любой цвет можно задать своим в `[frames]`.
 //!
+//! Подпись закрывает верх окна, а там бывают кнопки: курсор подошёл —
+//! подпись уступает место (`dodge`): отъезжает по черте, поднимается над
+//! окном или гаснет. Время — слой `frames.dodge` темы.
+//!
 //! Подписи рисуются один раз и лежат картинками: пока имя, ширина, фокус и
 //! тема прежние, на кадр уходит только поиск в таблице.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use alchemist_api::{
-    Color, Core, Decorated, Extension, Insets, Knob, Ornament, Picture, Plugin, Rect, Settings,
-    WindowId, WorkspaceId,
+    Color, Core, Decorated, Extension, Insets, Knob, Ornament, Picture, Plugin, Point, Rect,
+    Settings, WindowId, WorkspaceId,
 };
 use mercurius::{
     paint::Painter,
@@ -21,6 +25,7 @@ use mercurius::{
     theme::{Rgba, Theme, ThemeSource},
 };
 use serde::{Deserialize, Serialize};
+use transmutatio::Tween;
 
 pub static PLUGIN: Plugin = Plugin::new("frames", "Рамка окна с его именем, врезанным в черту")
     .with_extension(new)
@@ -30,6 +35,24 @@ pub static PLUGIN: Plugin = Plugin::new("frames", "Рамка окна с его
 const KNOBS: &[Knob] = &[
     Knob::toggle("title", "Имя окна", "Справа в верхней черте"),
     Knob::toggle("tag", "Ярлык программы", "Слева в верхней черте"),
+    Knob::choice(
+        "dodge",
+        "Подпись и курсор",
+        "Подошёл — подпись не мешает нажать",
+        &[
+            ("отъезжает", "side"),
+            ("вверх", "up"),
+            ("гаснет", "hide"),
+            ("стоит", "off"),
+        ],
+    ),
+    Knob::number(
+        "dodge-distance",
+        "Уступать за",
+        "До курсора",
+        (0.0, 64.0, 2.0),
+        "px",
+    ),
     Knob::number(
         "width",
         "Толщина черты",
@@ -74,6 +97,20 @@ const PAD: i32 = 8;
 /// Короче подпись не нужна: не прочесть.
 const MIN_LABEL: i32 = 24;
 
+/// Что делает подпись, когда к ней подошёл курсор.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum Dodge {
+    /// Отъезжает по черте от своего угла; некуда — гаснет.
+    Side,
+    /// Поднимается над окном.
+    Up,
+    /// Гаснет.
+    Hide,
+    /// Стоит на месте.
+    Off,
+}
+
 /// Таблица `[frames]`. Цвета без своего значения — из темы.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
@@ -90,6 +127,9 @@ struct Config {
     offset: i32,
     /// Сколько ширины окна может занять подпись, доля.
     max_label: f64,
+    dodge: Dodge,
+    /// За сколько до курсора уступать.
+    dodge_distance: i32,
     color: Option<Color>,
     active_color: Option<Color>,
     text: Option<Color>,
@@ -107,6 +147,8 @@ impl Default for Config {
             tag: false,
             offset: 16,
             max_label: 0.45,
+            dodge: Dodge::Side,
+            dodge_distance: 12,
             color: None,
             active_color: None,
             text: None,
@@ -118,8 +160,8 @@ impl Default for Config {
 
 fn parse(settings: &Settings) -> Result<Config, String> {
     let config: Config = settings.parse()?;
-    if config.width < 0 || config.gap < 0 || config.offset < 0 {
-        return Err("width, gap и offset — 0 или больше".into());
+    if config.width < 0 || config.gap < 0 || config.offset < 0 || config.dodge_distance < 0 {
+        return Err("width, gap, offset и dodge-distance — 0 или больше".into());
     }
     if !(0.0..=1.0).contains(&config.max_label) {
         return Err(format!("max-label = {}: нужно от 0 до 1", config.max_label));
@@ -171,6 +213,11 @@ struct Frames {
     fonts: Option<Fonts>,
     painter: Painter,
     labels: HashMap<(WindowId, Side), Label>,
+    /// Насколько подпись уступила курсору: 0 — на месте, 1 — совсем.
+    dodged: HashMap<(WindowId, Side), Tween>,
+    /// В кадре `frame` какая-то подпись ехала.
+    moving: bool,
+    frame: Duration,
 }
 
 impl Frames {
@@ -182,6 +229,9 @@ impl Frames {
             fonts: None,
             painter: Painter::new(),
             labels: HashMap::new(),
+            dodged: HashMap::new(),
+            moving: false,
+            frame: Duration::ZERO,
         }
     }
 
@@ -192,6 +242,36 @@ impl Frames {
 
     fn labels_on(&self) -> bool {
         self.config.title || self.config.tag
+    }
+
+    /// Насколько подпись с местом `home` уступила курсору в этом кадре.
+    fn dodge(&mut self, key: (WindowId, Side), home: Rect, window: &Decorated) -> f64 {
+        if self.config.dodge == Dodge::Off {
+            return 0.0;
+        }
+        // Меряем от места, а не от того, где подпись сейчас: иначе она
+        // дрожала бы, уезжая из-под курсора и возвращаясь под него.
+        let near = self.config.dodge_distance;
+        let zone = Rect::new(
+            home.x - near,
+            home.y - near,
+            home.w + 2 * near,
+            home.h + 2 * near,
+        );
+        let close = window.pointer.is_some_and(|p: Point| zone.contains(p));
+        if !close && !self.dodged.contains_key(&key) {
+            return 0.0;
+        }
+        let motion = self.theme.motion("frames", "dodge", "frames");
+        let tween = self.dodged.entry(key).or_insert_with(|| Tween::new(0.0));
+        tween.go(f64::from(u8::from(close)), &motion, window.now);
+        let at = tween.value(window.now);
+        if tween.moving(window.now) {
+            self.moving = true;
+        } else if !close {
+            self.dodged.remove(&key);
+        }
+        at
     }
 
     /// Подпись `text` не шире `limit`: из готовых или новая.
@@ -307,6 +387,8 @@ impl Extension for Frames {
     fn configure(&mut self, settings: &Settings) -> Result<(), String> {
         self.config = parse(settings)?;
         self.labels.clear();
+        self.dodged.clear();
+        self.moving = false;
         Ok(())
     }
 
@@ -329,6 +411,7 @@ impl Extension for Frames {
     fn window_left(&mut self, id: WindowId, _from: WorkspaceId, gone: bool, _core: &mut dyn Core) {
         if gone {
             self.labels.retain(|(window, _), _| *window != id);
+            self.dodged.retain(|(window, _), _| *window != id);
         }
     }
 
@@ -349,6 +432,11 @@ impl Extension for Frames {
     }
 
     fn decorate(&mut self, window: &Decorated) -> Vec<Ornament> {
+        // Окон в кадре много, время у них одно.
+        if self.frame != window.now {
+            self.frame = window.now;
+            self.moving = false;
+        }
         let (t, edge) = (self.config.width, self.config.width + self.config.gap);
         let (w, h) = (window.size.w + 2 * edge, window.size.h + 2 * edge);
         let frame = Rect::new(-edge, -edge, w, h);
@@ -384,41 +472,88 @@ impl Extension for Frames {
         let title = title.filter(|_| self.config.title);
         let title = title.and_then(|text| self.label((id, Side::Title), &text, window, limit));
 
+        // Где подпись стоит и что от неё осталось: место, разрыв в черте
+        // (начало и ширина), насколько видна.
+        let right = frame.x + frame.w;
         let mut out = Vec::new();
+        let mut gaps = Vec::new();
+        let mut images = Vec::new();
+        let both = [(Side::Tag, tag), (Side::Title, title)];
+        // Свободно на черте: сторона одной подписи до места другой.
+        let widths: i32 = both.iter().flat_map(|(_, l)| l).map(|l| l.0).sum();
+        let room = w - 2 * offset - widths;
+        for (side, label) in both {
+            let Some((width, height, picture)) = label else {
+                continue;
+            };
+            let x = match side {
+                Side::Tag => frame.x + offset,
+                Side::Title => right - offset - width,
+            };
+            let home = Rect::new(x, frame.y - (height - t + 1) / 2, width, height);
+            let at = self.dodge((id, side), home, window);
+            // Отъехать — чтобы место с запасом освободилось целиком.
+            let away = width + self.config.dodge_distance;
+            let how = match self.config.dodge {
+                Dodge::Side if away > room => Dodge::Hide,
+                how => how,
+            };
+            let part = |len: i32| (f64::from(len) * at).round() as i32;
+            let (mut rect, mut gap, mut opacity) = (home, width, 1.0);
+            match how {
+                Dodge::Side => {
+                    rect.x += if side == Side::Tag {
+                        part(away)
+                    } else {
+                        -part(away)
+                    }
+                }
+                // Над чертой, до края подписи: окно под ней открыто.
+                Dodge::Up => {
+                    rect.y -= part(home.y + height - frame.y);
+                    gap -= part(width);
+                }
+                Dodge::Hide => {
+                    opacity = (1.0 - at).clamp(0.0, 1.0) as f32;
+                    gap -= part(width);
+                }
+                Dodge::Off => {}
+            }
+            let gap = gap.clamp(0, width);
+            gaps.push((rect.x + (width - gap) / 2, gap));
+            if opacity > 0.0 {
+                images.push(Ornament::Image {
+                    rect,
+                    picture,
+                    opacity,
+                });
+            }
+        }
         let mut solid = |rect: Rect| {
             if rect.w > 0 && rect.h > 0 {
                 out.push(Ornament::Solid { rect, color: line });
             }
         };
         // Верхняя черта — с разрывами под подписи: цвет темы прозрачный, и
-        // под подложкой черта просвечивала бы.
-        let right = frame.x + frame.w;
-        let left_gap = tag.as_ref().map(|(width, ..)| (frame.x + offset, *width));
-        let right_gap = title
-            .as_ref()
-            .map(|(width, ..)| (right - offset - width, *width));
+        // под подложкой черта просвечивала бы. Подписи могут разъезжаться
+        // навстречу: разрывы — слева направо.
+        gaps.sort_unstable();
         let mut x = frame.x;
-        for (start, width) in left_gap.into_iter().chain(right_gap) {
+        for (start, width) in gaps {
             solid(Rect::new(x, frame.y, start - x, t));
-            x = start + width;
+            x = x.max(start + width);
         }
         solid(Rect::new(x, frame.y, right - x, t));
         solid(Rect::new(frame.x, frame.y + frame.h - t, frame.w, t));
         // Бока — между чертами, чтобы углы не темнели дважды.
         solid(Rect::new(frame.x, frame.y + t, t, frame.h - 2 * t));
         solid(Rect::new(right - t, frame.y + t, t, frame.h - 2 * t));
-
-        let labels = [(left_gap, tag), (right_gap, title)];
-        for (gap, label) in labels {
-            if let (Some((x, _)), Some((width, height, picture))) = (gap, label) {
-                let above = (height - t + 1) / 2;
-                out.push(Ornament::Image {
-                    rect: Rect::new(x, frame.y - above, width, height),
-                    picture,
-                });
-            }
-        }
+        out.extend(images);
         out
+    }
+
+    fn decorations_move(&self) -> bool {
+        self.moving
     }
 }
 
@@ -443,6 +578,8 @@ mod tests {
             focused: true,
             floating: false,
             scale: 1.0,
+            pointer: None,
+            now: Duration::ZERO,
         }
     }
 
@@ -450,7 +587,7 @@ mod tests {
         ornaments
             .iter()
             .filter_map(|o| match o {
-                Ornament::Image { rect, picture } => Some((*rect, picture.clone())),
+                Ornament::Image { rect, picture, .. } => Some((*rect, picture.clone())),
                 Ornament::Solid { .. } => None,
             })
             .collect()
@@ -522,6 +659,60 @@ mod tests {
         let out = images(&f.decorate(&window(&long, 400)));
         assert!(out[0].0.w <= 201, "{:?}", out[0].0);
         assert!(images(&f.decorate(&window(&long, 40))).is_empty());
+    }
+
+    /// Курсор у подписи `dodge = how`, прошло достаточно: где она и видна ли.
+    fn dodged(how: &str, w: i32) -> (Rect, Option<Rect>) {
+        let mut f = frames(&format!("dodge = \"{how}\""));
+        let mut win = window("Имя окна", w);
+        let home = images(&f.decorate(&win))[0].0;
+        win.pointer = Some(Point::new(home.x - 5, home.y + 20));
+        f.decorate(&win);
+        win.now = Duration::from_secs(5);
+        let there = images(&f.decorate(&win)).first().map(|i| i.0);
+        assert!(!f.decorations_move_after(&win), "доехала — кадры не нужны");
+        // Курсор ушёл — вернулась.
+        win.pointer = None;
+        f.decorate(&win);
+        win.now = Duration::from_secs(9);
+        assert_eq!(images(&f.decorate(&win))[0].0, home);
+        assert!(f.dodged.is_empty());
+        (home, there)
+    }
+
+    impl Frames {
+        fn decorations_move_after(&mut self, window: &Decorated) -> bool {
+            self.decorate(window);
+            self.moving
+        }
+    }
+
+    #[test]
+    fn label_gives_way_to_the_pointer() {
+        let (home, there) = dodged("side", 600);
+        let there = there.unwrap();
+        assert_eq!(there.y, home.y);
+        assert!(there.x + there.w <= home.x - 12, "место свободно");
+        let (home, there) = dodged("up", 600);
+        let there = there.unwrap();
+        assert_eq!((there.x, there.y + there.h), (home.x, -1), "вся над чертой");
+        assert_eq!(dodged("hide", 600).1, None);
+        let (home, there) = dodged("off", 600);
+        assert_eq!(there, Some(home));
+        // Отъехать некуда — гаснет.
+        assert_eq!(dodged("side", 160).1, None);
+    }
+
+    #[test]
+    fn label_moves_only_while_it_has_to() {
+        let mut f = frames("");
+        let mut w = window("Имя", 600);
+        w.pointer = Some(Point::new(100, 200));
+        f.decorate(&w);
+        assert!(!f.decorations_move(), "курсор далеко");
+        w.pointer = Some(Point::new(570, 5));
+        f.decorate(&w);
+        assert!(f.decorations_move());
     }
 
     #[test]

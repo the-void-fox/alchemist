@@ -31,7 +31,8 @@ padding = 14
 # Что на плашках, слева направо; середина — ровно посередине экрана. «|» —
 # короткая черта между группами: видна, только пока по обе стороны от неё
 # есть что показать. Нечего показать на всей стороне — плашки нет.
-left = ["sigil", "|", "workspaces", "|", "mode", "title"]
+# Имя окна (title) по умолчанию не здесь, а на рамке окна (плагин frames).
+left = ["sigil", "|", "workspaces", "|", "mode"]
 center = ["clock"]
 right = ["media", "|", "tray", "|", "dnd", "bluetooth", "vpn", "network", "cpu", "memory", "audio", "battery", "keyboard"]
 
