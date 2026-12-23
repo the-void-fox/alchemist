@@ -8,7 +8,7 @@
 mod alchemist;
 #[cfg(feature = "askpass")]
 mod askpass;
-#[cfg(any(feature = "bar", feature = "osd"))]
+#[cfg(any(feature = "bar", feature = "osd", feature = "settings-sound"))]
 mod audio;
 #[cfg(feature = "bar")]
 mod bar;
