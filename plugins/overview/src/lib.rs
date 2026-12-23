@@ -16,6 +16,7 @@
 //! Видны столы с окнами, открытый и первый пустой после них — туда можно
 //! перенести окно (`show = "all"` — все девять). Видны и окна за краем стола
 //! (колонки scrolling): не влезают в ширину экрана — стол уменьшен сильнее.
+//! На столах — обои монитора (`wallpaper`).
 //! Открывается и закрывается плавно: открытый стол уменьшается из себя
 //! самого.
 
@@ -51,11 +52,28 @@ struct Config {
     backdrop: Color,
     /// Стол без окон и место вокруг них.
     card: Color,
+    /// Где обои.
+    wallpaper: Wallpaper,
+    /// Насколько фон обзора закрывает обои при `wallpaper = "backdrop"`:
+    /// 0 — не закрывает, 1 — совсем.
+    dim: f64,
     /// Рамка окна под курсором.
     ring: Color,
     ring_width: i32,
     /// Какие столы видны.
     show: Show,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Wallpaper {
+    /// На каждом столе: уменьшаются вместе с ним.
+    #[default]
+    Workspace,
+    /// Во весь экран под столами, на месте.
+    Backdrop,
+    /// Без обоев: цвета `backdrop` и `card`.
+    None,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -76,6 +94,8 @@ impl Default for Config {
             duration: 250,
             backdrop: Color::rgba(0x0b0b0dff),
             card: Color::rgba(0x1b1c22ff),
+            wallpaper: Wallpaper::Workspace,
+            dim: 0.6,
             ring: Color::rgba(0xc8cad4ff),
             ring_width: 2,
             show: Show::Occupied,
@@ -87,6 +107,9 @@ fn parse(settings: &Settings) -> Result<Config, String> {
     let config: Config = settings.parse()?;
     if !(0.05..=1.0).contains(&config.zoom) {
         return Err(format!("zoom = {}: нужно от 0.05 до 1", config.zoom));
+    }
+    if !(0.0..=1.0).contains(&config.dim) {
+        return Err(format!("dim = {}: нужно от 0 до 1", config.dim));
     }
     if config.gap < 0 || config.ring_width < 0 {
         return Err("gap и ring-width — 0 или больше".into());
@@ -486,6 +509,20 @@ fn layout_rows(
         .collect()
 }
 
+/// Обои стола `row`: где весь монитор `size` и что из него видно. `near` —
+/// насколько стол посередине. При `t = 0` у того, что посередине, — ровно
+/// обои экрана, вместе с местом под панелями; в обзоре — только сам стол.
+fn wallpaper(size: Size, work: Rect, row: Rect, near: f64, t: f64) -> (Rect, Rect) {
+    let screen = Rect::new(0, 0, size.w, size.h);
+    let full = map_rect(screen, work, row);
+    let k = (1.0 - t) * near;
+    let lerp = |a: i32, b: i32| (f64::from(a) + f64::from(b - a) * k).round() as i32;
+    let (x, y) = (lerp(row.x, full.x), lerp(row.y, full.y));
+    let right = lerp(row.x + row.w, full.x + full.w);
+    let bottom = lerp(row.y + row.h, full.y + full.h);
+    (full, Rect::new(x, y, right - x, bottom - y))
+}
+
 fn intersect(a: Rect, b: Rect) -> Option<Rect> {
     let x = a.x.max(b.x);
     let y = a.y.max(b.y);
@@ -560,9 +597,18 @@ impl Extension for Overview {
         let animating = !open.zoom.done(now) || !pos.done(now);
 
         let layout = layout_rows(size, work, &extents, s, t, config.zoom, config.gap);
+        // Обои экрана ядро рисует под видом. На столах свои — экранные закрыть
+        // сразу, иначе в переходе видно и те, и другие: стол посередине
+        // начинает со всего экрана. Нет своих — фон проявляется.
+        let own = config.wallpaper == Wallpaper::Workspace && core.has_wallpaper(monitor);
+        let shade = match config.wallpaper {
+            Wallpaper::Backdrop => t * config.dim,
+            _ => t,
+        };
+        let ground = if own { 1.0 } else { shade };
         let mut elements = vec![Element::Solid {
             rect: Rect::new(0, 0, size.w, size.h),
-            color: config.backdrop.faded(t as f32),
+            color: config.backdrop.faded(ground as f32),
         }];
         let mut frame = Frame {
             work: Size::new(work.w, work.h),
@@ -576,11 +622,16 @@ impl Extension for Overview {
             // Соседи проявляются вместе с обзором; тот, что посередине, виден
             // всегда.
             let near = (1.0 - (k as f64 - s).abs()).clamp(0.0, 1.0);
-            let alpha = t.max(near) as f32;
+            // Быстро: сквозь окна не должно просвечивать то, что под ними.
+            let alpha = (3.0 * t.max(near)).min(1.0) as f32;
             elements.push(Element::Solid {
                 rect: row.rect,
-                color: config.card.faded(t as f32),
+                color: config.card.faded(shade as f32),
             });
+            if own {
+                let (rect, clip) = wallpaper(size, work, row.rect, near, t);
+                elements.push(Element::Wallpaper { rect, clip, alpha });
+            }
             elements.push(Element::Workspace {
                 id: ws,
                 rect: row.rect,
@@ -808,10 +859,28 @@ mod tests {
     }
 
     #[test]
+    fn wallpaper_starts_as_the_screen_and_shrinks_with_the_workspace() {
+        let screen = Rect::new(0, 0, SIZE.w, SIZE.h);
+        // Обзор только открывается: обои ровно там, где были.
+        assert_eq!(wallpaper(SIZE, WORK, WORK, 1.0, 0.0), (screen, screen));
+        // Открыт: видно только на самом столе, место под панелью — нет.
+        let row = Rect::new(480, 280, 960, 520);
+        let (rect, clip) = wallpaper(SIZE, WORK, row, 1.0, 1.0);
+        assert_eq!(rect, Rect::new(480, 260, 960, 540));
+        assert_eq!(clip, row);
+        // Сосед на стол посередине не заходит.
+        let next = Rect::new(0, 1080, 1920, 1040);
+        assert_eq!(wallpaper(SIZE, WORK, next, 0.0, 0.0).1, next);
+    }
+
+    #[test]
     fn config_checks_zoom() {
         let settings = |s: &str| Settings::new(toml::from_str(s).unwrap());
         assert!(parse(&settings("zoom = 0.3")).is_ok());
         assert!(parse(&settings("zoom = 2.0")).is_err());
+        assert!(parse(&settings("wallpaper = \"backdrop\"\ndim = 0.3")).is_ok());
+        assert!(parse(&settings("wallpaper = \"desk\"")).is_err());
+        assert!(parse(&settings("dim = 3.0")).is_err());
         assert!(parse(&settings("zom = 0.3")).is_err());
         assert!(parse(&settings("backdrop = \"#00000080\"")).is_ok());
     }

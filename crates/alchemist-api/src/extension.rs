@@ -109,6 +109,10 @@ pub trait Core {
     fn monitor_size(&self, _monitor: &str) -> Option<Size> {
         None
     }
+    /// На мониторе есть обои: `Element::Wallpaper` что-то нарисует.
+    fn has_wallpaper(&self, _monitor: &str) -> bool {
+        false
+    }
     /// Столы монитора по номерам (1–9).
     fn workspaces(&self, _monitor: &str) -> Vec<WorkspaceId> {
         Vec::new()
@@ -120,6 +124,8 @@ pub trait Core {
     }
     /// Где макет ставит окна стола, в координатах `workspace_area`: снизу
     /// вверх, только видимые макетом. Окна вне экрана — тоже, за краем.
+    /// Окно ещё едет на новое место (анимация `move`) — там, где его видно
+    /// сейчас.
     fn window_rects(&mut self, _ws: WorkspaceId) -> Vec<(WindowId, Rect)> {
         Vec::new()
     }

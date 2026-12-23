@@ -6,7 +6,10 @@
 //!
 //! Здесь же ввод, который взяло дополнение (`Core::grab_input`).
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 use alchemist_api::{Button, Element, Input, Modifiers, Point, Rect, View, WindowId};
 use smithay::{
@@ -19,10 +22,11 @@ use smithay::{
         },
         gles::GlesRenderer,
     },
-    desktop::Window,
+    desktop::layer_map_for_output,
     input::pointer::{CursorImageStatus, MotionEvent},
     output::Output,
     utils::{Logical, Physical, Point as LogicalPoint, Rectangle, SERIAL_COUNTER, Scale},
+    wayland::shell::wlr_layer::Layer,
 };
 
 use crate::{
@@ -123,11 +127,28 @@ impl Alchemist {
         self.views.shown = shown;
     }
 
-    /// Где макет ставит окна стола `ws`, в координатах места для окон, снизу
-    /// вверх. Размер окна, которое выбирает его само, — его нынешний.
-    /// Окно, которое тащат (вынутое), — не здесь: его рисует вид.
+    /// Окно видно в виде дополнения — не на самом столе.
+    pub fn in_view(&self, id: WindowId) -> bool {
+        (self.views.placements.values().flatten()).any(|(w, _)| *w == id)
+    }
+
+    /// Где видно окна стола `ws`, в координатах места для окон, снизу вверх:
+    /// там, где их ставит макет, а пока едут — в пути. Размер окна, которое
+    /// выбирает его само, — его нынешний. Окно, которое тащат (вынутое), —
+    /// не здесь: его рисует вид.
     pub fn window_rects_of(&mut self, ws: usize) -> Vec<(WindowId, Rect)> {
         let placements = self.with_workspace(ws, |w, env| w.arrange(env));
+        let now = self.now();
+        // Окна открытых столов ставит `relayout`, а за остальными, пока их
+        // видно только в виде, следим здесь: макет сдвинул — пусть едут.
+        let open = (self.monitors.iter()).any(|m| m.workspace() == ws || m.over() == Some(ws));
+        if !open && let Some(area) = self.workspace_area(ws) {
+            for p in &placements {
+                let to = (f64::from(area.x + p.loc.x), f64::from(area.y + p.loc.y));
+                let size = p.size.map(|s| (f64::from(s.w), f64::from(s.h)));
+                self.animator.place(p.id, to, size, self.in_view(p.id), now);
+            }
+        }
         placements
             .into_iter()
             .filter(|p| !self.workspaces[ws].is_lifted(p.id))
@@ -136,9 +157,16 @@ impl Alchemist {
                     let g = self.windows.get(&p.id)?.geometry();
                     Some(alchemist_api::Size::new(g.size.w, g.size.h))
                 })?;
-                Some((p.id, Rect::from_parts(p.loc, size)))
+                Some((p.id, self.shifted(p.id, Rect::from_parts(p.loc, size), now)))
             })
             .collect()
+    }
+
+    /// `rect` окна `id` (или то, что едет с ним) — там, где его видно сейчас.
+    pub fn shifted(&self, id: WindowId, rect: Rect, now: Duration) -> Rect {
+        let (dx, dy) = self.animator.offset(id, now);
+        let (dx, dy) = (dx.round() as i32, dy.round() as i32);
+        Rect::new(rect.x + dx, rect.y + dy, rect.w, rect.h)
     }
 
     /// Отправить окнам неоткрытого стола размеры из его макета, не ставя их
@@ -172,7 +200,7 @@ impl Alchemist {
                         .flatten()
                         .map(|(id, _)| *id),
                 ),
-                Element::Solid { .. } => {}
+                Element::Solid { .. } | Element::Wallpaper { .. } => {}
             }
         }
         out
@@ -228,6 +256,36 @@ impl Alchemist {
                         *alpha,
                         scale,
                     );
+                }
+                Element::Wallpaper { rect, clip, alpha } => {
+                    let Some(monitor) = self.monitors.by_name(&name).map(|m| m.area) else {
+                        continue;
+                    };
+                    if monitor.w <= 0 || monitor.h <= 0 {
+                        continue;
+                    }
+                    let zoom = (
+                        rect.w as f64 / monitor.w as f64,
+                        rect.h as f64 / monitor.h as f64,
+                    );
+                    let map = layer_map_for_output(output);
+                    // Позже открытые — выше.
+                    for surface in map.layers_on(Layer::Background).rev() {
+                        let Some(g) = map.layer_geometry(surface) else {
+                            continue;
+                        };
+                        push_scaled(
+                            &mut out,
+                            renderer,
+                            surface,
+                            Point::new(rect.x + g.loc.x, rect.y + g.loc.y),
+                            rect.loc(),
+                            *clip,
+                            zoom,
+                            *alpha,
+                            scale,
+                        );
+                    }
                 }
                 Element::Workspace {
                     id,
@@ -379,13 +437,16 @@ fn logical(p: Point) -> LogicalPoint<f64, Logical> {
     LogicalPoint::from((p.x as f64, p.y as f64))
 }
 
-/// Окно в `out`: его поверхность — в точке `at` монитора, потом всё
+/// Окно или слой в `out`: его поверхность — в точке `at` монитора, потом всё
 /// уменьшено в `zoom` раз к точке `anchor` и обрезано по `clip`.
 #[allow(clippy::too_many_arguments)]
 fn push_scaled(
     out: &mut Vec<WindowElement>,
     renderer: &mut GlesRenderer,
-    window: &Window,
+    what: &impl AsRenderElements<
+        GlesRenderer,
+        RenderElement = WaylandSurfaceRenderElement<GlesRenderer>,
+    >,
     at: Point,
     anchor: Point,
     clip: Rect,
@@ -404,7 +465,7 @@ fn push_scaled(
             .into(),
     );
     let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
-        window.render_elements(renderer, loc, Scale::from(scale), alpha);
+        what.render_elements(renderer, loc, Scale::from(scale), alpha);
     out.extend(surfaces.into_iter().filter_map(|e| {
         let scaled = RescaleRenderElement::from_element(e, anchor, zoom);
         CropRenderElement::from_element(scaled, scale, crop).map(WindowElement::Cropped)
