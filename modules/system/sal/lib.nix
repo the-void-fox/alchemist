@@ -95,13 +95,16 @@ rec {
       });
     };
 
+  # Как nullOr, но и "" — это null: так «нет» пишут интерфейс и sal freeze.
+  orNull = type: lib.types.coercedTo (lib.types.enum [ "" ]) (_: null) (lib.types.nullOr type);
+
   # Ручки модуля NixOS в настройках (раздел «Система»):
   #   imports = [ (sal.system "терминал" [ { option = "shell.theme"; name = …; kind = …; } ]) ];
   # option — опция под custom; kind, group и остальное — как у Knob плагинов
   # Alchemist (crates/alchemist-api). Выбор лежит в sal/system.nix под теми же
   # путями и действует после rebuild; что модуль умеет сразу — его дело.
   # У выбора и строки null опции — это "": в интерфейсе у него своя подпись,
-  # а пустых значений ручки не понимают.
+  # а пустых значений ручки не понимают. Тип такой опции — orNull.
   # Защиту (USBGuard, Secure Boot, подписи модулей) сюда не выносить: файл
   # Соли пишет любая программа пользователя.
   system =
@@ -112,7 +115,6 @@ rec {
       path = knob: lib.splitString "." knob.option;
       nullable = knob: knob.kind ? choice || knob.kind == "text";
       show = knob: value: if value == null && nullable knob then "" else value;
-      take = knob: value: if value == "" && nullable knob then null else value;
       describe =
         knob:
         let
@@ -141,7 +143,7 @@ rec {
           knob:
           lib.setAttrByPath (path knob) (
             lib.mkIf (lib.hasAttrByPath (path knob) values) (
-              lib.mkOverride priority (take knob (lib.getAttrFromPath (path knob) values))
+              lib.mkOverride priority (lib.getAttrFromPath (path knob) values)
             )
           )
         ) knobs

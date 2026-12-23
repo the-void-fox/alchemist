@@ -98,6 +98,8 @@
           HDMI-A-1."2" = { command = "foot"; class = "foot"; };
         };
         custom.news.monitor = "DP-1";
+        # Так «где фокус» переносит из интерфейса sal freeze.
+        custom.today.monitor = "";
       };
       # Скрипты собираются так же, как в системе: writeShellApplication гоняет
       # полный shellcheck, а не только ошибки, как shellTests ниже.
@@ -193,6 +195,7 @@
           in
           assert builtins.any (nixpkgs.lib.hasPrefix "custom.desktop.autostart: монитора HDMI-A-1 нет") cfg.warnings;
           assert !(builtins.any (nixpkgs.lib.hasPrefix "custom.news.monitor") cfg.warnings);
+          assert cfg.custom.today.monitor == null;
           # Мониторы известны — в «Системе» их выбирают из списка.
           assert builtins.any (k: k.key == "news.monitor" && k.kind.choice == [ [ "не открывать" "" ] [ "DP-1" "DP-1" ] ])
             (builtins.fromJSON cfg.environment.etc."sal/system.json".text);

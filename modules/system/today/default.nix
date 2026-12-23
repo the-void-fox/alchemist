@@ -93,7 +93,7 @@ in
   };
 
   options.custom.today.monitor = lib.mkOption {
-    type = lib.types.nullOr (lib.types.strMatching "[A-Za-z0-9-]+");
+    type = sal.orNull (lib.types.strMatching "[A-Za-z0-9-]+");
     default = null;
     example = "DP-1";
     description = ''

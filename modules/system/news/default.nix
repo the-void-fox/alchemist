@@ -61,7 +61,7 @@ in
   };
 
   options.custom.news.monitor = lib.mkOption {
-    type = lib.types.nullOr (lib.types.strMatching "[A-Za-z0-9-]+");
+    type = sal.orNull (lib.types.strMatching "[A-Za-z0-9-]+");
     default = null;
     example = "HDMI-A-2";
     description = ''
