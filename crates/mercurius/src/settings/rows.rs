@@ -809,7 +809,7 @@ static POWER: &[Row] = &[row!(
     "lock.before-sleep",
     "сон",
     "Запирать перед сном",
-    "Перед любым: крышка, лаунчер, systemctl suspend",
+    "Любым: и крышкой, и из лаунчера",
     Control::Toggle
 )];
 
