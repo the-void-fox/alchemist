@@ -12,8 +12,8 @@
 use std::{path::Path, time::Duration};
 
 use crate::{
-    Decorated, Hint, Input, Insets, Modifiers, Ornament, Place, Point, Rect, Settings, Size,
-    TabBar, View, WindowId, WindowInfo,
+    Decorated, Effect, Hint, Input, Insets, Modifiers, Ornament, Place, Point, Rect, Settings,
+    Size, TabBar, Transition, View, WindowId, WindowInfo,
 };
 
 /// Стол ядра: обычный (у монитора их 1–9) или заведённый дополнением.
@@ -302,6 +302,14 @@ pub trait Extension {
     /// держите готовым. Окно во весь экран не украшают.
     fn decorate(&mut self, _window: &Decorated) -> Vec<Ornament> {
         Vec::new()
+    }
+
+    /// Появляется или исчезает окно, слой поверх окон или его меню. Ядро
+    /// спрашивает с `elapsed = 0`, и если есть ответ — каждый кадр, пока он
+    /// есть; `None` в первый раз — «не моё»: обычная анимация, потом —
+    /// «кончилось».
+    fn transition(&mut self, _transition: &Transition) -> Option<Effect> {
+        None
     }
 
     /// Поменялся файл из `Core::watch_file`. После этого ядро разложит окна

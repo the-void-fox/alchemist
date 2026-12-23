@@ -30,7 +30,7 @@ use crate::{
     paint::Painter,
     scroll::Scroller,
     text::Fonts,
-    theme::{Theme, ThemeSource},
+    theme::{Look, Theme, ThemeSource},
     widget::{
         Clipboard, Cx, DropTarget, Input, Key, KeyName, PasteTarget, Response, Scroll, Wheel,
         Widget,
@@ -150,6 +150,10 @@ pub struct Ui {
     /// последними отданы композитору.
     plates_only: bool,
     input_sent: Option<Vec<Rect>>,
+    /// Имя поверхности для `[appear]` и плашки, о которых она сказала
+    /// композитору.
+    name: Option<String>,
+    plates_sent: Vec<Rect>,
     /// Затемнение всей поверхности цветом `scrim`: плашка посреди неё.
     scrim: bool,
     /// Виджеты, что пережили [`Ui::rebuild`], — ждут своего
@@ -338,6 +342,8 @@ impl Ui {
             backdrop: None,
             plates_only: false,
             input_sent: None,
+            name: None,
+            plates_sent: Vec::new(),
             scrim: false,
             kept: Vec::new(),
         }
@@ -371,6 +377,44 @@ impl Ui {
             return None;
         }
         self.input_sent = Some(plates.clone());
+        Some(plates)
+    }
+
+    /// Имя поверхности для `[appear]`, если у неё нет своего появления.
+    pub fn named(mut self, name: &str) -> Self {
+        self.name = Some(name.to_owned());
+        self
+    }
+
+    /// Появляется и уходит «ртутью».
+    fn mercury(&self) -> bool {
+        (self.name.as_deref()).is_some_and(|n| self.theme.appear.look(n) == Look::Mercury)
+    }
+
+    /// Непрозрачные плашки для композитора, если они поменялись: из них
+    /// «ртуть» и растёт. Только у поверхности с таким появлением — у
+    /// остальных композитор своего добавлять не должен. Спрашивает `shell`
+    /// с каждым кадром, после отрисовки.
+    pub(crate) fn take_plates(&mut self, now: Duration) -> Option<Vec<Rect>> {
+        let mercury = self.mercury();
+        let solid = self.theme.colors.card.0[3] == 255;
+        let mut plates: Vec<Rect> = Vec::new();
+        if mercury && solid && self.reveal.value(now) >= 1.0 {
+            plates.extend(
+                (self.groups.iter().zip(&self.group_rects))
+                    .filter(|(g, r)| g.card || g.plate_shown(**r) >= 1.0)
+                    .map(|(_, r)| *r),
+            );
+            let own = self.widgets.iter().zip(&self.rects);
+            plates.extend(own.filter_map(|(w, r)| w.plate(*r)));
+            if !self.transparent {
+                plates = vec![Rect::new(0.0, 0.0, self.size.0, self.size.1)];
+            }
+        }
+        if plates == self.plates_sent {
+            return None;
+        }
+        self.plates_sent.clone_from(&plates);
         Some(plates)
     }
 
@@ -414,7 +458,13 @@ impl Ui {
     /// У новой поверхности анимация начинается, когда её первый кадр
     /// отдан композитору ([`Ui::committed`]), а не сейчас: первый кадр
     /// рисуется с тем, что было до неё (обычно 0 — не видна).
+    ///
+    /// «Ртуть» уводит композитор, и последняя картинка ему ещё нужна: такая
+    /// поверхность не гаснет, а остаётся как есть, пока её не закроют.
     pub fn reveal(&mut self, to: f64, rise: f64, motion: &Motion, now: Duration) {
+        if to <= 0.0 && self.mercury() {
+            return;
+        }
         self.rise = rise;
         if self.committed || motion.length().is_zero() {
             self.reveal_waits = None;
@@ -435,6 +485,7 @@ impl Ui {
         motion: &Motion,
         now: Duration,
     ) {
+        self.name = Some(name.to_owned());
         if !motion.length().is_zero() && self.start_construct(name, sign, true, now) {
             self.rise = rise;
             self.set_revealed(1.0);
@@ -653,6 +704,7 @@ impl Ui {
         self.drop_over = None;
         self.paste_target = None;
         self.input_sent = None;
+        self.plates_sent.clear();
         self.stale = true;
         build(self);
         // Не взятые обратно — не нужны.
@@ -2806,5 +2858,26 @@ mod tests {
         };
         ui.access_action(&request, Duration::ZERO);
         assert_eq!(ui.scrolled("page"), 0.0);
+    }
+
+    /// «Ртуть» рисует композитор: поверхность сразу целая, говорит, где её
+    /// плашки, и не гаснет сама — ему нужна последняя картинка.
+    #[test]
+    fn mercury_is_left_to_the_compositor() {
+        let mut theme = Theme::default();
+        theme.appear.style = crate::theme::Look::Mercury;
+        let open = theme.motion("menu", "open", "menu");
+        assert!(open.length().is_zero());
+        assert!(!theme.motion("menu", "hover", "menu").length().is_zero());
+
+        let mut ui = Ui::new(theme, "проверка");
+        ui.resize(200.0, 100.0);
+        assert_eq!(ui.take_plates(Duration::ZERO), None, "имени ещё нет");
+        ui.appear("menu", None, 10.0, &open, Duration::ZERO);
+        let plates = ui.take_plates(Duration::ZERO);
+        assert_eq!(plates, Some(vec![Rect::new(0.0, 0.0, 200.0, 100.0)]));
+        assert_eq!(ui.take_plates(Duration::ZERO), None, "уже сказано");
+        ui.reveal(0.0, 10.0, &open, Duration::ZERO);
+        assert_eq!(ui.revealed(Duration::from_secs(1)), 1.0);
     }
 }

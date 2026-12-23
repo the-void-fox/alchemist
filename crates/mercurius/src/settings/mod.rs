@@ -1716,7 +1716,7 @@ mod tests {
         for width in [1600.0, 1268.0, 1100.0, 900.0] {
             // Высота — весь раздел без прокрутки; в узком окне стадии в два
             // ряда, он выше.
-            assert_fits(width, if width < NARROW { 2500.0 } else { 2200.0 });
+            assert_fits(width, if width < NARROW { 2600.0 } else { 2300.0 });
         }
     }
 

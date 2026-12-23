@@ -31,7 +31,7 @@ use crate::{
 
 impl Alchemist {
     /// Позвать дополнения по очереди, пока какое-нибудь не ответит `Some`.
-    fn ask<R>(
+    pub(crate) fn ask<R>(
         &mut self,
         mut f: impl FnMut(&mut dyn Extension, &mut Alchemist) -> Option<R>,
     ) -> Option<R> {

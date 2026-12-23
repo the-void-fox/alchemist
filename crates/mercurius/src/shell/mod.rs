@@ -1728,6 +1728,21 @@ impl Shell {
             }
             surface.set_input_region(Some(region.wl_region()));
         }
+        // Непрозрачные плашки — композитору: из них он рисует «ртуть».
+        if let Some(plates) = view.ui.take_plates(now)
+            && let Ok(region) = Region::new(&self.compositor)
+        {
+            // Углы скруглены: плашка — крестом из двух прямоугольников.
+            let round = view.ui.theme.shape.radius.ceil() as i32;
+            for r in plates {
+                let (x, y) = (r.x0.round() as i32, r.y0.round() as i32);
+                let (w, h) = (r.width().round() as i32, r.height().round() as i32);
+                let round = round.min(w / 2 - 1).min(h / 2 - 1).max(0);
+                region.add(x + round, y, w - 2 * round, h);
+                region.add(x, y + round, w, h - 2 * round);
+            }
+            surface.set_opaque_region(Some(region.wl_region()));
+        }
         surface.damage_buffer(0, 0, w, h);
         surface.frame(&self.qh, FrameCallbackData(surface.clone()));
         if let Err(e) = buffer.attach_to(surface) {

@@ -91,6 +91,7 @@ dependencies = [
  "alchemist-frames",
  "alchemist-idle",
  "alchemist-memory",
+ "alchemist-mercury",
  "alchemist-overview",
  "alchemist-pin",
  "alchemist-scrolling",
@@ -158,6 +159,16 @@ dependencies = [
  "serde",
  "toml",
  "tracing",
+]
+
+[[package]]
+name = "alchemist-mercury"
+version = "0.1.0"
+dependencies = [
+ "alchemist-api",
+ "mercurius",
+ "serde",
+ "toml",
 ]
 
 [[package]]

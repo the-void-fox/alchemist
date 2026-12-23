@@ -20,7 +20,7 @@ use smithay::{
         allocator::{Fourcc, dmabuf::Dmabuf},
         egl::EGLDevice,
         renderer::{
-            Bind, Color32F, Frame, ImportDma, Offscreen, Renderer,
+            Bind, Color32F, Frame, ImportDma, Offscreen, Renderer, Texture,
             element::{
                 AsRenderElements, Kind, RenderElementStates,
                 memory::MemoryRenderBufferRenderElement,
@@ -29,7 +29,10 @@ use smithay::{
                 texture::{TextureBuffer, TextureRenderElement},
                 utils::{CropRenderElement, RescaleRenderElement},
             },
-            gles::{GlesRenderer, GlesTexture},
+            gles::{
+                GlesRenderer, GlesTexture,
+                element::{PixelShaderElement, TextureShaderElement},
+            },
             utils::draw_render_elements,
         },
     },
@@ -46,9 +49,8 @@ use smithay::{
     output::Output,
     render_elements,
     utils::{IsAlive, Logical, Physical, Point, Rectangle, Scale, Transform},
-    wayland::{
-        dmabuf::{DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
-        shell::wlr_layer::Layer,
+    wayland::dmabuf::{
+        DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier,
     },
 };
 use tracing::warn;
@@ -97,6 +99,10 @@ render_elements! {
     Line = RescaleRenderElement<SolidColorRenderElement>,
     Picture = RescaleRenderElement<MemoryRenderBufferRenderElement<GlesRenderer>>,
     // Окно в виде дополнения: уменьшено и обрезано по своему месту.
+    // Эффект дополнения: форма из шейдера и содержимое, обрезанное ею.
+    Shape = PixelShaderElement,
+    Masked = TextureShaderElement,
+    Texture = TextureRenderElement<GlesTexture>,
     Cropped = CropRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>,
 }
 
@@ -106,7 +112,7 @@ pub enum Backend {
 }
 
 impl Backend {
-    fn renderer(&mut self) -> &mut GlesRenderer {
+    pub fn renderer(&mut self) -> &mut GlesRenderer {
         match self {
             Self::Winit(winit) => winit.renderer(),
             Self::Udev(udev) => udev.renderer(),
@@ -209,9 +215,11 @@ impl Alchemist {
                 );
             return surfaces.into_iter().map(WindowElement::Layer).collect();
         }
-        let mut elements = layer_elements(renderer, output, self.layers_above(output));
+        let mut elements = Vec::new();
+        self.push_gone_layers(&mut elements, renderer, output);
+        elements.extend(self.layer_elements(renderer, output, self.layers_above(output)));
         elements.extend(self.window_elements(renderer, output, now));
-        elements.extend(layer_elements(renderer, output, self.layers_below(output)));
+        elements.extend(self.layer_elements(renderer, output, self.layers_below(output)));
         elements
     }
 
@@ -265,6 +273,9 @@ impl Alchemist {
                     continue;
                 };
                 let (dx, dy) = self.animator.offset(id, now);
+                if self.push_effect_window(&mut elements, renderer, id, scale) {
+                    continue;
+                }
                 let loc = loc.to_f64() + Point::from((dx, dy));
                 let (alpha, zoom) = match self.animator.opening(id, now) {
                     Some(p) => (p.clamp(0.0, 1.0), ZOOM_FROM + (1.0 - ZOOM_FROM) * p),
@@ -282,6 +293,7 @@ impl Alchemist {
                     self.animator.stretch(id, size_of(window), now),
                 );
             }
+            self.push_gone_windows(&mut elements, renderer, special, scale);
             self.push_closing(&mut elements, special, origin, scale, now);
         }
         if let Some(veil) = veil.filter(|v| !v.showing) {
@@ -337,6 +349,7 @@ impl Alchemist {
         }
 
         // Закрывающиеся — поверх всего.
+        self.push_gone_windows(&mut elements, renderer, ws, scale);
         self.push_closing(&mut elements, ws, origin, scale, now);
 
         // Смена стола: новый въезжает, старый уезжает.
@@ -379,6 +392,9 @@ impl Alchemist {
             } else {
                 along(shift_new)
             };
+            if self.push_effect_window(&mut elements, renderer, id, scale) {
+                continue;
+            }
             let loc = loc.to_f64() + Point::from((dx + sx, dy + sy));
             let (alpha, zoom) = match self.animator.opening(id, now) {
                 Some(p) => (p.clamp(0.0, 1.0), ZOOM_FROM + (1.0 - ZOOM_FROM) * p),
@@ -514,7 +530,7 @@ impl Alchemist {
     /// следующий. Закончившиеся анимации убираются.
     pub fn animations_continue(&mut self) -> bool {
         self.animator.prune(self.now());
-        self.animator.active() || self.views.animating()
+        self.animator.active() || self.effects.active() || self.views.animating()
     }
 
     /// Снять картинку окна, пока оно ещё на экране: по ней окно растает,
@@ -531,18 +547,14 @@ impl Alchemist {
             .current_scale()
             .fractional_scale();
         let (dx, dy) = self.animator.offset(id, self.now());
-        let bbox = window.bbox();
-        if bbox.is_empty() {
-            return None;
-        }
-        // Вместе с украшениями: рамка тает с окном.
-        let parts = self.ornaments.get(&id).map_or(&[][..], Vec::as_slice);
-        let bbox = match crate::decor::bounds(parts) {
-            Some(r) => bbox.merge(Rectangle::new(r.loc + window.geometry().loc, r.size)),
-            None => bbox,
-        };
-        let renderer = self.backend.as_mut()?.renderer();
-        match render_snapshot(renderer, &window, parts, bbox, scale) {
+        let bbox = self.window_picture(id)?;
+        let mut backend = self.backend.take()?;
+        let shot = self.window_texture(backend.renderer(), id, scale, None, true);
+        let shot = shot.map(|texture| {
+            TextureBuffer::from_texture(backend.renderer(), texture, 1, Transform::Normal, None)
+        });
+        self.backend = Some(backend);
+        match shot {
             Ok(buffer) => {
                 let at = loc + bbox.loc + Point::from((dx.round() as i32, dy.round() as i32));
                 Some(Snapshot {
@@ -555,6 +567,57 @@ impl Alchemist {
                 None
             }
         }
+    }
+
+    /// Что занимает картинка окна вместе с украшениями (рамка тает с
+    /// окном), от начала его поверхности.
+    pub fn window_picture(&self, id: WindowId) -> Option<Rectangle<i32, Logical>> {
+        let window = self.windows.get(&id)?;
+        let bbox = window.bbox();
+        if bbox.is_empty() {
+            return None;
+        }
+        Some(match crate::decor::bounds(self.decoration(Some(id))) {
+            Some(r) => bbox.merge(Rectangle::new(r.loc + window.geometry().loc, r.size)),
+            None => bbox,
+        })
+    }
+
+    /// Окно с украшениями — в текстуру размером с `window_picture`.
+    pub fn window_texture(
+        &self,
+        renderer: &mut GlesRenderer,
+        id: WindowId,
+        scale: f64,
+        old: Option<GlesTexture>,
+        wait: bool,
+    ) -> anyhow::Result<GlesTexture> {
+        let (Some(window), Some(bbox)) = (self.windows.get(&id), self.window_picture(id)) else {
+            anyhow::bail!("окна уже нет");
+        };
+        let origin = Point::from((-bbox.loc.x, -bbox.loc.y));
+        let mut elements = Vec::new();
+        crate::decor::push(
+            &mut elements,
+            renderer,
+            self.decoration(Some(id)),
+            (origin + window.geometry().loc).to_f64(),
+            (0, 0).into(),
+            scale,
+            1.0,
+            1.0,
+        );
+        push_window(
+            &mut elements,
+            renderer,
+            window,
+            origin.to_f64(),
+            scale,
+            1.0,
+            1.0,
+            None,
+        );
+        render_texture(renderer, &elements, bbox.size, scale, old, wait)
     }
 
     /// Окна, видные на мониторе: им — сигнал рисовать дальше и отчёт о
@@ -733,30 +796,6 @@ impl Alchemist {
     }
 }
 
-/// Слои `layers` монитора, сверху вниз.
-fn layer_elements(
-    renderer: &mut GlesRenderer,
-    output: &Output,
-    layers: &[Layer],
-) -> Vec<WindowElement> {
-    let scale = output.current_scale().fractional_scale();
-    let map = layer_map_for_output(output);
-    let mut elements = Vec::new();
-    for &layer in layers {
-        // Позже открытый — выше.
-        for surface in map.layers_on(layer).rev() {
-            let Some(geometry) = map.layer_geometry(surface) else {
-                continue;
-            };
-            let loc = geometry.loc.to_physical_precise_round(scale);
-            let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
-                surface.render_elements(renderer, loc, Scale::from(scale), 1.0);
-            elements.extend(surfaces.into_iter().map(WindowElement::Layer));
-        }
-    }
-    elements
-}
-
 /// Окно в `elements`: в точке `loc` монитора, с прозрачностью и масштабом
 /// вокруг середины окна (`zoom`) или, пока окно меняет размер, растянутое
 /// по ширине и высоте от левого верхнего угла (`stretch`).
@@ -800,60 +839,35 @@ fn size_of(window: &Window) -> (f64, f64) {
     (f64::from(g.size.w), f64::from(g.size.h))
 }
 
-/// Окно целиком (`bbox` — от его начала) — в текстуру.
-fn render_snapshot(
+/// Элементы — в текстуру размера `size`. `old` пойдёт в дело, если подходит
+/// по размеру. `wait` — дождаться видеокарты: текстура нужна и тогда, когда
+/// клиент уже отдал свой буфер.
+pub fn render_texture(
     renderer: &mut GlesRenderer,
-    window: &Window,
-    parts: &[crate::decor::Part],
-    bbox: Rectangle<i32, Logical>,
+    elements: &[WindowElement],
+    size: smithay::utils::Size<i32, Logical>,
     scale: f64,
-) -> anyhow::Result<TextureBuffer<GlesTexture>> {
-    let size = bbox.size.to_physical_precise_ceil(scale);
-    let origin = Point::from((-bbox.loc.x, -bbox.loc.y));
-    let mut elements = Vec::new();
-    crate::decor::push(
-        &mut elements,
-        renderer,
-        parts,
-        (origin + window.geometry().loc).to_f64(),
-        (0, 0).into(),
-        scale,
-        1.0,
-        1.0,
-    );
-    push_window(
-        &mut elements,
-        renderer,
-        window,
-        origin.to_f64(),
-        scale,
-        1.0,
-        1.0,
-        None,
-    );
-    let mut texture: GlesTexture = renderer.create_buffer(
-        Fourcc::Abgr8888,
-        size.to_logical(1).to_buffer(1, Transform::Normal),
-    )?;
+    old: Option<GlesTexture>,
+    wait: bool,
+) -> anyhow::Result<GlesTexture> {
+    let size: smithay::utils::Size<i32, Physical> = size.to_physical_precise_ceil(scale);
+    let wanted = size.to_logical(1).to_buffer(1, Transform::Normal);
+    let mut texture = match old.filter(|t| t.size() == wanted) {
+        Some(old) => old,
+        None => renderer.create_buffer(Fourcc::Abgr8888, wanted)?,
+    };
     {
         let mut target = renderer.bind(&mut texture)?;
         let all = Rectangle::from_size(size);
         let mut frame = renderer.render(&mut target, size, Transform::Normal)?;
         frame.clear(Color32F::TRANSPARENT, &[all])?;
-        draw_render_elements(&mut frame, scale, &elements, &[all])?;
-        // Текстура пригодится через кадр, но клиент может отдать буфер уже
-        // сейчас: дождёмся видеокарты.
-        if frame.finish()?.wait().is_err() {
-            warn!("снимок окна: видеокарта не дождалась");
+        draw_render_elements(&mut frame, scale, elements, &[all])?;
+        let done = frame.finish()?;
+        if wait && done.wait().is_err() {
+            warn!("снимок: видеокарта не дождалась");
         }
     }
-    Ok(TextureBuffer::from_texture(
-        renderer,
-        texture,
-        1,
-        Transform::Normal,
-        None,
-    ))
+    Ok(texture)
 }
 
 /// Глобал linux-dmabuf: через него программы с OpenGL и Vulkan отдают кадры

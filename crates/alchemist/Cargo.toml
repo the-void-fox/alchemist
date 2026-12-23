@@ -33,6 +33,7 @@ default = [
   "overview",
   "switcher",
   "frames",
+  "mercury",
 ]
 # Satellite без wp_viewporter не запускается.
 x11 = ["viewporter"]
@@ -59,6 +60,7 @@ idle = ["dep:alchemist-idle"]
 overview = ["dep:alchemist-overview"]
 switcher = ["dep:alchemist-switcher"]
 frames = ["dep:alchemist-frames"]
+mercury = ["dep:alchemist-mercury"]
 
 [dependencies]
 alchemist-api.workspace = true
@@ -73,6 +75,7 @@ alchemist-idle = { workspace = true, optional = true }
 alchemist-overview = { workspace = true, optional = true }
 alchemist-switcher = { workspace = true, optional = true }
 alchemist-frames = { workspace = true, optional = true }
+alchemist-mercury = { workspace = true, optional = true }
 anyhow = "1.0.105"
 # Сигналы завершения через signalfd.
 libc = "0.2.191"

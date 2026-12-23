@@ -696,6 +696,7 @@ impl Bar {
                 let ui = ui
                     .transparent()
                     .input_on_plates()
+                    .named("bar")
                     .root(root(c.islands.margin.max(0.0), c.plate().0));
                 if c.line.enabled {
                     ui.backdrop(Line {
