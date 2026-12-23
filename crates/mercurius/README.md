@@ -565,7 +565,7 @@ default  →  вид ("button")  →  вид.что ("button.hover")  →  "#id"
 ```toml
 [motion.default]
 duration = 140               # мс
-curve = "ease-out-cubic"     # или Безье: [0.2, 0.9, 0.1, 1.0]
+curve = "ease-out-cubic"     # или Безье: [0.2, 0.9, 0.1, 1.0]; пружина: { spring = 0.6 }
 
 [motion.button]
 curve = "linear"             # у всех кнопок

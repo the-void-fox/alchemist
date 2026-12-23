@@ -790,6 +790,7 @@ fn animation_line(layer: &AnimationLayer) -> String {
     };
     let curve = match now.curve {
         Some(Curve::Bezier(points)) => format!("{points:?}"),
+        Some(Curve::Spring(s)) => format!("spring {}", s.spring),
         Some(named) => serde_json::to_value(named)
             .ok()
             .and_then(|v| v.as_str().map(str::to_owned))

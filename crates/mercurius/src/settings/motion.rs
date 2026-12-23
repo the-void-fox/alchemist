@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 use serde_json::Value;
-use transmutatio::{Curve, Motion, MotionConfig, Named};
+use transmutatio::{Curve, Motion, MotionConfig, Named, Spring};
 
 /// Чьи анимации.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -296,14 +296,18 @@ pub const CURVES: [(&str, Curve); 4] = [
     ("линейно", Curve::Named(Named::Linear)),
     ("к концу", Curve::Named(Named::EaseOutCubic)),
     ("в оба", Curve::Named(Named::EaseInOutCubic)),
-    ("пружина", Curve::Bezier([0.34, 1.56, 0.64, 1.0])),
+    ("пружина", Curve::Spring(Spring { spring: 0.6 })),
 ];
+/// Чем «пружина» была, пока настоящих пружин не было: лежит в Соли у тех,
+/// кто её выбрал.
+const OLD_SPRING: Curve = Curve::Bezier([0.34, 1.56, 0.64, 1.0]);
 
 /// Какой кнопке отвечает кривая; `None` — своя, из конфига.
 pub fn curve_button(curve: Curve) -> Option<usize> {
     match curve {
         // Те же «к концу», только круче.
         Curve::Named(Named::EaseOutQuint | Named::EaseOutExpo) => Some(1),
+        Curve::Spring(_) | OLD_SPRING => Some(3),
         _ => CURVES.iter().position(|(_, c)| *c == curve),
     }
 }
@@ -312,6 +316,7 @@ pub fn curve_button(curve: Curve) -> Option<usize> {
 pub fn curve_name(curve: Curve) -> String {
     match curve {
         Curve::Bezier([a, b, c, d]) => format!("[{a}, {b}, {c}, {d}]"),
+        Curve::Spring(Spring { spring }) => format!("spring {spring}"),
         named => serde_json::to_value(named)
             .ok()
             .and_then(|v| v.as_str().map(str::to_owned))
@@ -335,6 +340,23 @@ pub fn slide_slow(at: f64) -> f64 {
 
 pub fn slow_at(slowdown: f64) -> f64 {
     ((slowdown - SLOW.0) / (SLOW.1 - SLOW.0)).clamp(0.0, 1.0)
+}
+
+/// Ползунок упругости: 0 % — без проскока, 80 % — мягче пружин не бывает.
+/// В конфиге — наоборот, затухание: 1 и 0.2.
+pub fn slide_spring(at: f64) -> Spring {
+    let percent = (at.clamp(0.0, 1.0) * (1.0 - Spring::SOFTEST) * 100.0).round();
+    Spring {
+        spring: (100.0 - percent) / 100.0,
+    }
+}
+
+pub fn spring_at(spring: Spring) -> f64 {
+    ((1.0 - spring.spring) / (1.0 - Spring::SOFTEST)).clamp(0.0, 1.0)
+}
+
+pub fn spring_text(spring: Spring) -> String {
+    format!("{:.0} %", (1.0 - spring.spring) * 100.0)
 }
 
 /// «×1», «×0,25».
@@ -455,6 +477,12 @@ mod tests {
         assert_eq!(curve_button(own), None);
         assert_eq!(curve_name(own), "[0.05, 0.9, 0.1, 1.05]");
         assert_eq!(curve_name(CURVES[2].1), "ease-in-out-cubic");
+        // Любая пружина, и прежняя тоже, — под своей кнопкой.
+        assert_eq!(
+            curve_button(Curve::Spring(Spring { spring: 0.35 })),
+            Some(3)
+        );
+        assert_eq!(curve_button(OLD_SPRING), Some(3));
     }
 
     #[test]
@@ -463,6 +491,12 @@ mod tests {
         assert_eq!(slide_ms(1.0), 1000);
         assert_eq!(slide_slow(slow_at(1.0)), 1.0);
         assert_eq!(slide_slow(0.0), 0.25);
+        for percent in 0..=80 {
+            let spring = slide_spring(f64::from(percent) / 80.0);
+            assert_eq!(spring_text(spring), format!("{percent} %"));
+            assert_eq!(slide_spring(spring_at(spring)), spring);
+            Curve::Spring(spring).check().unwrap();
+        }
         assert_eq!(slow_text(1.0), "×1");
         assert_eq!(slow_text(0.25), "×0,25");
         assert_eq!(slow_text(10.0), "×10");
