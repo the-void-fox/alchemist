@@ -18,12 +18,13 @@ parley = "0.14.0"
 # рисунка, а не по рамке строки. Та же версия, что у Parley и vello_cpu.
 skrifa = "0.50.0"
 accesskit = "0.25.2"
-accesskit_unix = "0.24.2"
+# Сам разговор с диктором по D-Bus; без фичи accessibility его нет.
+accesskit_unix = { version = "0.24.2", optional = true }
 taffy = "0.16.1"
 anyhow = "1.0.105"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
-usvg = { version = "0.51", default-features = false }
+usvg = { version = "0.51", default-features = false, optional = true }
 serde_json = "1.0.157"
 libc = "0.2.191"
 # Сервер уведомлений: тот же zbus, что уже тянет accesskit_unix.
@@ -74,6 +75,10 @@ default = [
     "lock-media",
     "config-notify",
     "construct",
+    "launcher-history",
+    "wallpaper-art",
+    "svg-icons",
+    "accessibility",
 ]
 # Лаунчер (mercurius launcher) и его источники.
 launcher = []
@@ -86,6 +91,8 @@ launcher-symbols = ["launcher"]
 launcher-files = ["launcher"]
 # История буфера обмена (ext-data-control-v1), только у демона.
 launcher-clipboard = ["launcher"]
+# Что открывали часто и недавно — выше в списке; ключ — history.
+launcher-history = ["launcher"]
 # Эмодзи в источнике знаков.
 launcher-emoji = ["launcher-symbols"]
 # Панель (mercurius bar) и её модули.
@@ -118,6 +125,8 @@ bar-power-profiles = ["bar-cards", "bar-battery", "dep:zbus"]
 bar-wave = ["bar"]
 # Обои (mercurius wallpaper): рисунок, картинка или цвет.
 wallpaper = []
+# Рисованные обои: знак, круг, орбиты, эмблема. Без неё — картинка или цвет.
+wallpaper-art = ["wallpaper"]
 # Уведомления (mercurius notify): сервер org.freedesktop.Notifications.
 notify = ["dep:zbus"]
 # Центр уведомлений: история пропущенного, «не беспокоить» по расписанию.
@@ -151,6 +160,11 @@ lock-fake-auth = ["lock"]
 # Появление «построением»: знак, линии к опорам, части вслед за ними
 # (`[appear]` и `[construct]` темы).
 construct = []
+# Значки SVG из темы значков. Без неё у программ — только PNG или
+# алхимические знаки.
+svg-icons = ["dep:usvg"]
+# Диктор и другие помощники (AT-SPI через AccessKit).
+accessibility = ["dep:accesskit_unix"]
 # Уведомление об ошибке в файле настроек (иначе — только журнал).
 config-notify = ["dep:zbus"]
 

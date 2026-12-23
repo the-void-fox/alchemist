@@ -54,15 +54,14 @@
 | Крейт | Что | Сейчас | Нужно |
 |---|---|---|---|
 | alchemist | Анимации | ключ `[animations.default] enabled` | плагин (строка выше) или фича `animations` |
-| mercurius | История запусков лаунчера | ключ `history` | фича `launcher-history` |
-| mercurius | «Не беспокоить» (`dnd.rs`) | собирается всегда | под фичи `bar-dnd` и `notify` |
-| mercurius | AccessKit | всегда | фича `accessibility` |
-| mercurius | SVG-значки (usvg) | всегда | фича `svg-icons` |
-| mercurius | Рисованные обои «знак» | ключ `kind` | фича `wallpaper-art`, картинка — без неё |
 
 Сделаны (#24): screencopy (и `[permissions] screencopy`), presentation,
 syncobj, cursor-shape, pointer-extras, data-control, ipc (и `[ipc] enabled`),
 tabs, `[config] watch`, `[session] systemd`.
+Сделаны (#25), Mercurius: launcher-history, accessibility, svg-icons,
+wallpaper-art. Строка про «Не беспокоить» была ошибкой: `dnd.rs` — это
+перетаскивание (drag-and-drop) в библиотеке, а сам режим уже под `bar-dnd`
+и `notify`.
 
 ## 1. Окна и макеты
 

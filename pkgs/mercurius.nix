@@ -5,6 +5,9 @@
   fontconfig,
   libxkbcommon,
   pam,
+  # Что собрать: null — всё, список — только эти cargo-фичи (их перечень с
+  # пояснениями — в crates/mercurius/Cargo.toml).
+  features ? null,
 }:
 
 rustPlatform.buildRustPackage {
@@ -30,6 +33,8 @@ rustPlatform.buildRustPackage {
     "--package"
     "mercurius"
   ];
+  buildNoDefaultFeatures = features != null;
+  buildFeatures = lib.optionals (features != null) features;
 
   # Ярлык «Настройки»: лаунчер находит его среди программ. Службой
   # приложение не запускается — только по щелчку.

@@ -43,7 +43,7 @@ mod power;
 mod secret;
 #[cfg(feature = "settings")]
 mod settings;
-#[cfg(any(feature = "wallpaper", feature = "lock"))]
+#[cfg(any(feature = "wallpaper-art", feature = "lock"))]
 mod sign;
 #[cfg(feature = "wallpaper")]
 mod wallpaper;

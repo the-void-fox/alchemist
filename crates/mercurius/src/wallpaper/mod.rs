@@ -6,7 +6,9 @@
 //! кадров в секунду, и перерисовывается только круг. Или картинка PNG, или
 //! просто цвет бумаги темы. Любой монитор можно настроить отдельно.
 
+#[cfg(feature = "wallpaper-art")]
 mod art;
+mod picture;
 
 use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
@@ -23,8 +25,20 @@ use serde::Deserialize;
 use tracing::{info, warn};
 use vello_cpu::Pixmap;
 
-use self::art::{Art, Fit, Kind, SignParts, Style};
-use crate::{clock, sign::SignChoice};
+use self::picture::{Fit, Picture};
+use crate::clock;
+#[cfg(feature = "wallpaper-art")]
+use {
+    self::art::{Art, SignParts, Sketch, Style},
+    crate::sign::SignChoice,
+};
+
+/// Без рисунка его ключи только разбираются: конфиг не должен стать
+/// ошибочным.
+#[cfg(not(feature = "wallpaper-art"))]
+type Style = serde::de::IgnoredAny;
+#[cfg(not(feature = "wallpaper-art"))]
+type SignChoice = serde::de::IgnoredAny;
 
 const BUILTIN: &str = include_str!("../../wallpaper.toml");
 
@@ -35,6 +49,7 @@ const DAY: u64 = 2 << 32;
 
 /// На сколько пикселей самое большее сдвигается рисунок за кадр: меньше
 /// трети пикселя глаз со сглаживанием видит как плавное движение.
+#[cfg(feature = "wallpaper-art")]
 const STEP: f64 = 0.3;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -58,6 +73,7 @@ enum Mode {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
+#[cfg_attr(not(feature = "wallpaper-art"), allow(dead_code))]
 struct ArtConfig {
     seed: u64,
     style: Style,
@@ -87,6 +103,7 @@ struct ImageConfig {
 /// Свои настройки монитора: чего нет — как у всех.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
+#[cfg_attr(not(feature = "wallpaper-art"), allow(dead_code))]
 struct OutputConfig {
     kind: Option<Mode>,
     seed: Option<u64>,
@@ -105,10 +122,25 @@ struct OutputConfig {
     dim: Option<f64>,
 }
 
+/// Что на мониторе.
+enum Face {
+    #[cfg(feature = "wallpaper-art")]
+    Art(Sketch),
+    Image(Picture),
+}
+
+/// Монитор и его поверхность.
+struct Place {
+    output: String,
+    surface: SurfaceId,
+    /// Рисунок: он движется, картинка и цвет — нет.
+    moves: bool,
+}
+
 struct Wallpaper {
     config: Config,
     layers: Layers,
-    surfaces: Vec<(String, SurfaceId)>,
+    places: Vec<Place>,
     /// Картинки по пути (и серые ли): на двух мониторах одна — читается раз.
     images: HashMap<(String, bool), Option<Arc<Pixmap>>>,
     /// Какой день нарисован (для seed = 0).
@@ -128,7 +160,7 @@ pub fn main(args: &[String], theme_path: Option<PathBuf>) -> Result<()> {
     let wallpaper = Wallpaper {
         config,
         layers,
-        surfaces: Vec::new(),
+        places: Vec::new(),
         images: HashMap::new(),
         day: (0, 0, 0),
         frames: 0,
@@ -160,6 +192,7 @@ fn load_png(path: &str, gray: bool) -> Result<Pixmap> {
     Ok(pixmap)
 }
 
+#[cfg(feature = "wallpaper-art")]
 /// FNV-1a: из имени монитора — число, чтобы рисунки мониторов различались,
 /// но каждый день на том же мониторе были те же.
 fn name_hash(name: &str) -> u64 {
@@ -178,11 +211,7 @@ impl Wallpaper {
         self.config.outputs.get(name).cloned().unwrap_or_default()
     }
 
-    fn mode(&self, name: &str) -> Mode {
-        self.output(name).kind.unwrap_or(self.config.kind)
-    }
-
-    fn kind(&mut self, name: &str) -> Option<Kind> {
+    fn face(&mut self, name: &str) -> Option<Face> {
         let o = self.output(name);
         let c = &self.config;
         match o.kind.unwrap_or(c.kind) {
@@ -193,13 +222,24 @@ impl Wallpaper {
                 let fit = o.fit.unwrap_or(c.image.fit);
                 let dim = o.dim.unwrap_or(c.image.dim).clamp(0.0, 1.0);
                 if path.is_empty() {
-                    warn!("обои на {name}: kind = \"image\", а путь пуст — рисую art");
+                    warn!("обои на {name}: kind = \"image\", а путь пуст");
                 } else if let Some(pixmap) = self.image(&path, gray) {
-                    return Some(Kind::Image { pixmap, fit, dim });
+                    return Some(Face::Image(Picture { pixmap, fit, dim }));
                 }
             }
             Mode::Art => {}
         }
+        #[cfg(feature = "wallpaper-art")]
+        return Some(Face::Art(self.sketch(name, &o)));
+        #[cfg(not(feature = "wallpaper-art"))]
+        {
+            warn!("обои на {name}: рисунка нет в сборке (wallpaper-art) — просто цвет");
+            None
+        }
+    }
+
+    #[cfg(feature = "wallpaper-art")]
+    fn sketch(&self, name: &str, o: &OutputConfig) -> Sketch {
         let c = &self.config;
         let (year, month, day) = self.day;
         let seed = match (o.seed, c.art.seed) {
@@ -213,7 +253,7 @@ impl Wallpaper {
         } else {
             seed
         };
-        Some(Kind::Art {
+        Sketch {
             seed,
             style: o.style.unwrap_or(c.art.style),
             position: o.position.unwrap_or(c.art.position),
@@ -227,7 +267,7 @@ impl Wallpaper {
                 margin_note: o.margin_note.unwrap_or(c.art.margin_note),
             },
             date: art::roman_date(day, month, year),
-        })
+        }
     }
 
     fn image(&mut self, path: &str, gray: bool) -> Option<Arc<Pixmap>> {
@@ -236,7 +276,7 @@ impl Wallpaper {
             .or_insert_with(|| match load_png(path, gray) {
                 Ok(pixmap) => Some(Arc::new(pixmap)),
                 Err(e) => {
-                    warn!("{e:#} — рисую art");
+                    warn!("{e:#}");
                     None
                 }
             })
@@ -244,43 +284,53 @@ impl Wallpaper {
     }
 
     fn animated(&self) -> bool {
-        self.config.art.animate
-            && self
-                .surfaces
-                .iter()
-                .any(|(name, _)| self.mode(name) != Mode::Plain)
+        self.config.art.animate && self.places.iter().any(|p| p.moves)
     }
 
-    fn build(&mut self, shell: &Shell, name: &str) -> Ui {
+    /// Обои монитора и движутся ли они.
+    fn build(&mut self, shell: &Shell, name: &str) -> (Ui, bool) {
         let mut ui =
             Ui::new(shell.theme().clone(), "Обои").root(Group::column().padding(0.0).gap(0.0));
-        if let Some(kind) = self.kind(name) {
-            let mut art = Art::new("art", kind);
-            art.clock = self.config.art.animate.then(|| shell.now());
-            ui.push(art);
-        }
-        ui
+        let moves = match self.face(name) {
+            #[cfg(feature = "wallpaper-art")]
+            Some(Face::Art(sketch)) => {
+                let mut art = Art::new("art", sketch);
+                art.clock = self.config.art.animate.then(|| shell.now());
+                ui.push(art);
+                true
+            }
+            Some(Face::Image(picture)) => {
+                ui.push(picture);
+                false
+            }
+            None => false,
+        };
+        (ui, moves)
     }
 
     fn sync(&mut self, shell: &mut Shell) {
         let outputs: Vec<String> = shell.outputs().into_iter().map(|o| o.name).collect();
-        self.surfaces.retain(|(name, id)| {
-            let keep = outputs.contains(name);
+        self.places.retain(|p| {
+            let keep = outputs.contains(&p.output);
             if !keep {
-                shell.close(*id);
+                shell.close(p.surface);
             }
             keep
         });
         for name in outputs {
-            if self.surfaces.iter().any(|(n, _)| *n == name) {
+            if self.places.iter().any(|p| p.output == name) {
                 continue;
             }
-            let ui = self.build(shell, &name);
+            let (ui, moves) = self.build(shell, &name);
             let spec = LayerSpec::wallpaper("mercurius-wallpaper").on(Some(name.clone()));
             match shell.open(Spec::Layer(spec), ui) {
-                Ok(id) => {
+                Ok(surface) => {
                     info!("обои на {name}");
-                    self.surfaces.push((name, id));
+                    self.places.push(Place {
+                        output: name,
+                        surface,
+                        moves,
+                    });
                 }
                 Err(e) => warn!("обои на {name}: {e:#}"),
             }
@@ -288,8 +338,8 @@ impl Wallpaper {
     }
 
     fn rebuild(&mut self, shell: &mut Shell) {
-        for (_, id) in self.surfaces.drain(..) {
-            shell.close(id);
+        for place in self.places.drain(..) {
+            shell.close(place.surface);
         }
         self.images.clear();
         self.sync(shell);
@@ -301,28 +351,24 @@ impl Wallpaper {
         }
     }
 
+    #[cfg(feature = "wallpaper-art")]
     /// Перерисовать круги и завести следующий кадр: через столько, чтобы
     /// самая быстрая точка сдвинулась на [`STEP`] пикселя.
     fn frame(&mut self, shell: &mut Shell) {
         let mut fastest: f64 = 0.0;
-        for (_, id) in &self.surfaces {
+        for id in self.places.iter().filter(|p| p.moves).map(|p| p.surface) {
             let motion = shell
-                .peek(*id)
+                .peek(id)
                 .and_then(|ui| ui.get_mut::<Art>("art"))
                 .and_then(|art| art.motion());
             match motion {
                 Some((disc, speed)) => {
                     fastest = fastest.max(speed);
-                    shell.redraw_region(*id, disc);
+                    shell.redraw_region(id, disc);
                 }
-                // Картинка неподвижна; рисунок, ещё ни разу не
-                // нарисованный, — целиком.
+                // Ещё ни разу не нарисован — целиком.
                 None => {
-                    if let Some(ui) = shell.peek(*id)
-                        && ui.get_mut::<Art>("art").is_some_and(|a| a.clock.is_some())
-                    {
-                        let _ = shell.ui(*id);
-                    }
+                    let _ = shell.ui(id);
                 }
             }
         }
@@ -356,23 +402,25 @@ impl Program for Wallpaper {
 
     fn closed(&mut self, shell: &mut Shell, surface: SurfaceId) {
         shell.close(surface);
-        self.surfaces.retain(|(_, id)| *id != surface);
+        self.places.retain(|p| p.surface != surface);
     }
 
     fn timer(&mut self, shell: &mut Shell, token: u64) {
+        #[cfg(feature = "wallpaper-art")]
         if token == FRAME | self.frames {
             self.frame(shell);
-        } else if token == DAY {
+            return;
+        }
+        if token == DAY {
             let today = Self::today();
             if today != self.day {
                 self.day = today;
-                let names: Vec<(String, SurfaceId)> = self.surfaces.clone();
-                for (name, id) in names {
-                    let Some(kind) = self.kind(&name) else {
-                        continue;
-                    };
-                    if let Some(art) = shell.ui(id).and_then(|ui| ui.get_mut::<Art>("art")) {
-                        art.set_kind(kind);
+                #[cfg(feature = "wallpaper-art")]
+                for place in self.places.iter().filter(|p| p.moves) {
+                    let sketch = self.sketch(&place.output, &self.output(&place.output));
+                    let ui = shell.ui(place.surface);
+                    if let Some(art) = ui.and_then(|ui| ui.get_mut::<Art>("art")) {
+                        art.set_sketch(sketch);
                     }
                 }
             }
@@ -400,6 +448,7 @@ impl Program for Wallpaper {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "wallpaper-art")]
     #[test]
     fn builtin_config_parses() {
         let config: Config = Layers::with_user(BUILTIN, PathBuf::from("/nonexistent"))
@@ -415,6 +464,7 @@ mod tests {
         assert!(config.art.grain && config.art.margin_note);
     }
 
+    #[cfg(feature = "wallpaper-art")]
     #[test]
     fn sign_keys_per_output() {
         let user = std::env::temp_dir().join(format!("mercurius-wps-{}.toml", std::process::id()));
@@ -435,6 +485,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "wallpaper-art")]
     #[test]
     fn outputs_differ_unless_asked() {
         assert_ne!(name_hash("DP-1"), name_hash("HDMI-A-1"));
@@ -449,18 +500,18 @@ mod tests {
         let mut w = Wallpaper {
             config,
             layers: Layers::with_user(BUILTIN, PathBuf::from("/nonexistent")),
-            surfaces: Vec::new(),
+            places: Vec::new(),
             images: HashMap::new(),
             day: (2026, 12, 15),
             frames: 0,
         };
-        assert!(w.kind("DP-1").is_none());
-        let Some(Kind::Art { seed, style, .. }) = w.kind("HDMI-A-1") else {
+        assert!(w.face("DP-1").is_none());
+        let Some(Face::Art(Sketch { seed, style, .. })) = w.face("HDMI-A-1") else {
             panic!()
         };
         assert_eq!((seed, style), (5, Style::Orrery));
-        let (Some(Kind::Art { seed: a, .. }), Some(Kind::Art { seed: b, .. })) =
-            (w.kind("DP-2"), w.kind("DP-3"))
+        let (Some(Face::Art(Sketch { seed: a, .. })), Some(Face::Art(Sketch { seed: b, .. }))) =
+            (w.face("DP-2"), w.face("DP-3"))
         else {
             panic!()
         };

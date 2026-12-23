@@ -24,6 +24,11 @@
 //! монитор, клавиатура и мышь — только им. Отпирает только
 //! [`Shell::unlock_session`]: программа упала — сеанс остаётся запертым.
 
+#[cfg(feature = "accessibility")]
+mod access;
+#[cfg(not(feature = "accessibility"))]
+#[path = "access_off.rs"]
+mod access;
 mod dnd;
 mod keys;
 
@@ -32,7 +37,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use accesskit::{ActionHandler, ActionRequest, ActivationHandler, DeactivationHandler, TreeUpdate};
 use anyhow::{Context, Result};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData, Region},
@@ -510,11 +514,6 @@ impl Surface {
     }
 }
 
-enum Access {
-    Activate,
-    Action(ActionRequest),
-}
-
 /// Одна поверхность: её виджеты и всё, что нужно, чтобы их рисовать.
 struct View {
     id: SurfaceId,
@@ -546,7 +545,7 @@ struct View {
     scratch: Vec<u8>,
     /// Диктору — новое дерево, когда дойдут руки.
     access_stale: bool,
-    access: accesskit_unix::Adapter,
+    access: access::Access,
     /// Отступы слоя от краёв; у окон их нет.
     margin: Option<Margin>,
     /// От какой поверхности всплыла.
@@ -681,7 +680,7 @@ pub struct Shell {
     theme: Theme,
     /// Откуда тема, если программа меняет её на ходу.
     theme_source: Option<ThemeSource>,
-    access_tx: channel::Sender<(SurfaceId, Access)>,
+    access_tx: access::Requests,
     messages: Sender,
     program: Option<Box<dyn Program>>,
     exit: bool,
@@ -726,15 +725,7 @@ pub fn run(program: impl Program, theme: Theme, source: Option<ThemeSource>) -> 
         wl_shm::Format::Argb8888
     };
 
-    let (access_tx, access_rx) = channel::channel::<(SurfaceId, Access)>();
-    event_loop
-        .handle()
-        .insert_source(access_rx, |event, _, shell| {
-            if let channel::Event::Msg((id, message)) = event {
-                shell.on_access(id, message);
-            }
-        })
-        .map_err(|e| loop_err(&e))?;
+    let access_tx = access::listen(&event_loop.handle())?;
 
     let (messages, messages_rx) = channel::channel::<Box<dyn Any + Send>>();
     event_loop
@@ -1136,11 +1127,7 @@ impl Shell {
             Some(p) => (p.width, p.height, Some(p.parent), p.shadow as i32, p.grab),
             None => (width, height, None, 0, false),
         };
-        let access = accesskit_unix::Adapter::new(
-            Activation(self.access_tx.clone(), id),
-            Actions(self.access_tx.clone(), id),
-            Deactivation,
-        );
+        let access = access::Access::new(&self.access_tx, id);
         self.views.push(View {
             id,
             surface,
@@ -1589,7 +1576,7 @@ impl Shell {
             if view.access_stale {
                 view.access_stale = false;
                 let ui = &mut view.ui;
-                view.access.update_if_active(|| ui.access_tree(now));
+                view.access.update(|| ui.access_tree(now));
             }
             if view.wants_frame() && !view.frame_pending {
                 self.draw(i);
@@ -1887,44 +1874,6 @@ impl Shell {
                 .map(|m| m.get_data_device(qh, seat));
         }
     }
-
-    fn on_access(&mut self, id: SurfaceId, message: Access) {
-        let now = self.now();
-        let Some(view) = self.view_mut(id) else {
-            return;
-        };
-        match message {
-            Access::Activate => view.access_stale = true,
-            Access::Action(request) => {
-                let responses: Vec<_> = view.ui.access_action(&request, now).into_iter().collect();
-                view.dirty = true;
-                self.handle(id, responses);
-            }
-        }
-    }
-}
-
-// Дерево доступности строится в потоке программы: AccessKit зовёт эти
-// обработчики из своего, они только передают просьбу.
-struct Activation(channel::Sender<(SurfaceId, Access)>, SurfaceId);
-struct Actions(channel::Sender<(SurfaceId, Access)>, SurfaceId);
-struct Deactivation;
-
-impl ActivationHandler for Activation {
-    fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
-        let _ = self.0.send((self.1, Access::Activate));
-        None
-    }
-}
-
-impl ActionHandler for Actions {
-    fn do_action(&mut self, request: ActionRequest) {
-        let _ = self.0.send((self.1, Access::Action(request)));
-    }
-}
-
-impl DeactivationHandler for Deactivation {
-    fn deactivate_accessibility(&mut self) {}
 }
 
 impl CompositorHandler for Shell {
