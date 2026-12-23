@@ -19,9 +19,20 @@ let
 
   # Громкость в процентах или «muted» — для условия на кнопке.
   volume = "wpctl get-volume @DEFAULT_AUDIO_SINK@ | awk '{ if ($3) print \"muted\"; else print int($2 * 100) }'";
+  sal = import ../system/sal/lib.nix { inherit lib; };
 in
 {
-  imports = [ inputs.voidpanel.nixosModules.default ];
+  imports = [
+    inputs.voidpanel.nixosModules.default
+    (sal.system "оборудование" [
+      {
+        option = "hardware.voidpanel.enable";
+        name = "Стрим-панель";
+        help = "Драйвер VoidPanel для Mad Dog GK150K";
+        kind = "toggle";
+      }
+    ])
+  ];
 
   options.custom.hardware.voidpanel = {
     enable = lib.mkEnableOption "VoidPanel (стрим-панель)";

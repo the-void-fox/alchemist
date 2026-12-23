@@ -9,10 +9,8 @@
 let
   cfg = config.custom.apps.dev;
   opts = import ./options.nix { inherit lib; };
-in
-{
-  options.custom.apps.dev = {
-    enable = opts.category "разработку: Rust, редакторы, Redot, Podman";
+  sal = import ../system/sal/lib.nix { inherit lib; };
+  programs = {
     direnv.enable = opts.item "direnv и nix-direnv";
     podman.enable = opts.item "Podman и совместимость с Docker";
     rust.enable = opts.item "rustup";
@@ -29,6 +27,21 @@ in
     assetripper.enable = opts.item "AssetRipper";
     pods.enable = opts.item "Pods (Flatpak)";
     learn6502.enable = opts.item "Learn6502 (Flatpak)";
+  };
+in
+{
+  imports = [
+    # Podman не выносится: его сокет работает от root.
+    (sal.system "программы · разработка" (
+      opts.knobs "apps.dev" (removeAttrs programs [ "podman" ]) {
+        redot.name = "Redot";
+        redot-mcp = { name = "Redot с MCP"; help = "из исходников, тяжёлая сборка"; };
+      }
+    ))
+  ];
+
+  options.custom.apps.dev = lib.recursiveUpdate programs {
+    enable = opts.category "разработку: Rust, редакторы, Redot, Podman";
   };
 
   config = lib.mkMerge [

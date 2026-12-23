@@ -9,14 +9,24 @@
 let
   cfg = config.custom.apps.social;
   opts = import ./options.nix { inherit lib; };
-in
-{
-  options.custom.apps.social = {
-    enable = opts.category "мессенджеры и удалённый доступ";
+  sal = import ../system/sal/lib.nix { inherit lib; };
+  programs = {
     ayugram.enable = opts.item "AyuGram";
     void-connect.enable = opts.item "VoidConnect и его LAN-порты";
     vesktop.enable = opts.item "Vesktop (Discord, Flatpak)";
     rustdesk.enable = opts.item "RustDesk (Flatpak)";
+  };
+in
+{
+  imports = [
+    # Не выносятся: VoidConnect открывает порты, RustDesk — удалённый доступ.
+    (sal.system "программы · связь" (
+      opts.knobs "apps.social" (removeAttrs programs [ "void-connect" "rustdesk" ]) { }
+    ))
+  ];
+
+  options.custom.apps.social = lib.recursiveUpdate programs {
+    enable = opts.category "мессенджеры и удалённый доступ";
   };
 
   config = lib.mkIf cfg.enable {

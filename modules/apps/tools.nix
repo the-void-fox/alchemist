@@ -9,34 +9,8 @@
 let
   cfg = config.custom.apps.tools;
   opts = import ./options.nix { inherit lib; };
-  terminal = lib.getExe config.custom.apps.terminal.package;
-  micro = pkgs.micro.overrideAttrs (old: {
-    postInstall = (old.postInstall or "") + ''
-      substituteInPlace $out/share/applications/micro.desktop \
-        --replace-fail "Exec=micro %F" "Exec=${terminal} -e micro %F" \
-        --replace-fail "Terminal=true" "Terminal=false"
-    '';
-  });
-  core = {
-    micro = micro;
-    bat = pkgs.bat;
-    cyme = pkgs.cyme;
-    doggo = pkgs.doggo;
-    duf = pkgs.duf;
-    eza = pkgs.eza;
-    fd = pkgs.fd;
-    procs = pkgs.procs;
-    xcp = pkgs.xcp;
-    fastfetch = pkgs.fastfetch;
-    glib = pkgs.glib;
-    htop = pkgs.htop;
-    ripgrep = pkgs.ripgrep;
-    tree = pkgs.tree;
-  };
-in
-{
-  options.custom.apps.tools = {
-    enable = opts.category "дополнительные утилиты и приложения";
+  sal = import ../system/sal/lib.nix { inherit lib; };
+  programs = {
     micro.enable = opts.item "Micro (редактор по умолчанию)";
     bat.enable = opts.item "bat";
     cyme.enable = opts.item "cyme";
@@ -65,6 +39,42 @@ in
     wtype.enable = opts.item "wtype";
     xdotool.enable = opts.item "xdotool";
     dialect.enable = opts.item "Dialect (Flatpak)";
+  };
+  terminal = lib.getExe config.custom.apps.terminal.package;
+  micro = pkgs.micro.overrideAttrs (old: {
+    postInstall = (old.postInstall or "") + ''
+      substituteInPlace $out/share/applications/micro.desktop \
+        --replace-fail "Exec=micro %F" "Exec=${terminal} -e micro %F" \
+        --replace-fail "Terminal=true" "Terminal=false"
+    '';
+  });
+  core = {
+    micro = micro;
+    bat = pkgs.bat;
+    cyme = pkgs.cyme;
+    doggo = pkgs.doggo;
+    duf = pkgs.duf;
+    eza = pkgs.eza;
+    fd = pkgs.fd;
+    procs = pkgs.procs;
+    xcp = pkgs.xcp;
+    fastfetch = pkgs.fastfetch;
+    glib = pkgs.glib;
+    htop = pkgs.htop;
+    ripgrep = pkgs.ripgrep;
+    tree = pkgs.tree;
+  };
+in
+{
+  imports = [
+    # XMRig (майнер) не выносится.
+    (sal.system "программы · утилиты" (
+      opts.knobs "apps.tools" (removeAttrs programs [ "xmrig" ]) { }
+    ))
+  ];
+
+  options.custom.apps.tools = lib.recursiveUpdate programs {
+    enable = opts.category "дополнительные утилиты и приложения";
   };
 
   config = lib.mkMerge [

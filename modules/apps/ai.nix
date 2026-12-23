@@ -9,10 +9,8 @@
 let
   cfg = config.custom.apps.ai;
   opts = import ./options.nix { inherit lib; };
-in
-{
-  options.custom.apps.ai = {
-    enable = opts.category "нейросети: локальные модели и клиенты";
+  sal = import ../system/sal/lib.nix { inherit lib; };
+  programs = {
     ollama.enable = opts.item "службу Ollama";
     ollama.package = lib.mkOption {
       type = lib.types.package;
@@ -27,6 +25,19 @@ in
     koboldcpp.enable = opts.item "KoboldCpp";
     lmstudio.enable = opts.item "LM Studio";
     simplexity.enable = opts.item "клиент Perplexity (Flatpak)";
+  };
+in
+{
+  imports = [
+    (sal.system "программы · нейросети" (
+      opts.knobs "apps.ai" programs {
+        ollama = { name = "Ollama"; help = "служба для локальных моделей"; };
+      }
+    ))
+  ];
+
+  options.custom.apps.ai = lib.recursiveUpdate programs {
+    enable = opts.category "нейросети: локальные модели и клиенты";
   };
 
   config = lib.mkIf cfg.enable {

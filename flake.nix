@@ -235,7 +235,11 @@
             alchemistLocks = builtins.fromJSON cfg.environment.etc."sal/alchemist.locks.json".text;
             knobs = lib.listToAttrs (map (k: lib.nameValuePair k.key k) (builtins.fromJSON cfg.environment.etc."sal/system.json".text));
             systemLocks = builtins.fromJSON cfg.environment.etc."sal/system.locks.json".text;
+            # Всё, что включается из настроек, — разом: файл Соли пишет любая
+            # программа, и открыть порт или завести службу root он не должен.
+            exposed = import ./tests/sal/exposed.nix { inherit lib example; };
           in
+          assert exposed == { ports = [ ]; services = [ "ollama" ]; sockets = [ ]; wrappers = [ "gamemoded" ]; };
           assert theme.colors.accent == "#7aa2f7";
           assert theme.font.size == 14;
           assert !theme.motion.default.enabled;
@@ -264,7 +268,14 @@
           assert knobs."shell.theme".active == "nixi" && knobs."shell.theme".default == "minimal";
           assert knobs."shell.theme".config == null;
           assert knobs."today.autostart".config == "problems";
-          assert systemLocks == { today.autostart = "flake.nix"; };
+          assert systemLocks == {
+            apps.appimage.enable = "configuration.example.nix";
+            today.autostart = "flake.nix";
+          };
+          assert cfg.custom.apps.tools.enable && !cfg.custom.apps.tools.htop.enable;
+          assert knobs."apps.tools.enable".active && !knobs."apps.tools.enable".default;
+          assert cfg.custom.apps.files.syncthing.enable;
+          assert !(knobs ? "apps.files.syncthing.enable" || knobs ? "apps.social.enable");
           assert cfg.custom.security.usbguard.enable == example.config.custom.security.usbguard.enable;
           pkgs.runCommand "alchemist-sal-eval" { } "touch $out";
         vm = import ./tests/vm.nix { inherit inputs pkgs; };

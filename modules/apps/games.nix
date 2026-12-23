@@ -9,6 +9,30 @@
 let
   cfg = config.custom.apps.games;
   opts = import ./options.nix { inherit lib; };
+  sal = import ../system/sal/lib.nix { inherit lib; };
+  programs = {
+    steam.enable = opts.item "Steam";
+    gamemode.enable = opts.item "GameMode";
+    gamescope.enable = opts.item "Gamescope";
+    mangohud.enable = opts.item "MangoHud";
+    wine.enable = opts.item "Wine";
+    winetricks.enable = opts.item "Winetricks";
+    dotnet.enable = opts.item ".NET Runtime 10";
+    umu.enable = opts.item "umu-launcher и 32-битную графику";
+    prismlauncher.enable = opts.item "Prism Launcher";
+    beyond-all-reason.enable = opts.item "Beyond All Reason";
+    hydra.enable = opts.item "Hydra Launcher";
+    protonup.enable = opts.item "ProtonUp-Qt";
+    steamcmd.enable = opts.item "SteamCMD";
+    scanmem.enable = opts.item "scanmem";
+    radmin-vpn.enable = opts.item "Radmin VPN";
+    rust-rim.enable = opts.item "Rust Rim";
+    rimsort.enable = opts.item "RimSort";
+    bottles.enable = opts.item "Bottles (Flatpak)";
+    portproton.enable = opts.item "PortProton (Flatpak)";
+    spider.enable = opts.item "пасьянс «Паук» (Flatpak)";
+    sunshine.enable = opts.optional "Sunshine (стриминг, только внутри тайлнета)";
+  };
   dotnet = pkgs.dotnetCorePackages.runtime_10_0;
   umu = pkgs.umu-launcher.override {
     extraPkgs = pkgs: with pkgs.pkgsi686Linux; [
@@ -31,29 +55,17 @@ let
   };
 in
 {
-  options.custom.apps.games = {
+  imports = [
+    # Не выносятся: Sunshine (служба и порты), Radmin VPN.
+    (sal.system "программы · игры" (
+      opts.knobs "apps.games" (removeAttrs programs [ "radmin-vpn" "sunshine" ]) {
+        umu = { name = "umu-launcher"; help = "с 32-битной графикой"; };
+      }
+    ))
+  ];
+
+  options.custom.apps.games = lib.recursiveUpdate programs {
     enable = opts.category "игры: Steam, Wine, Proton, лаунчеры";
-    steam.enable = opts.item "Steam";
-    gamemode.enable = opts.item "GameMode";
-    gamescope.enable = opts.item "Gamescope";
-    mangohud.enable = opts.item "MangoHud";
-    wine.enable = opts.item "Wine";
-    winetricks.enable = opts.item "Winetricks";
-    dotnet.enable = opts.item ".NET Runtime 10";
-    umu.enable = opts.item "umu-launcher и 32-битную графику";
-    prismlauncher.enable = opts.item "Prism Launcher";
-    beyond-all-reason.enable = opts.item "Beyond All Reason";
-    hydra.enable = opts.item "Hydra Launcher";
-    protonup.enable = opts.item "ProtonUp-Qt";
-    steamcmd.enable = opts.item "SteamCMD";
-    scanmem.enable = opts.item "scanmem";
-    radmin-vpn.enable = opts.item "Radmin VPN";
-    rust-rim.enable = opts.item "Rust Rim";
-    rimsort.enable = opts.item "RimSort";
-    bottles.enable = opts.item "Bottles (Flatpak)";
-    portproton.enable = opts.item "PortProton (Flatpak)";
-    spider.enable = opts.item "пасьянс «Паук» (Flatpak)";
-    sunshine.enable = opts.optional "Sunshine (стриминг, только внутри тайлнета)";
   };
 
   config = lib.mkIf cfg.enable {
