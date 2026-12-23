@@ -125,15 +125,34 @@ pub fn count(salt: Option<&Value>) -> usize {
     }
 }
 
-impl Settings {
-    fn values_of(&self, owner: Owner) -> Option<&sal::Values> {
+/// Чья Соль.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Store {
+    Mercurius,
+    Alchemist,
+    /// Опции NixOS.
+    System,
+}
+
+impl From<Owner> for Store {
+    fn from(owner: Owner) -> Self {
         match owner {
-            Owner::Alchemist => self.alchemist.as_ref(),
-            Owner::Mercurius => self.values.as_ref(),
+            Owner::Mercurius => Self::Mercurius,
+            Owner::Alchemist => Self::Alchemist,
+        }
+    }
+}
+
+impl Settings {
+    fn values_of(&self, owner: impl Into<Store>) -> Option<&sal::Values> {
+        match owner.into() {
+            Store::Alchemist => self.alchemist.as_ref(),
+            Store::Mercurius => self.values.as_ref(),
+            Store::System => self.system.as_ref(),
         }
     }
 
-    pub(super) fn put_to(&mut self, owner: Owner, key: &str, value: Value) {
+    pub(super) fn put_to(&mut self, owner: impl Into<Store>, key: &str, value: Value) {
         let result = match self.values_of(owner) {
             Some(values) => values.set(key, &value).map_err(|e| e.to_string()),
             None => Err("Соль недоступна".into()),
@@ -144,7 +163,7 @@ impl Settings {
         };
     }
 
-    pub(super) fn forget_in(&mut self, owner: Owner, key: &str) {
+    pub(super) fn forget_in(&mut self, owner: impl Into<Store>, key: &str) {
         let result = match self.values_of(owner) {
             Some(values) => values.forget(key).map(|_| ()).map_err(|e| e.to_string()),
             None => Err("Соль недоступна".into()),
@@ -156,7 +175,7 @@ impl Settings {
         };
     }
 
-    pub(super) fn lock_of(&self, owner: Owner, key: &str) -> Option<String> {
+    pub(super) fn lock_of(&self, owner: impl Into<Store>, key: &str) -> Option<String> {
         self.values_of(owner)?.locked(key).ok().flatten()
     }
 

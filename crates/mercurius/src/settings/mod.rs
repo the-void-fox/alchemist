@@ -120,6 +120,9 @@ struct Settings {
     values: Option<sal::Values>,
     /// Соль Alchemist: туда пишется `plugins`.
     alchemist: Option<sal::Values>,
+    /// Соль опций NixOS и какие из них можно менять.
+    system: Option<sal::Values>,
+    system_knobs: Option<Vec<knobs::KnobInfo>>,
     plugins: Plugins,
     animations: animations::State,
     /// Что ползунок записал последним: чтобы не писать одно и то же.
@@ -167,6 +170,8 @@ struct Snapshot {
     /// Сколько ручек плагинов.
     knobs: usize,
     plugins_lock: Option<String>,
+    /// Соль опций NixOS.
+    system: Option<sal::Value>,
 }
 
 /// Что известно о плагинах Alchemist.
@@ -227,6 +232,10 @@ impl Settings {
             alchemist: sal::Values::open("alchemist")
                 .inspect_err(|e| tracing::warn!("Соль Alchemist: {e}"))
                 .ok(),
+            system: sal::Values::open(sal::SYSTEM)
+                .inspect_err(|e| tracing::warn!("Соль системы: {e}"))
+                .ok(),
+            system_knobs: knobs::system(),
             plugins: Plugins::Idle,
             animations: animations::State::default(),
             slid: HashMap::new(),
@@ -270,6 +279,7 @@ impl Settings {
             windows,
             wish: alchemist.and_then(|v| v.get::<Vec<String>>("plugins").ok().flatten()),
             plugins_lock: alchemist.and_then(|v| v.locked("plugins").ok().flatten()),
+            system: self.system.as_ref().and_then(|v| v.unlocked().ok()),
         }
     }
 
@@ -404,6 +414,9 @@ impl Settings {
                 if section == Section::Plugins {
                     count += snap.knobs;
                 }
+                if section == Section::System {
+                    count += animations::count(snap.system.as_ref());
+                }
                 ui.push(NavItem::new(
                     &format!("nav:{}", section.id()),
                     section.glyph(),
@@ -437,7 +450,12 @@ impl Settings {
                 "salt-count",
                 &format!(
                     "◆ {} в Соли",
-                    choices(snap.salt.total() + snap.window_motions + snap.knobs)
+                    choices(
+                        snap.salt.total()
+                            + snap.window_motions
+                            + snap.knobs
+                            + animations::count(snap.system.as_ref())
+                    )
                 ),
             )
             .style(TextStyle::LABEL),
@@ -476,7 +494,8 @@ impl Settings {
             ("Поиск", format!("найдено: {}", found.len()), false)
         } else {
             let section = self.section;
-            let reset = !section.roots().is_empty() || section == Section::Plugins;
+            let reset = !section.roots().is_empty()
+                || matches!(section, Section::Plugins | Section::System);
             (section.title(), section.subtitle().to_owned(), reset)
         };
         let title = Label::new("title", title)
@@ -525,6 +544,7 @@ impl Settings {
                 Section::Bar => self.modules_view(ui, snap),
                 Section::Animations => self.animations_view(ui, snap),
                 Section::Plugins => self.plugins_view(ui, snap),
+                Section::System => self.system_view(ui, snap),
                 _ => {}
             }
         }
@@ -552,7 +572,11 @@ impl Settings {
         });
         ui.push(tag(
             "legend-save",
-            "кнопки «Сохранить» нет · всё применяется сразу",
+            if self.section == Section::System {
+                "«ждёт rebuild» — выбор записан, в систему попадёт со следующей сборкой"
+            } else {
+                "кнопки «Сохранить» нет · всё применяется сразу"
+            },
         ));
     }
 
@@ -997,7 +1021,7 @@ impl Settings {
         ui.separator();
         if open && p.enabled {
             let inside = Group::column().shrinkable().inset(20.0, 0.0).gap(0.0);
-            ui.group(inside, |ui| self.knobs_view(ui, snap, p));
+            ui.group(inside, |ui| self.knobs_view(ui, snap, &p.name, &p.knobs));
         }
     }
 
@@ -1115,11 +1139,11 @@ impl Settings {
         });
     }
 
-    /// Что лежит в Соли обеих программ, строками для configuration.nix.
+    /// Что лежит в Соли обеих программ и системы, строками для configuration.nix.
     fn frozen(&self) -> Result<String, String> {
         let mut out = String::new();
         let values = self.values.as_ref().ok_or("Соль недоступна")?;
-        for values in [Some(values), self.alchemist.as_ref()]
+        for values in [Some(values), self.alchemist.as_ref(), self.system.as_ref()]
             .into_iter()
             .flatten()
         {
@@ -1185,6 +1209,9 @@ impl Settings {
     }
 
     fn reset_section(&mut self) {
+        if self.section == Section::System {
+            return self.forget_system();
+        }
         for root in self.section.roots() {
             self.forget(&sal::key(&[root]));
         }
@@ -1356,7 +1383,10 @@ impl Program for Settings {
                 return;
             }
         }
-        for values in [&self.values, &self.alchemist].into_iter().flatten() {
+        for values in [&self.values, &self.alchemist, &self.system]
+            .into_iter()
+            .flatten()
+        {
             if let Ok(watch) = values.watch() {
                 shell.watch(watch, SYNC);
             }
@@ -1561,6 +1591,7 @@ mod tests {
         let mut settings = Settings::new(None);
         settings.values = None;
         settings.alchemist = None;
+        settings.system = None;
         let root = Group::row().gap(0.0).padding(0.0).align(Align::Stretch);
         let mut ui = Ui::new(Theme::default(), "test").root(root);
         ui.resize(width, height);
@@ -1594,6 +1625,7 @@ mod tests {
         let mut settings = Settings::new(None);
         settings.values = None;
         settings.alchemist = None;
+        settings.system = None;
         settings.section = Section::Bar;
         let root = Group::row().gap(0.0).padding(0.0).align(Align::Stretch);
         let mut ui = Ui::new(Theme::default(), "test").root(root);
@@ -1637,6 +1669,7 @@ mod tests {
         let mut settings = Settings::new(None);
         settings.values = None;
         settings.alchemist = None;
+        settings.system = None;
         let root = Group::row().gap(0.0).padding(0.0).align(Align::Stretch);
         let mut ui = Ui::new(Theme::default(), "test").root(root);
         settings.populate(&mut ui);
@@ -1661,6 +1694,7 @@ mod tests {
         let mut settings = Settings::new(None);
         settings.values = None;
         settings.alchemist = None;
+        settings.system = None;
         settings.section = Section::Animations;
         let root = Group::row().gap(0.0).padding(0.0).align(Align::Stretch);
         let mut ui = Ui::new(Theme::default(), "test").root(root);
@@ -1699,6 +1733,7 @@ mod tests {
         let mut settings = Settings::new(None);
         settings.values = sal::Values::in_dir("mercurius", dir.join("sal")).ok();
         settings.alchemist = sal::Values::in_dir("alchemist", dir.join("sal")).ok();
+        settings.system = None;
         assert_eq!(settings.frozen(), Ok(String::new()));
         let alchemist = settings.alchemist.as_ref().unwrap();
         alchemist.set("animations.open.duration", &340).unwrap();
@@ -1743,7 +1778,9 @@ mod tests {
             let mut settings = Settings::new(None);
             settings.values = None;
             settings.alchemist = None;
+            settings.system = None;
             settings.section = section;
+            settings.system_knobs = Some(sample_knobs());
             let layer = |name: &str| json!({"name": name, "about": "окно", "base": {"duration": 280}, "config": {}});
             let windows = motion::parse_windows(&json!({
                 "config-slide": "vertical",

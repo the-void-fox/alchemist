@@ -15,10 +15,11 @@ pub enum Section {
     Notify,
     Launcher,
     Plugins,
+    System,
 }
 
 impl Section {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Look,
         Self::Wallpaper,
         Self::Bar,
@@ -26,6 +27,7 @@ impl Section {
         Self::Notify,
         Self::Launcher,
         Self::Plugins,
+        Self::System,
     ];
 
     /// Имя для кнопки и для разбора ответа.
@@ -38,6 +40,7 @@ impl Section {
             Self::Notify => "notify",
             Self::Launcher => "launcher",
             Self::Plugins => "plugins",
+            Self::System => "system",
         }
     }
 
@@ -54,6 +57,7 @@ impl Section {
             Self::Notify => "Уведомления",
             Self::Launcher => "Лаунчер",
             Self::Plugins => "Плагины",
+            Self::System => "Система",
         }
     }
 
@@ -67,6 +71,7 @@ impl Section {
             Self::Notify => "☽",
             Self::Launcher => "🜂",
             Self::Plugins => "🜍",
+            Self::System => "🜔",
         }
     }
 
@@ -80,6 +85,7 @@ impl Section {
             Self::Notify => "уведомления · notify.toml",
             Self::Launcher => "лаунчер · launcher.toml",
             Self::Plugins => "плагины Alchemist",
+            Self::System => "опции NixOS · custom",
         }
     }
 
@@ -101,7 +107,7 @@ impl Section {
             Self::Animations => &["motion"],
             Self::Notify => &["notify"],
             Self::Launcher => &["launcher"],
-            Self::Plugins => &[],
+            Self::Plugins | Self::System => &[],
         }
     }
 }
