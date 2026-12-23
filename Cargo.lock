@@ -87,6 +87,7 @@ name = "alchemist"
 version = "0.1.0"
 dependencies = [
  "alchemist-api",
+ "alchemist-construct",
  "alchemist-floating",
  "alchemist-frames",
  "alchemist-idle",
@@ -120,6 +121,17 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "toml",
+]
+
+[[package]]
+name = "alchemist-construct"
+version = "0.1.0"
+dependencies = [
+ "alchemist-api",
+ "mercurius",
+ "serde",
+ "toml",
+ "transmutatio",
 ]
 
 [[package]]

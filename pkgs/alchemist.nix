@@ -23,6 +23,7 @@
     "overview"
     "switcher"
     "frames"
+    "construct"
     "mercury"
   ],
   # Необязательное в ядре. X11-программы — через xwayland-satellite. Ввод из
