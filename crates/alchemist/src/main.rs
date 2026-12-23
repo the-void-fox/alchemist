@@ -182,6 +182,7 @@ fn main() -> Result<()> {
         binds,
         modkey,
         input: config.input,
+        outputs: config.outputs,
         animations: config.animations,
         decorations: config.decorations,
         rules: rules::Rules::compile(&config.rules)?,
@@ -196,9 +197,9 @@ fn main() -> Result<()> {
     let mut state = Alchemist::new(&mut event_loop, display, setup)?;
     if nested {
         backend::winit::init(&mut event_loop, &mut state)?;
-        state.configure_outputs(config.outputs);
+        state.apply_outputs();
     } else {
-        backend::udev::init(&mut event_loop, &mut state, config.outputs)?;
+        backend::udev::init(&mut event_loop, &mut state)?;
     }
 
     signals::listen(signals, &state.loop_handle)?;

@@ -20,6 +20,7 @@ use smithay::{
         },
         drm::{
             DrmDevice, DrmDeviceFd, DrmError, DrmEvent, DrmEventMetadata, DrmEventTime, DrmNode,
+            VrrSupport,
             compositor::{FrameError, FrameFlags, RenderFrameError},
             exporter::gbm::GbmFramebufferExporter,
             output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
@@ -49,7 +50,7 @@ use smithay::{
             EventLoop, InsertError, LoopHandle, RegistrationToken,
             timer::{TimeoutAction, Timer},
         },
-        drm::control::{Mode as DrmMode, ModeTypeFlags, connector, crtc},
+        drm::control::{Device as ControlDevice, Mode as DrmMode, ModeTypeFlags, connector, crtc},
         input::{self, Libinput},
         rustix::fs::OFlags,
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind as Presented,
@@ -107,7 +108,8 @@ pub struct Udev {
     scanner: DrmScanner,
     renderer: GlesRenderer,
     surfaces: HashMap<crtc::Handle, Surface>,
-    config: BTreeMap<String, OutputConfig>,
+    /// Подключены, но выключены в `[outputs]`.
+    dark: HashMap<crtc::Handle, Dark>,
     cursors: Cursors,
     /// Отрисовка уже стоит в цикле событий.
     render_scheduled: bool,
@@ -116,9 +118,32 @@ pub struct Udev {
     _dmabuf_global: DmabufGlobal,
 }
 
+/// Выключенный монитор: чем его включить.
+#[derive(Clone)]
+struct Dark {
+    connector: connector::Info,
+    make: String,
+    model: String,
+}
+
+impl Dark {
+    fn name(&self) -> String {
+        connector_name(&self.connector)
+    }
+
+    /// Под этим именем он может быть в `[outputs]`.
+    fn joined(&self) -> String {
+        outputs::joined(&self.make, &self.model)
+    }
+}
+
 /// Включённый монитор.
 struct Surface {
     output: Output,
+    /// Он же, если выключат.
+    dark: Dark,
+    /// Переменная частота: `None` — монитор не умеет.
+    vrr: Option<bool>,
     global: GlobalId,
     /// Разъём: по нему мониторы без места в конфиге стоят в одном порядке.
     connector: connector::Handle,
@@ -210,15 +235,21 @@ impl Udev {
 
     /// Режимы монитора, как их записать в конфиг, без повторов.
     pub fn modes(&self, output: &Output) -> Vec<String> {
-        let mut modes = Vec::new();
         let surface = self.surfaces.values().find(|s| s.output == *output);
-        for mode in surface.iter().flat_map(|s| &s.modes) {
-            let mode = outputs::spec(WlMode::from(*mode)).to_string();
-            if !modes.contains(&mode) {
-                modes.push(mode);
-            }
-        }
-        modes
+        surface.map_or_else(Vec::new, |s| written(&s.modes))
+    }
+
+    pub fn vrr(&self, output: &Output) -> Option<bool> {
+        self.surfaces.values().find(|s| s.output == *output)?.vrr
+    }
+
+    /// Выключенные: разъём, модель и режимы.
+    pub fn dark(&self) -> Vec<(String, String, Vec<String>)> {
+        let mut dark: Vec<_> = (self.dark.values())
+            .map(|d| (d.name(), d.joined(), written(d.connector.modes())))
+            .collect();
+        dark.sort();
+        dark
     }
 
     pub fn change_vt(&mut self, vt: i32) {
@@ -228,11 +259,34 @@ impl Udev {
     }
 }
 
-pub fn init(
-    event_loop: &mut EventLoop<'static, Alchemist>,
-    state: &mut Alchemist,
-    config: BTreeMap<String, OutputConfig>,
-) -> Result<()> {
+/// Режимы, как их записать в конфиг, без повторов.
+fn written(modes: &[DrmMode]) -> Vec<String> {
+    let mut out = Vec::new();
+    for mode in modes {
+        let mode = outputs::spec(WlMode::from(*mode)).to_string();
+        if !out.contains(&mode) {
+            out.push(mode);
+        }
+    }
+    out
+}
+
+fn connector_name(connector: &connector::Info) -> String {
+    let kind = connector.interface().as_str();
+    format!("{kind}-{}", connector.interface_id())
+}
+
+/// EDID монитора: свойство разъёма, которое заполняет ядро.
+fn edid(device: &impl ControlDevice, connector: connector::Handle) -> Option<Vec<u8>> {
+    let props = device.get_properties(connector).ok()?;
+    let (info, value) = (props.into_iter())
+        .filter_map(|(handle, value)| Some((device.get_property(handle).ok()?, value)))
+        .find(|(info, _)| info.name().to_bytes() == b"EDID")?;
+    let blob = info.value_type().convert_value(value).as_blob()?;
+    device.get_property_blob(blob).ok()
+}
+
+pub fn init(event_loop: &mut EventLoop<'static, Alchemist>, state: &mut Alchemist) -> Result<()> {
     let (mut session, notifier) = LibSeatSession::new().map_err(|e| {
         anyhow!(
             "сессия libseat: {e}. Запускать с текстовой консоли (TTY), где есть сеанс logind или seatd"
@@ -317,7 +371,7 @@ pub fn init(
         scanner: DrmScanner::new(),
         renderer,
         surfaces: HashMap::new(),
-        config,
+        dark: HashMap::new(),
         cursors: Cursors::load(),
         render_scheduled: false,
         powered_off: false,
@@ -478,7 +532,7 @@ impl Alchemist {
                 DrmScanEvent::Connected {
                     connector,
                     crtc: Some(crtc),
-                } => self.connector_connected(connector, crtc),
+                } => self.connector_found(connector, crtc),
                 DrmScanEvent::Connected {
                     connector,
                     crtc: None,
@@ -489,7 +543,12 @@ impl Alchemist {
                 ),
                 DrmScanEvent::Disconnected {
                     crtc: Some(crtc), ..
-                } => self.connector_disconnected(crtc),
+                } => {
+                    if let Some(Backend::Udev(udev)) = &mut self.backend {
+                        udev.dark.remove(&crtc);
+                    }
+                    self.connector_disconnected(crtc);
+                }
                 DrmScanEvent::Disconnected { .. } => {}
             }
         }
@@ -499,47 +558,54 @@ impl Alchemist {
         self.queue_redraw();
     }
 
-    /// `[outputs]` поменялись: режим, масштаб и место — на ходу.
+    /// `[outputs]` поменялись: применить на ходу.
     pub fn configure_outputs(&mut self, config: BTreeMap<String, OutputConfig>) {
-        match &mut self.backend {
-            Some(Backend::Udev(udev)) => {
-                udev.config = config;
-                self.apply_outputs();
-            }
-            // Режим и место окна решает внешний композитор.
-            Some(Backend::Winit(winit)) => {
-                let output = winit.output().clone();
-                let scale = config.get(&output.name()).map_or(1.0, |c| c.scale);
-                if output.current_scale().fractional_scale() != scale {
-                    output.change_current_state(None, None, Some(outputs::scale(scale)), None);
-                    self.monitor_changed(&output);
-                }
-            }
-            None => {}
+        self.outputs = config;
+        self.apply_outputs();
+    }
+
+    /// Вложенный режим: режим и место окна решает внешний композитор.
+    fn apply_window(&mut self, output: Output) {
+        let own = outputs::config_for(&self.outputs, &output.name(), &outputs::model(&output));
+        let transform = outputs::transform(own.transform);
+        if output.current_scale().fractional_scale() != own.scale
+            || output.current_transform() != transform
+        {
+            let scale = outputs::scale(own.scale);
+            output.change_current_state(None, Some(transform), Some(scale), None);
+            self.monitor_changed(&output);
         }
     }
 
     /// Привести мониторы к `[outputs]`. Погашенные и на чужой консоли не
     /// трогает: их черёд — когда зажгутся или вернутся.
     pub fn apply_outputs(&mut self) {
-        let Some(Backend::Udev(udev)) = &mut self.backend else {
-            return;
+        let udev = match &mut self.backend {
+            Some(Backend::Udev(udev)) => udev,
+            Some(Backend::Winit(winit)) => {
+                let output = winit.output().clone();
+                return self.apply_window(output);
+            }
+            None => return,
         };
         if udev.powered_off || !udev.session.is_active() {
             return;
         }
+        self.switch_outputs();
+        let Some(Backend::Udev(udev)) = &mut self.backend else {
+            return;
+        };
         let Udev {
-            surfaces,
-            renderer,
-            config,
-            ..
+            surfaces, renderer, ..
         } = &mut **udev;
+        let config = &self.outputs;
         let mut changed: Vec<Output> = Vec::new();
         let mut switched = false;
+        let mut paced = false;
         for surface in surfaces.values_mut() {
             let output = &surface.output;
             let name = output.name();
-            let config = config.get(&name).cloned().unwrap_or_default();
+            let config = outputs::config_for(config, &name, &surface.dark.joined());
             let infos: Vec<ModeInfo> = surface.modes.iter().map(ModeInfo::from).collect();
             let mode = pick_mode(&infos, config.mode, &name).map(|i| surface.modes[i]);
             if let Some(mode) = mode.filter(|m| Some(WlMode::from(*m)) != output.current_mode()) {
@@ -555,10 +621,30 @@ impl Alchemist {
                     Err(e) => warn!("{name}: режим не сменить, остаётся прежний: {e}"),
                 }
             }
-            if output.current_scale().fractional_scale() != config.scale {
+            let transform = outputs::transform(config.transform);
+            if output.current_scale().fractional_scale() != config.scale
+                || output.current_transform() != transform
+            {
                 let scale = outputs::scale(config.scale);
-                output.change_current_state(None, None, Some(scale), None);
+                output.change_current_state(None, Some(transform), Some(scale), None);
                 changed.push(output.clone());
+            }
+            if surface.vrr.is_some_and(|on| on != config.vrr) {
+                match (surface.drm).with_compositor(|c| c.use_vrr(config.vrr)) {
+                    Ok(()) => {
+                        let how = if config.vrr {
+                            "переменная"
+                        } else {
+                            "постоянная"
+                        };
+                        info!("{name}: частота {how}");
+                        surface.vrr = Some(config.vrr);
+                        // Уйдёт вместе с кадром, а он может быть и пустым.
+                        surface.drm.reset_buffers();
+                        paced = true;
+                    }
+                    Err(e) => warn!("{name}: vrr не переключить: {e}"),
+                }
             }
         }
         if switched {
@@ -577,7 +663,8 @@ impl Alchemist {
         row.sort_by_key(|s| u32::from(s.connector));
         let (row, wanted): (Vec<Output>, Vec<Placed>) = (row.into_iter())
             .map(|s| {
-                let at = config.get(&s.output.name()).and_then(|c| c.position);
+                let own = outputs::config_for(config, &s.output.name(), &s.dark.joined());
+                let at = own.position;
                 let placed = Placed {
                     size: logical_size(&s.output),
                     at: at.map(|[x, y]| (x, y)),
@@ -599,18 +686,87 @@ impl Alchemist {
                 told.push(output);
             }
         }
+        if paced {
+            self.queue_redraw();
+        }
     }
 
-    fn connector_connected(&mut self, connector: connector::Info, crtc: crtc::Handle) {
-        let name = format!(
-            "{}-{}",
-            connector.interface().as_str(),
-            connector.interface_id()
-        );
+    /// Включить и выключить мониторы по `enabled`. Сначала включить: совсем
+    /// без мониторов окнам некуда деться.
+    fn switch_outputs(&mut self) {
+        let Some(Backend::Udev(udev)) = &self.backend else {
+            return;
+        };
+        let mut all: Vec<(crtc::Handle, Dark, bool)> = (udev.surfaces.iter())
+            .map(|(crtc, s)| (*crtc, s.dark.clone(), true))
+            .chain((udev.dark.iter()).map(|(crtc, d)| (*crtc, d.clone(), false)))
+            .collect();
+        all.sort_by_key(|(_, dark, _)| u32::from(dark.connector.handle()));
+        let wanted: Vec<(bool, bool)> = (all.iter())
+            .map(|(_, dark, on)| {
+                let config = outputs::config_for(&self.outputs, &dark.name(), &dark.joined());
+                (config.enabled, *on)
+            })
+            .collect();
+        let lit = outputs::lit(&wanted);
+        for ((crtc, dark, on), lit) in all.iter().zip(&lit) {
+            if *lit && !on {
+                self.connector_connected(dark.clone(), *crtc);
+                // Не включился — попробуем в другой раз.
+                if let Some(Backend::Udev(udev)) = &mut self.backend
+                    && udev.surfaces.contains_key(crtc)
+                {
+                    udev.dark.remove(crtc);
+                }
+            }
+        }
+        for ((crtc, dark, on), lit) in all.into_iter().zip(lit) {
+            if on && !lit {
+                self.connector_disconnected(crtc);
+                if let Some(Backend::Udev(udev)) = &mut self.backend {
+                    udev.dark.insert(crtc, dark);
+                }
+            }
+        }
+    }
+
+    /// Монитор подключили: узнать его и включить, если он не выключен.
+    fn connector_found(&mut self, connector: connector::Info, crtc: crtc::Handle) {
         let Some(Backend::Udev(udev)) = &mut self.backend else {
             return;
         };
-        let config = udev.config.get(&name).cloned().unwrap_or_default();
+        let (make, model) = edid(udev.manager.device(), connector.handle())
+            .and_then(|edid| outputs::identity(&edid))
+            .unwrap_or_default();
+        let dark = Dark {
+            connector,
+            make,
+            model,
+        };
+        let (name, model) = (dark.name(), dark.joined());
+        info!(
+            "{name}: {}",
+            if model.is_empty() {
+                "без имени"
+            } else {
+                &model
+            }
+        );
+        if outputs::config_for(&self.outputs, &name, &model).enabled {
+            self.connector_connected(dark, crtc);
+        } else {
+            info!("монитор {name} выключен в [outputs]");
+            udev.dark.insert(crtc, dark);
+        }
+    }
+
+    fn connector_connected(&mut self, dark: Dark, crtc: crtc::Handle) {
+        let name = dark.name();
+        let connector = &dark.connector;
+        let Some(Backend::Udev(udev)) = &mut self.backend else {
+            return;
+        };
+        let config = outputs::config_for(&self.outputs, &name, &dark.joined());
         let modes: Vec<ModeInfo> = connector.modes().iter().map(ModeInfo::from).collect();
         let Some(mode) = pick_mode(&modes, config.mode, &name).map(|i| connector.modes()[i]) else {
             warn!("{name}: монитор не назвал ни одного режима");
@@ -623,8 +779,8 @@ impl Alchemist {
             PhysicalProperties {
                 size: (width_mm as i32, height_mm as i32).into(),
                 subpixel: connector.subpixel().into(),
-                make: "Unknown".into(),
-                model: "Unknown".into(),
+                make: dark.make.clone(),
+                model: dark.model.clone(),
             },
         );
         let scale = outputs::scale(config.scale);
@@ -644,7 +800,8 @@ impl Alchemist {
             }
         };
         output.set_preferred(wl_mode);
-        output.change_current_state(Some(wl_mode), None, Some(scale), Some(position));
+        let transform = outputs::transform(config.transform);
+        output.change_current_state(Some(wl_mode), Some(transform), Some(scale), Some(position));
 
         let drm = match udev.manager.initialize_output::<_, OutputElement>(
             crtc,
@@ -661,6 +818,9 @@ impl Alchemist {
                 return;
             }
         };
+        // Включит `apply_outputs`, как и на ходу.
+        let vrr = drm.with_compositor(|c| c.vrr_supported(connector.handle()));
+        let vrr = matches!(vrr, Ok(VrrSupport::Supported | VrrSupport::RequiresModeset));
         let global = output.create_global::<Alchemist>(&self.display_handle);
         udev.surfaces.insert(
             crtc,
@@ -669,6 +829,8 @@ impl Alchemist {
                 global,
                 connector: connector.handle(),
                 modes: connector.modes().to_vec(),
+                dark: dark.clone(),
+                vrr: vrr.then_some(false),
                 drm,
                 redraw: Redraw::Idle,
                 frame_timer: None,
@@ -932,7 +1094,10 @@ impl Alchemist {
             return;
         };
         match surface.drm.frame_submitted() {
-            Ok(Some(Some(mut feedback))) => presented(&mut feedback, &surface.output, meta),
+            Ok(Some(Some(mut feedback))) => {
+                let vrr = surface.vrr == Some(true);
+                presented(&mut feedback, &surface.output, vrr, meta);
+            }
             Ok(_) => {}
             Err(e) => warn!("{}: {e}", surface.output.name()),
         }
@@ -1029,6 +1194,7 @@ impl Alchemist {
 fn logical_size(output: &Output) -> (i32, i32) {
     let scale = output.current_scale().fractional_scale();
     let size = output.current_mode().map(|m| m.size).unwrap_or_default();
+    let size = output.current_transform().transform_size(size);
     let size = size.to_f64().to_logical(scale).to_i32_ceil::<i32>();
     (size.w, size.h)
 }
@@ -1047,9 +1213,15 @@ fn frame_duration(output: &Output) -> Duration {
 fn presented(
     feedback: &mut OutputPresentationFeedback,
     output: &Output,
+    vrr: bool,
     meta: Option<DrmEventMetadata>,
 ) {
-    let refresh = Refresh::fixed(frame_duration(output));
+    let frame = frame_duration(output);
+    let refresh = if vrr {
+        Refresh::variable(frame)
+    } else {
+        Refresh::fixed(frame)
+    };
     let seq = meta.as_ref().map_or(0, |m| u64::from(m.sequence));
     match meta.map(|m| m.time) {
         Some(DrmEventTime::Monotonic(time)) if !time.is_zero() => feedback

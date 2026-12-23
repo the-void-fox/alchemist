@@ -1,7 +1,7 @@
 //! Состояние композитора и всё, что он делает с окнами.
 
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ffi::OsString,
     process::{Command as Process, Stdio},
     sync::{Arc, RwLock},
@@ -63,7 +63,9 @@ use crate::{
     backend::Backend,
     binds,
     binds::{Action, Binds, Mods, Target},
-    config::{self, Decorations, InputConfig, PointerConfig, RenderConfig, WorkspacesConfig},
+    config::{
+        self, Decorations, InputConfig, OutputConfig, PointerConfig, RenderConfig, WorkspacesConfig,
+    },
     handlers::xdg_shell::PopupGrabState,
     ipc::{self, Ipc},
     monitors::{Monitor, Monitors},
@@ -130,6 +132,7 @@ pub struct Setup {
     /// Что значит «Mod».
     pub modkey: Mods,
     pub input: InputConfig,
+    pub outputs: BTreeMap<String, OutputConfig>,
     pub animations: AnimationConfig,
     pub decorations: Decorations,
     pub rules: Rules,
@@ -228,6 +231,8 @@ pub struct Alchemist {
     /// Настройки мышей и тачпадов: применяются, когда устройство появляется.
     pub mouse: PointerConfig,
     pub touchpad: PointerConfig,
+    /// `[outputs]`: по разъёму или модели.
+    pub outputs: BTreeMap<String, OutputConfig>,
     /// Вывод на экран. Появляется сразу после `Alchemist::new`.
     pub backend: Option<Backend>,
     /// Окно, которое сейчас тащат мышью: сменили стол — оно едет следом.
@@ -454,6 +459,7 @@ impl Alchemist {
             screencopy,
             ipc: None,
             mouse: setup.input.mouse.clone(),
+            outputs: setup.outputs,
             touchpad: setup.input.touchpad.clone(),
             backend: None,
             dragged: None,

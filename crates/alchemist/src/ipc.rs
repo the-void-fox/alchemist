@@ -1050,11 +1050,15 @@ fn ask(args: &[String]) -> Result<()> {
         Request::Outputs => {
             for o in serde_json::from_value::<Vec<OutputState>>(value)? {
                 let mode = o.mode.as_deref().unwrap_or("без режима");
-                writeln!(
-                    stdout,
-                    "{}  {mode}  масштаб {}  место {},{}",
-                    o.name, o.scale, o.x, o.y
-                )?;
+                if o.enabled {
+                    writeln!(
+                        stdout,
+                        "{}  {mode}  масштаб {}  место {},{}  {}×{}  {}",
+                        o.name, o.scale, o.x, o.y, o.width, o.height, o.model
+                    )?;
+                } else {
+                    writeln!(stdout, "{}  выключен  {}", o.name, o.model)?;
+                }
                 for mode in o.modes {
                     writeln!(stdout, "    {mode}")?;
                 }
