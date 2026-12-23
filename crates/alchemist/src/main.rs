@@ -5,6 +5,7 @@ mod backend;
 mod binds;
 mod config;
 mod decor;
+mod effects;
 mod extensions;
 mod grabs;
 mod handlers;

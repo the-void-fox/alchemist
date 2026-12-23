@@ -229,7 +229,7 @@ impl Animator {
         }
     }
 
-    fn motion(&self, kind: &str, id: Option<WindowId>) -> Motion {
+    pub fn motion(&self, kind: &str, id: Option<WindowId>) -> Motion {
         let window = id.and_then(|id| self.windows.get(&id));
         self.config.motion(kind, window)
     }
@@ -331,6 +331,11 @@ impl Animator {
     pub fn settle(&mut self, id: WindowId) {
         self.stop_move(id);
         self.placed.remove(&id);
+    }
+
+    /// Размер, который окну назначил макет.
+    pub fn placed_size(&self, id: WindowId) -> Option<(f64, f64)> {
+        self.placed.get(&id)?.1
     }
 
     /// Насколько окно сейчас сдвинуто от своего места.

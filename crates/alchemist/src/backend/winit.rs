@@ -158,6 +158,7 @@ impl Alchemist {
         // окно, и окна программ.
         self.update_views();
         self.update_decorations();
+        self.update_effects();
         let Some(mut backend) = self.backend.take() else {
             return;
         };

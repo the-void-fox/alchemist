@@ -301,6 +301,7 @@ pub struct Alchemist {
     /// Стол в фокусе: тот, что на мониторе в фокусе.
     pub active: usize,
     pub animator: Animator,
+    pub effects: crate::effects::Effects,
 }
 
 impl Alchemist {
@@ -492,6 +493,7 @@ impl Alchemist {
             monitors: Monitors::default(),
             active: 0,
             animator: Animator::new(setup.animations),
+            effects: Default::default(),
         })
     }
 
@@ -596,7 +598,10 @@ impl Alchemist {
         let previous = self.geometries.insert(id, geometry);
         // Появляется с первой картинкой, а не с первым configure: до неё
         // показывать нечего.
-        if previous.is_none_or(|g| g.size.is_empty()) && !geometry.size.is_empty() {
+        if previous.is_none_or(|g| g.size.is_empty())
+            && !geometry.size.is_empty()
+            && !self.effect_window_opened(id)
+        {
             self.animator.opened(id, self.now());
         }
         if self.animator.snapshots.contains_key(&id) && !geometry.size.is_empty() {
@@ -805,6 +810,7 @@ impl Alchemist {
                 .snapshots
                 .remove(&id)
                 .or_else(|| self.snapshot(id));
+            let snapshot = snapshot.and_then(|s| self.effect_window_closed(id, s, ws));
             if let Some(snapshot) = snapshot {
                 let now = self.now();
                 self.animator.closed(id, snapshot, ws, now);

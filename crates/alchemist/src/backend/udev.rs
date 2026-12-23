@@ -589,6 +589,7 @@ impl Alchemist {
         if !queued.is_empty() {
             self.update_views();
             self.update_decorations();
+            self.update_effects();
         }
         for crtc in queued {
             self.render(crtc);

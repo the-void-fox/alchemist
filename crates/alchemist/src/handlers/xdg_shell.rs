@@ -89,6 +89,11 @@ impl XdgShellHandler for Alchemist {
         }
     }
 
+    fn popup_destroyed(&mut self, surface: PopupSurface) {
+        self.effect_surface_gone(surface.wl_surface());
+        self.queue_redraw();
+    }
+
     fn reposition_request(
         &mut self,
         surface: PopupSurface,

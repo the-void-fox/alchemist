@@ -65,6 +65,7 @@ impl WlrLayerShellHandler for Alchemist {
     }
 
     fn layer_destroyed(&mut self, surface: WlrLayerSurface) {
+        self.effect_surface_gone(surface.wl_surface());
         let outputs: Vec<Output> = self.space.outputs().cloned().collect();
         for output in outputs {
             let found = {
