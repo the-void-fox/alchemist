@@ -541,6 +541,8 @@ impl Settings {
                 || matches!(section, Section::Plugins | Section::Input | Section::System);
             (section.title(), section.subtitle().to_owned(), reset)
         };
+        // Рядом с кнопкой такой заголовок в узком окне обрезался бы.
+        let long = title.chars().count() > 12;
         let title = Label::new("title", title)
             .style(TextStyle::DISPLAY.scale(SECTION_TITLE))
             .strong()
@@ -559,9 +561,18 @@ impl Settings {
             ui.group(Group::column().shrinkable(), |ui| {
                 ui.group(Group::row().shrinkable(), |ui| {
                     ui.push(title).spacer();
-                    reset(ui);
+                    if !long {
+                        reset(ui);
+                    }
                 });
-                ui.push(subtitle);
+                if long {
+                    ui.group(Group::row().shrinkable(), |ui| {
+                        ui.push(subtitle).spacer();
+                        reset(ui);
+                    });
+                } else {
+                    ui.push(subtitle);
+                }
             });
         } else {
             ui.group(Group::row().shrinkable(), |ui| {
@@ -632,7 +643,7 @@ impl Settings {
         ui.push(tag(
             "legend-save",
             if self.section == Section::System {
-                "«ждёт rebuild» — выбор записан, в систему попадёт со следующей сборкой"
+                "«ждёт rebuild» — попадёт в систему со сборкой"
             } else {
                 "кнопки «Сохранить» нет · всё применяется сразу"
             },

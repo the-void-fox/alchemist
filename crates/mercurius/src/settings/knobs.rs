@@ -349,10 +349,16 @@ impl Settings {
 
     /// Раздел «Клавиши и мышь».
     pub(super) fn input_view(&self, ui: &mut Ui, snap: &Snapshot) {
-        ui.group(Group::row().shrinkable().gap(16.0), |ui| {
-            ui.spacer();
-            ui.push(Button::new("plugins:refresh", "Обновить").label_style());
-        });
+        // Ответ есть — обновлять незачем: файлы конфига и Соль видны сразу.
+        if !matches!(
+            (&self.plugins, &self.input_knobs),
+            (Plugins::Ready(_), Ok(_))
+        ) {
+            ui.group(Group::row().shrinkable().gap(16.0), |ui| {
+                ui.spacer();
+                ui.push(Button::new("plugins:refresh", "Обновить").label_style());
+            });
+        }
         let (title, why) = match (&self.plugins, &self.input_knobs) {
             (Plugins::Idle | Plugins::Loading, _) => ("Спрашиваю Alchemist…", ""),
             (Plugins::Down(why), _) | (Plugins::Ready(_), Err(why)) => {
