@@ -3,6 +3,7 @@
 {
   imports = [
     ./audio.nix
+    ./buttons.nix
     ./gpu.nix
     ./peripherals.nix
     ./portable.nix
