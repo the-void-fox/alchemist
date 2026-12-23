@@ -343,6 +343,9 @@ impl Widget for Card {
         }
         None
     }
+    fn plate(&self, rect: Rect) -> Option<Rect> {
+        Some(rect)
+    }
     fn supports(&self, rect: Rect) -> Vec<Rect> {
         vec![rect]
     }

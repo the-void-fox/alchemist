@@ -107,7 +107,16 @@ const fn options(list: &'static [Opt]) -> Control {
     Control::Options(list)
 }
 
-const APPEAR: Control = options(&[opt("проявиться", "fade"), opt("построением", "construct")]);
+const APPEAR: Control = options(&[
+    opt("проявиться", "fade"),
+    opt("построением", "construct"),
+    opt("ртутью", "mercury"),
+]);
+/// У окна и блокировки «ртути» нет: окном её рисует Alchemist сам.
+const APPEAR_WINDOW: Control =
+    options(&[opt("проявиться", "fade"), opt("построением", "construct")]);
+/// У панели своего появления нет.
+const APPEAR_BAR: Control = options(&[opt("сразу", "fade"), opt("ртутью", "mercury")]);
 
 static LOOK: &[Row] = &[
     Row {
@@ -170,7 +179,7 @@ static LOOK: &[Row] = &[
         "appear.style",
         "появление",
         "Как появляются",
-        "Проявиться со сдвигом или «построением»: линии от знака к частям",
+        "Сдвигом, линиями от знака или каплей; «ртуть» рисует Alchemist, плагин mercury",
         APPEAR
     ),
     row!(
@@ -178,14 +187,14 @@ static LOOK: &[Row] = &[
         "появление",
         "Окно настроек",
         "Пока не выбрано своё — как у всех",
-        APPEAR
+        APPEAR_WINDOW
     ),
     row!(
         "appear.lock",
         "появление",
         "Экран блокировки",
         "Знак дня, от него круг, часы и поле",
-        APPEAR
+        APPEAR_WINDOW
     ),
     row!(
         "appear.launcher",
@@ -221,6 +230,13 @@ static LOOK: &[Row] = &[
         "Громкость и яркость",
         "Полоса при нажатии клавиш",
         APPEAR
+    ),
+    row!(
+        "appear.bar",
+        "появление",
+        "Сама панель",
+        "Когда запускается; «ртутью» — вытекает из края экрана",
+        APPEAR_BAR
     ),
     row!(
         "construct.opacity",

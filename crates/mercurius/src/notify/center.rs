@@ -562,6 +562,9 @@ impl Widget for Center {
         }
         None
     }
+    fn plate(&self, _: Rect) -> Option<Rect> {
+        Some(self.plate)
+    }
     fn supports(&self, _: Rect) -> Vec<Rect> {
         let p = self.plate;
         let rule = |y: f64| Rect::new(p.x0, p.y0 + y, p.x1, p.y0 + y + 1.0);

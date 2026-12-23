@@ -142,6 +142,9 @@ pub enum Look {
     Fade,
     /// «Построением»: `crate::construct`.
     Construct,
+    /// «Ртутью»: её рисует Alchemist (плагин `mercury`), а поверхность
+    /// только говорит ему, где её плашки, и своей анимации не играет.
+    Mercury,
 }
 
 impl Look {
@@ -149,6 +152,7 @@ impl Look {
         match self {
             Self::Fade => "fade",
             Self::Construct => "construct",
+            Self::Mercury => "mercury",
         }
     }
 }
@@ -165,6 +169,8 @@ pub struct Appear {
     pub notification: Option<Look>,
     pub center: Option<Look>,
     pub osd: Option<Look>,
+    /// Сама панель: сразу или «ртутью».
+    pub bar: Option<Look>,
 }
 
 impl Appear {
@@ -178,6 +184,7 @@ impl Appear {
             "notification" => self.notification,
             "center" => self.center,
             "osd" => self.osd,
+            "bar" => self.bar,
             _ => None,
         };
         own.unwrap_or(self.style)
@@ -239,7 +246,12 @@ impl Theme {
             format!("#{id}"),
             format!("#{id}.{what}"),
         ];
-        Motion::default().with(names.iter().filter_map(|n| self.motion.get(n)))
+        let mut motion = Motion::default().with(names.iter().filter_map(|n| self.motion.get(n)));
+        // Появление и уход «ртутью» рисует композитор: своё — сразу.
+        if matches!(what, "open" | "close") && self.appear.look(kind) == Look::Mercury {
+            motion.enabled = false;
+        }
+        motion
     }
 }
 

@@ -351,6 +351,9 @@ impl Widget for Menu {
         }
         None
     }
+    fn plate(&self, _: Rect) -> Option<Rect> {
+        Some(self.card)
+    }
     fn supports(&self, _: Rect) -> Vec<Rect> {
         let rules = (self.row_rects.iter().zip(&self.rows))
             .filter(|(_, r)| r.separator)

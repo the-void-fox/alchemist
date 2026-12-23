@@ -311,6 +311,10 @@ pub trait Widget: Any {
     fn supports(&self, _rect: Rect) -> Vec<Rect> {
         Vec::new()
     }
+    /// Непрозрачная плашка, которую виджет рисует сам.
+    fn plate(&self, _rect: Rect) -> Option<Rect> {
+        None
+    }
     /// Вокруг чего поворачивается знак.
     fn pivot(&self, rect: Rect) -> Point {
         rect.center()
