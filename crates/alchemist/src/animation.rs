@@ -327,6 +327,12 @@ impl Animator {
         self.resizes.remove(&id);
     }
 
+    /// Забыть, где окно стояло: следующее место — сразу.
+    pub fn settle(&mut self, id: WindowId) {
+        self.stop_move(id);
+        self.placed.remove(&id);
+    }
+
     /// Насколько окно сейчас сдвинуто от своего места.
     pub fn offset(&self, id: WindowId, now: Duration) -> (f64, f64) {
         self.moves.get(&id).map_or((0.0, 0.0), |m| {
@@ -529,6 +535,19 @@ mod tests {
         assert!(!a.active());
         a.place(id, (300.0, 0.0), None, true, Duration::ZERO);
         assert_eq!(a.offset(id, Duration::ZERO), (-200.0, 0.0));
+    }
+
+    #[test]
+    fn settled_window_does_not_come_from_its_old_place() {
+        let mut a = Animator::new(AnimationConfig::default());
+        let id = WindowId(1);
+        a.place(id, (0.0, 0.0), None, true, MS);
+        a.place(id, (500.0, 0.0), None, true, MS);
+        assert_eq!(a.offset(id, MS), (-500.0, 0.0));
+        a.settle(id);
+        a.place(id, (900.0, 0.0), None, true, MS);
+        assert_eq!(a.offset(id, MS), (0.0, 0.0));
+        assert!(!a.active());
     }
 
     #[test]

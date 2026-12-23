@@ -12,7 +12,11 @@ use alchemist_api::{
     Core, Decorated, Extension, Input, Key, Modifiers, Opened, Ornament, Overlay, Point, Rect,
     Settings, Size, View, WindowId, WindowInfo, WorkspaceId,
 };
-use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+use smithay::{
+    desktop::layer_map_for_output,
+    reexports::calloop::timer::{TimeoutAction, Timer},
+    wayland::shell::wlr_layer::Layer,
+};
 use tracing::{debug, info, warn};
 
 use anyhow::Result;
@@ -626,6 +630,14 @@ impl Core for Alchemist {
         ))
     }
 
+    fn has_wallpaper(&self, monitor: &str) -> bool {
+        (self.space.outputs().find(|o| o.name() == monitor)).is_some_and(|o| {
+            (layer_map_for_output(o).layers_on(Layer::Background))
+                .next()
+                .is_some()
+        })
+    }
+
     fn window_rects(&mut self, ws: WorkspaceId) -> Vec<(WindowId, Rect)> {
         if ws.0 < self.workspaces.len() {
             self.window_rects_of(ws.0)
@@ -661,10 +673,16 @@ impl Core for Alchemist {
         if ws.0 >= self.workspaces.len() {
             return Vec::new();
         }
-        self.with_workspace(ws.0, |w, env| {
+        let mut bars = self.with_workspace(ws.0, |w, env| {
             w.arrange(env);
             w.tab_bars()
-        })
+        });
+        // Полоска едет со своим окном.
+        let now = self.now();
+        for bar in &mut bars {
+            bar.rect = self.shifted(bar.window, bar.rect, now);
+        }
+        bars
     }
 
     fn lift_window(&mut self, id: WindowId) -> bool {

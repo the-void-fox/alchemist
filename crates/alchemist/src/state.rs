@@ -1414,7 +1414,8 @@ impl Alchemist {
                 (area.x + placement.loc.x) as f64,
                 (area.y + placement.loc.y) as f64,
             );
-            let shown = self.space.element_location(window).is_some();
+            // Было видно в обзоре, а стол только что открыли — тоже едет.
+            let shown = self.space.element_location(window).is_some() || self.in_view(placement.id);
             let now = self.now();
             let size = placement.size.map(|s| (f64::from(s.w), f64::from(s.h)));
             self.animator.place(placement.id, target, size, shown, now);
@@ -1735,7 +1736,8 @@ impl Alchemist {
         {
             self.space.unmap_elem(window);
         }
-        self.animator.stop_move(id);
+        // Окно — под курсором: с прежнего места ехать нечему.
+        self.animator.settle(id);
         self.focus_window(self.workspaces[self.active].focused);
     }
 
@@ -2163,6 +2165,11 @@ impl Alchemist {
             return;
         };
         let name = monitor.name.clone();
+        // Стол закрыт видом (обзором): столы сменяет он сам, а своя смена
+        // доигрывала бы рывком, когда он закроется.
+        if self.views.covers(&name) {
+            return;
+        }
         let direction = if monitor.number_of(to) > monitor.number_of(from) {
             1.0
         } else {
