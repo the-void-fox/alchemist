@@ -53,8 +53,9 @@ panel=$tmp/free.nix
 printf '{\n  # custom.shell.theme = "minimal";\n}\n' > "$panel"
 cp "$panel" "$tmp/free.before"
 mkdir "$tmp/bin"
-cat > "$tmp/bin/sal" <<'EOF'
-#!/usr/bin/env bash
+# Путь к bash — свой: в песочнице Nix нет /usr/bin/env.
+printf '#!%s\n' "$BASH" > "$tmp/bin/sal"
+cat >> "$tmp/bin/sal" <<'EOF'
 case $1 in
   get) [[ -s $SALT ]] && printf '"%s"\n' "$(<"$SALT")" ;;
   set) printf '%s' "$4" > "$SALT" ;;
