@@ -31,7 +31,7 @@
 | API плагинов | [crates/alchemist-api](crates/alchemist-api) | трейты макетов и дополнений |
 | Оболочка | [crates/mercurius](crates/mercurius/README.md) | панель (столы, часы, звук, сеть, трей, «не беспокоить»…), лаунчер, обои, уведомления, OSD |
 | Соль | [crates/sal](crates/sal) | выбор из интерфейса и память программ, слои настроек, слежка за файлами |
-| Анимации | [crates/transmutatio](crates/transmutatio) | кривые, Безье, слои Motion, Tween |
+| Анимации | [crates/transmutatio](crates/transmutatio) | кривые, Безье, пружины, слои Motion, Tween |
 | Система | [modules/](modules), [pkgs/](pkgs) | NixOS: безопасность, переносимость, сессии, программы |
 
 Что ещё не сделано — [TASKS.md](TASKS.md) (ближайшие задачи) и

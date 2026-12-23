@@ -12,7 +12,7 @@ use mercurius::{
     widgets::{Button, Choice, Label, Slider, Toggle},
 };
 use serde_json::{Value, json};
-use transmutatio::MotionConfig;
+use transmutatio::{Curve, MotionConfig};
 
 use super::{
     Settings, Snapshot,
@@ -28,13 +28,14 @@ use super::{
 
 /// Виджеты раздела, которые переживают пересборку: захват ползунка,
 /// движение подсветки, точка на графике.
-pub const KEPT: [&str; 7] = [VIEW, ALL, SLOW, ENABLED, DURATION, CURVE, DIRECTION];
+pub const KEPT: [&str; 8] = [VIEW, ALL, SLOW, ENABLED, DURATION, CURVE, SPRING, DIRECTION];
 const VIEW: &str = "motion:view";
 const ALL: &str = "motion:all";
 const SLOW: &str = "motion:slowdown";
 const ENABLED: &str = "motion:enabled";
 const DURATION: &str = "motion:duration";
 const CURVE: &str = "motion:curve";
+const SPRING: &str = "motion:spring";
 const DIRECTION: &str = "motion:slide";
 /// Кнопка слоя: `layer:alchemist:open`.
 const LAYER: &str = "layer:";
@@ -541,6 +542,35 @@ impl Settings {
                     }
                 }
             });
+            if let Curve::Spring(spring) = now.curve {
+                let help = "0 % — встаёт без проскока".to_owned();
+                let field = Field::new("curve", SPRING, "Упругость", help);
+                self.field_view(ui, snap, scene, field, |ui, lock| {
+                    let text = motion::spring_text(spring);
+                    if lock {
+                        ui.push(Locked::new("motion:spring:locked", &text, None));
+                        return;
+                    }
+                    ui.row(|ui| {
+                        let (width, at) = (CONTROL_W - 110.0, motion::spring_at(spring));
+                        ui.push_kept(Slider::new(SPRING, "Упругость", at).width(width));
+                        if let Some(slider) = ui.get_mut::<Slider>(SPRING) {
+                            slider.set_value(at);
+                            let was = match config.curve {
+                                Curve::Spring(was) if was != spring => Some(was),
+                                _ => None,
+                            };
+                            slider.set_mark(was.map(motion::spring_at));
+                        }
+                        ui.push(
+                            Label::new("motion:spring:value", &text)
+                                .style(TextStyle::MONO)
+                                .strong()
+                                .reserve("0000 мс"),
+                        );
+                    });
+                });
+            }
             if layer.owner == Owner::Alchemist
                 && layer.name == "workspace"
                 && let Some(windows) = scene.windows
@@ -711,6 +741,14 @@ impl Settings {
                     self.put_to(owner, &key(owner, &name, "curve"), json!(curve));
                 }
             }
+            (SPRING, Response::Changed(at)) => {
+                let spring = motion::slide_spring(*at);
+                text("motion:spring:value", motion::spring_text(spring));
+                if self.slid.insert(SPRING, spring.spring) != Some(spring.spring) {
+                    let curve = json!(Curve::Spring(spring));
+                    self.put_to(owner, &key(owner, &name, "curve"), curve);
+                }
+            }
             (DIRECTION, Response::Selected(i)) => {
                 if let Some((_, value)) = SLIDES.get(*i) {
                     self.put_to(Owner::Alchemist, &slide, json!(value));
@@ -723,6 +761,8 @@ impl Settings {
                 let field = id
                     .strip_prefix("motion:")
                     .and_then(|id| id.strip_suffix(":forget"))?;
+                // Упругость — часть кривой, своего ключа у неё нет.
+                let field = if field == "spring" { "curve" } else { field };
                 self.forget_in(owner, &key(owner, &name, field));
             }
             _ => {}

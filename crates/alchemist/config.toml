@@ -75,6 +75,8 @@ natural-scroll = true
 # Кривая: linear, ease-out-cubic, ease-out-quint, ease-out-expo или
 # кубическая Безье [x1, y1, x2, y2], как в CSS и Hyprland. y больше 1 —
 # окно проскакивает цель и возвращается, например [0.05, 0.9, 0.1, 1.05].
+# Или пружина { spring = 0.6 }: от 0.2 — качается — до 1 — без проскока;
+# встаёт на место за duration.
 # Чего в слоях нет — как здесь; длительности видов есть и без этой таблицы.
 [animations]
 workspace-slide = "vertical"   # или horizontal; лента scrolling — вбок

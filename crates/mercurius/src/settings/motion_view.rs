@@ -576,7 +576,7 @@ mod tests {
         assert!(center(Figure::Move, 1.0).x > 50.0);
         assert!((center(Figure::Shake, 1.0).x - 50.0).abs() < 1e-9);
         assert_eq!(center(Figure::Slide, 1.0).y, 32.0);
-        let spring = Curve::Bezier([0.34, 1.56, 0.64, 1.0]);
+        let spring = Curve::Spring(transmutatio::Spring { spring: 0.5 });
         assert!(span(spring).1 > 1.0, "проскок помещается на график");
         assert_eq!(span(Curve::default()), (0.0, 1.0));
     }
