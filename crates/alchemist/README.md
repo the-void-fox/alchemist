@@ -401,6 +401,9 @@ center = true
   - `ipc` — сокет и `alchemist msg`: без него панель Mercurius не видит
     столов, а настройки — плагинов и мониторов;
   - `tabs` — полоски вкладок.
+- **Без анимаций** — cargo-фича `animations` (`withAnimations = false`): окна
+  и столы сразу на месте, `[animations]` разбирается, но ничего не делает.
+  Плагины `construct` и `mercury` без неё не бывают и включают её сами.
 - **Ключами** — то, что собрано, но не нужно сейчас: `[ipc] enabled`,
   `[config] watch` (применять конфиг на ходу), `[session] systemd`,
   `[render] explicit-sync`.

@@ -1150,6 +1150,7 @@ mod tests {
         assert!(matches!(r, Request::Plugins));
     }
 
+    #[cfg(feature = "animations")]
     #[test]
     fn animation_layers_tell_config_from_choice() {
         let files: AnimationConfig =

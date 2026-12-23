@@ -51,13 +51,13 @@
 (xdg-shell, wl_seat, dmabuf), не считаются. Ключ выключает возможность, но
 её код остаётся в бинаре — тоже находка: нужна ещё cargo-фича.
 
-| Крейт | Что | Сейчас | Нужно |
-|---|---|---|---|
-| alchemist | Анимации | ключ `[animations.default] enabled` | плагин (строка выше) или фича `animations` |
+Из разбора всё сделано. Вынести анимации из ядра в плагин — отдельная
+задача, она в таблице выше.
 
 Сделаны (#24): screencopy (и `[permissions] screencopy`), presentation,
 syncobj, cursor-shape, pointer-extras, data-control, ipc (и `[ipc] enabled`),
-tabs, `[config] watch`, `[session] systemd`.
+tabs, `[config] watch`, `[session] systemd`. Анимации (#26) — фича
+`animations`.
 Сделаны (#25), Mercurius: launcher-history, accessibility, svg-icons,
 wallpaper-art. Строка про «Не беспокоить» была ошибкой: `dnd.rs` — это
 перетаскивание (drag-and-drop) в библиотеке, а сам режим уже под `bar-dnd`

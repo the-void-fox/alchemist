@@ -257,7 +257,7 @@ impl Alchemist {
         // Спецстол — поверх всего, под ним затемнение. Появляется и
         // прячется вместе с ним.
         let special = self.monitors.by_name(&name).and_then(|m| m.over());
-        let veil = self.animator.veils.get(&name);
+        let veil = self.animator.veil(&name);
         let shown = veil.map_or(1.0, |v| v.shown(now));
         let veil_zoom = ZOOM_FROM + (1.0 - ZOOM_FROM) * shown;
         if let Some(special) = special {
@@ -349,7 +349,7 @@ impl Alchemist {
         self.push_closing(&mut elements, ws, origin, scale, now);
 
         // Смена стола: новый въезжает, старый уезжает.
-        let switch = self.animator.switches.get(&output.name());
+        let switch = self.animator.switch(&output.name());
         let (shift_new, shift_old) = switch.map_or((0.0, 0.0), |s| s.shifts(now));
         let along = |shift: f64| match switch {
             Some(s) if s.vertical => (0.0, shift * size.1),
@@ -468,7 +468,7 @@ impl Alchemist {
         scale: f64,
         now: Duration,
     ) {
-        for closing in self.animator.closing.iter().filter(|c| c.workspace == ws) {
+        for closing in self.animator.closing(ws) {
             let p = closing.anim.progress(now);
             let rect = closing.snapshot.rect.to_f64();
             let loc = (rect.loc - origin).to_physical(scale);

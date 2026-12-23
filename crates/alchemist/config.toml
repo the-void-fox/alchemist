@@ -88,6 +88,7 @@ natural-scroll = true
 # Или пружина { spring = 0.6 }: от 0.2 — качается — до 1 — без проскока;
 # встаёт на место за duration.
 # Чего в слоях нет — как здесь; длительности видов есть и без этой таблицы.
+# В сборке без cargo-фичи animations таблица ни на что не влияет.
 [animations]
 workspace-slide = "vertical"   # или horizontal; лента scrolling — вбок
 

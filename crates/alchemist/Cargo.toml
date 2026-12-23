@@ -31,6 +31,7 @@ default = [
   "data-control",
   "ipc",
   "tabs",
+  "animations",
   "floating",
   "scrolling",
   "tiling",
@@ -77,6 +78,8 @@ data-control = []
 ipc = []
 # Полоски вкладок, которые просят макеты.
 tabs = []
+# Движение окон и столов ([animations]). Без неё всё сразу на месте.
+animations = []
 floating = ["dep:alchemist-floating"]
 scrolling = ["dep:alchemist-scrolling"]
 tiling = ["dep:alchemist-tiling"]
@@ -87,8 +90,9 @@ idle = ["dep:alchemist-idle"]
 overview = ["dep:alchemist-overview"]
 switcher = ["dep:alchemist-switcher"]
 frames = ["dep:alchemist-frames"]
-construct = ["dep:alchemist-construct"]
-mercury = ["dep:alchemist-mercury"]
+# Свои появления окон: время и кривую берут из [animations].
+construct = ["dep:alchemist-construct", "animations"]
+mercury = ["dep:alchemist-mercury", "animations"]
 
 [dependencies]
 alchemist-api.workspace = true

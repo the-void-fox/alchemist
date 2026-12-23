@@ -597,6 +597,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "animations")]
     #[test]
     fn animations() {
         use crate::animation::Slide;
@@ -619,8 +620,10 @@ mod tests {
     }
 
     /// Папка во временном каталоге, стирается в конце.
+    #[cfg(feature = "animations")]
     struct Dir(PathBuf);
 
+    #[cfg(feature = "animations")]
     impl Dir {
         fn new(name: &str) -> Self {
             let dir = env::temp_dir().join(format!("alchemist-{name}-{}", std::process::id()));
@@ -630,12 +633,14 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "animations")]
     impl Drop for Dir {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
 
+    #[cfg(feature = "animations")]
     #[test]
     fn layers_go_system_user_sal() {
         let dir = Dir::new("config-layers");
