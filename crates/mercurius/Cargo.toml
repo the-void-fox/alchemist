@@ -59,6 +59,7 @@ default = [
     "bar-bluetooth",
     "bar-cards",
     "bar-power-profiles",
+    "bar-wave",
     "wallpaper",
     "notify",
     "notify-center",
@@ -106,6 +107,9 @@ bar-bluetooth = ["bar", "dep:zbus"]
 bar-cards = ["bar"]
 # Режим питания в карточке заряда: power-profiles-daemon по D-Bus.
 bar-power-profiles = ["bar-cards", "bar-battery", "dep:zbus"]
+# Линия за плашками идёт волной, пока играет звук: уровень выхода — pw-cat
+# (PipeWire).
+bar-wave = ["bar"]
 # Обои (mercurius wallpaper): рисунок, картинка или цвет.
 wallpaper = []
 # Уведомления (mercurius notify): сервер org.freedesktop.Notifications.

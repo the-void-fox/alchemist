@@ -1431,6 +1431,14 @@ impl Shell {
         Some(&mut view.ui)
     }
 
+    /// Нарисовать поверхность заново, ничего в ней не меняя: подвинулась
+    /// подложка. Диктору новое дерево не нужно.
+    pub fn redraw(&mut self, id: SurfaceId) {
+        if let Some(view) = self.views.iter_mut().find(|v| v.id == id) {
+            view.dirty = true;
+        }
+    }
+
     /// Виджеты поверхности — не помечая её устаревшей: узнать что-то у
     /// виджета, ничего не перерисовывая.
     pub fn peek(&mut self, id: SurfaceId) -> Option<&mut Ui> {

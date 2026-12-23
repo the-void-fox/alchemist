@@ -1,21 +1,28 @@
 //! Линия за плашками панели: тонкая, посередине высоты, через весь экран
 //! от края до края; видна в просветах между плашками.
 //!
-//! Сейчас ровная. Форма — в одном месте, [`Line::path`]: чтобы оживить её
-//! (волна звука), достаточно вернуть оттуда другой путь и отвечать `true` из
-//! [`Backdrop::animating`], пока она движется.
+//! Ровная, а пока играет звук — волной (`bar-wave`, `[line] wave`):
+//! форму считает [`super::wave`], кадры заводит панель.
 
 use mercurius::{paint::Painter, ui::Backdrop, widget::Cx};
 use vello_cpu::kurbo::{BezPath, Rect, Stroke};
 
 const WIDTH: f64 = 1.0;
 
-pub struct Line;
+#[derive(Default)]
+pub struct Line {
+    #[cfg(feature = "bar-wave")]
+    pub wave: std::rc::Rc<std::cell::RefCell<super::wave::Form>>,
+}
 
 impl Line {
     /// Форма линии в полосе `area`: точно по пикселям, чтобы не двоилась.
     fn path(&self, area: Rect) -> BezPath {
         let y = area.center().y.floor() + WIDTH / 2.0;
+        #[cfg(feature = "bar-wave")]
+        if let Some(path) = self.wave.borrow().path(area, y) {
+            return path;
+        }
         let mut path = BezPath::new();
         path.move_to((area.x0, y));
         path.line_to((area.x1, y));
@@ -39,7 +46,9 @@ mod tests {
 
     #[test]
     fn line_runs_edge_to_edge_through_the_middle() {
-        let bounds = Line.path(Rect::new(0.0, 0.0, 400.0, 40.0)).bounding_box();
+        let bounds = Line::default()
+            .path(Rect::new(0.0, 0.0, 400.0, 40.0))
+            .bounding_box();
         assert_eq!((bounds.x0, bounds.x1), (0.0, 400.0));
         assert_eq!((bounds.y0, bounds.y1), (20.5, 20.5));
     }
@@ -48,7 +57,7 @@ mod tests {
     fn line_is_the_only_thing_on_an_empty_panel_and_asks_no_frames() {
         let mut ui = Ui::new(Theme::default(), "test")
             .transparent()
-            .backdrop(Line);
+            .backdrop(Line::default());
         ui.resize(400.0, 40.0);
         let mut painter = Painter::new();
         painter.begin(400, 40, 1.0);

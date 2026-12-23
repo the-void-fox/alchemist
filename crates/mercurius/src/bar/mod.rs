@@ -44,6 +44,8 @@ mod sys;
 mod tray;
 #[cfg(feature = "bar-tray")]
 mod tray_view;
+#[cfg(feature = "bar-wave")]
+mod wave;
 #[cfg(feature = "bar-workspaces")]
 mod workspaces;
 
@@ -82,6 +84,8 @@ const BUILTIN: &str = include_str!("../../bar.toml");
 
 const CONFIG: u64 = 1;
 const DND: u64 = 2;
+#[cfg(feature = "bar-wave")]
+const WAVE: u64 = 3;
 const CLOCK: u64 = 1 << 32;
 /// Черта между группами — в списках модулей.
 const RULE: &str = "|";
@@ -152,6 +156,31 @@ struct IslandsConfig {
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct LineConfig {
     enabled: bool,
+    /// Идёт волной, пока играет звук (фича `bar-wave`).
+    #[cfg_attr(not(feature = "bar-wave"), allow(dead_code))]
+    wave: bool,
+    #[cfg_attr(not(feature = "bar-wave"), allow(dead_code))]
+    wave_form: WaveForm,
+    #[cfg_attr(not(feature = "bar-wave"), allow(dead_code))]
+    wave_span: f64,
+    #[cfg_attr(not(feature = "bar-wave"), allow(dead_code))]
+    wave_height: f64,
+    #[cfg_attr(not(feature = "bar-wave"), allow(dead_code))]
+    wave_length: f64,
+    #[cfg_attr(not(feature = "bar-wave"), allow(dead_code))]
+    wave_speed: f64,
+    #[cfg_attr(not(feature = "bar-wave"), allow(dead_code))]
+    wave_fps: f64,
+}
+
+/// Какой волной идёт линия.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+enum WaveForm {
+    /// Повторяет сам звук, как осциллограф.
+    Sound,
+    /// Своя плавная волна; от звука — только высота.
+    Calm,
 }
 
 /// Карточки модулей — все разом; у модуля — ещё и свой ключ `card`.
@@ -490,6 +519,8 @@ struct Bar {
     bluetooth: BluetoothState,
     #[cfg(feature = "bar-cards")]
     cards: cards::Cards,
+    #[cfg(feature = "bar-wave")]
+    wave: wave::Wave,
     subscribed: bool,
     /// Номер очередного тика часов: перечитали настройки — старый тик
     /// не заводит второй.
@@ -530,6 +561,8 @@ impl Bar {
             bluetooth: BluetoothState::default(),
             #[cfg(feature = "bar-cards")]
             cards: cards::Cards::default(),
+            #[cfg(feature = "bar-wave")]
+            wave: wave::Wave::default(),
             subscribed: false,
             ticks: 0,
         }
@@ -550,6 +583,27 @@ impl Bar {
         if want.cpu || want.memory || want.network || want.battery || want.vpn || want.audio {
             let interval = Duration::from_secs_f64(c.interval.clamp(0.25, 60.0));
             self.poke = Some(sys::start(shell.sender(), want, interval));
+        }
+    }
+
+    /// Слушать звук, если линия есть и ей разрешено идти волной.
+    #[cfg(feature = "bar-wave")]
+    fn start_wave(&mut self, shell: &Shell) {
+        let c = &self.config;
+        let on = c.style == Style::Islands && c.line.enabled && c.line.wave;
+        self.wave.listen(on, || shell.sender());
+    }
+
+    /// Кадр волны: перерисовать панели и, если она ещё идёт, завести
+    /// следующий.
+    #[cfg(feature = "bar-wave")]
+    fn wave_tick(&mut self, shell: &mut Shell) {
+        let motion = shell.theme().motion("bar", "wave", "bar");
+        if self.wave.step(&self.config.line, &motion, shell.now()) {
+            shell.after(wave::frame(&self.config.line), WAVE);
+        }
+        for panel in &self.panels {
+            shell.redraw(panel.id);
         }
     }
 
@@ -644,7 +698,10 @@ impl Bar {
                     .input_on_plates()
                     .root(root(c.islands.margin.max(0.0), c.plate().0));
                 if c.line.enabled {
-                    ui.backdrop(Line)
+                    ui.backdrop(Line {
+                        #[cfg(feature = "bar-wave")]
+                        wave: self.wave.form(),
+                    })
                 } else {
                     ui
                 }
@@ -1803,6 +1860,8 @@ impl Program for Bar {
             self.bluetooth.asks = Some(bluetooth::start(shell.sender(), bluetooth::Bus::System));
         }
         self.start_poll(shell);
+        #[cfg(feature = "bar-wave")]
+        self.start_wave(shell);
         self.tick(shell);
         self.sync_panels(shell, true);
     }
@@ -1951,6 +2010,10 @@ impl Program for Bar {
         if token & MENU_HOVER != 0 {
             return self.menu_hover_done(shell, token);
         }
+        #[cfg(feature = "bar-wave")]
+        if token == WAVE {
+            return self.wave_tick(shell);
+        }
         if token == CLOCK | self.ticks {
             self.refresh(shell);
             self.tick(shell);
@@ -1977,6 +2040,22 @@ impl Program for Bar {
             }
             Err(other) => other,
         };
+        #[cfg(feature = "bar-wave")]
+        {
+            message = match message.downcast::<wave::Heard>() {
+                Ok(sound) => {
+                    // Слой выключен — и кадров нет.
+                    let moves = shell.theme().motion("bar", "wave", "bar");
+                    if !moves.length().is_zero()
+                        && self.wave.heard(&self.config.line, &sound, shell.now())
+                    {
+                        shell.after(wave::frame(&self.config.line), WAVE);
+                    }
+                    return;
+                }
+                Err(other) => other,
+            };
+        }
         #[cfg(feature = "bar-cards")]
         {
             message = match message.downcast::<cards::Fresh>() {
@@ -2043,6 +2122,8 @@ impl Program for Bar {
                     self.subscribed = true;
                 }
                 self.start_poll(shell);
+                #[cfg(feature = "bar-wave")]
+                self.start_wave(shell);
                 self.tick(shell);
                 self.sync_panels(shell, false);
             }
