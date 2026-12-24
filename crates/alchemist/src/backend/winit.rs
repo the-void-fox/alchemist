@@ -188,6 +188,7 @@ impl Alchemist {
     fn draw(&self, winit: &mut Winit) {
         let size = winit.graphics.window_size();
         // Курсор рисует внешний композитор, значок перетаскивания — мы.
+        (winit.graphics.window()).set_cursor_visible(!self.cursor_hidden());
         let mut elements = self.dnd_icon_elements(winit.graphics.renderer(), &winit.output);
         elements.extend(self.scene_elements(winit.graphics.renderer(), &winit.output, self.now()));
         let mut feedback = None;

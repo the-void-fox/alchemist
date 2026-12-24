@@ -77,6 +77,7 @@ impl Alchemist {
                 self.on_button(button.code(), ButtonState::Released, time);
             }
             Pointer::Scroll(steps) => {
+                self.show_cursor();
                 if self.input_grab().is_some() {
                     self.grabbed_scroll(0.0, steps);
                     return Ok(());

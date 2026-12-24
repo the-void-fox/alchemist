@@ -7,6 +7,8 @@ use crate::config::{InputConfig, PointerConfig};
 
 const KEYBOARD: &str = "клавиатура";
 const FOCUS: &str = "фокус";
+#[cfg(feature = "cursor-hide")]
+const CURSOR: &str = "курсор";
 const MOUSE: &str = "мышь";
 const TOUCHPAD: &str = "тачпад";
 
@@ -56,6 +58,22 @@ pub const KNOBS: &[Knob] = &[
         "Окно под курсором в фокусе без клика",
     )
     .group(FOCUS),
+    #[cfg(feature = "cursor-hide")]
+    Knob::toggle(
+        "hide-cursor-typing",
+        "Прятать при печати",
+        "Шевельнёте мышь — виден снова",
+    )
+    .group(CURSOR),
+    #[cfg(feature = "cursor-hide")]
+    Knob::number(
+        "hide-cursor-after",
+        "Прятать без дела",
+        "Когда мышь стоит; 0 — не прятать",
+        (0.0, 60.0, 1.0),
+        "с",
+    )
+    .group(CURSOR),
     Knob::choice(
         "mouse.accel-profile",
         "Ускорение",

@@ -4,6 +4,11 @@ mod animation;
 mod backend;
 mod binds;
 mod config;
+#[cfg(feature = "cursor-hide")]
+mod cursor;
+#[cfg(not(feature = "cursor-hide"))]
+#[path = "cursor_off.rs"]
+mod cursor;
 mod decor;
 mod drop_hint;
 mod effects;
