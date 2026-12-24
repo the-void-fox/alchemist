@@ -19,7 +19,7 @@
 use std::{f64::consts::TAU, sync::Arc};
 
 use mercurius::{
-    paint::Painter,
+    paint::{Painter, Pass},
     text::{TextStyle, glyph_outlines, ink_bounds},
     theme::{Colors, Rgba, Stage},
     widget::Cx,
@@ -38,6 +38,8 @@ const OUTER: f64 = 540.0;
 const INNER: f64 = 440.0;
 const SCALE: f64 = 500.0;
 const ELEMENTS: f64 = 465.0;
+/// Длина деления крупной шкалы.
+const LONG_TICK: f64 = 26.0;
 /// Радиус, по которому стоят буквы девиза, и где девиз начинается (угол
 /// от востока по часовой стрелке).
 const MOTTO_R: f64 = 554.0;
@@ -1081,22 +1083,34 @@ impl SignArt {
     ) {
         let k = self.k;
         let sc = (rect.width().min(rect.height()) / 1440.0).clamp(0.5, 2.0);
-        if let Some(tile) = &self.grain {
+        let still = painter.pass() != Pass::Moving;
+        if let Some(tile) = self.grain.as_ref().filter(|_| still) {
             paint_grain(painter, tile, rect);
         }
-        let circle = |p: &mut Painter| {
-            p.stroke_path(&self.circles, Stroke::new(1.0), c.line);
-            // Шкалы: поворачиваются только они.
+        // Шкалы: поворачиваются только они.
+        let scales = |p: &mut Painter| {
             p.stroke_path(
                 &ticks(SCALE * k, 12.0 * k, 72, turn.small),
                 Stroke::new(2.0),
                 c.line,
             );
             p.stroke_path(
-                &ticks(SCALE * k, 26.0 * k, 12, turn.large),
+                &ticks(SCALE * k, LONG_TICK * k, 12, turn.large),
                 Stroke::new(2.5),
                 c.line_strong,
             );
+        };
+        let circle = |p: &mut Painter| {
+            let pass = p.pass();
+            if pass != Pass::Moving {
+                p.stroke_path(&self.circles, Stroke::new(1.0), c.line);
+            }
+            if pass != Pass::Still {
+                scales(p);
+            }
+            if pass == Pass::Moving {
+                return;
+            }
             if let Some(cn) = &self.construction {
                 p.stroke_path(&cn.lines, Stroke::new(1.0), c.line);
                 p.stroke_path(&cn.solid, Stroke::new(1.0), c.line);
@@ -1141,7 +1155,30 @@ impl SignArt {
             wedge.close_path();
             p.clipped_path(&wedge, circle);
         });
-        painter.faded(drawn, |painter| self.paint_notes(painter, c, rect, sc));
+        if still {
+            painter.faded(drawn, |painter| self.paint_notes(painter, c, rect, sc));
+        }
+    }
+
+    /// Где бывают деления шкал: пояс вокруг `center` кусочками — в них
+    /// раз в десять меньше точек, чем во всём круге.
+    pub fn moving(&self, center: Point) -> Vec<Rect> {
+        // Кратно четырём: дуга кусочка не выходит за рамку своих концов.
+        const PIECES: usize = 32;
+        // Запас на толщину и сглаживание.
+        let half = LONG_TICK / 2.0 * self.k + 3.0;
+        let (near, far) = (SCALE * self.k - half, SCALE * self.k + half);
+        let at = |r: f64, i: usize| {
+            let (sin, cos) = (i as f64 * TAU / PIECES as f64).sin_cos();
+            center + (r * cos, r * sin)
+        };
+        (0..PIECES)
+            .map(|i| {
+                Rect::from_points(at(near, i), at(far, i + 1))
+                    .union(Rect::from_points(at(far, i), at(near, i + 1)))
+                    .inflate(3.0, 3.0)
+            })
+            .collect()
     }
 
     /// Подпись знака и метка стадии на полях.

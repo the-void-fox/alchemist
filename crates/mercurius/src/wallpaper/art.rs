@@ -494,6 +494,8 @@ pub struct Art {
     pub clock: Option<Duration>,
     /// Последний нарисованный круг и скорость его самой быстрой точки.
     motion: Option<(Rect, f64)>,
+    /// Где движутся части вида `sign`: их можно рисовать отдельно.
+    moving: Vec<Rect>,
 }
 
 /// Перо для обводки — тонкое, на целые пиксели не смотрим.
@@ -519,6 +521,7 @@ impl Art {
             grain: None,
             clock: None,
             motion: None,
+            moving: Vec::new(),
         }
     }
 
@@ -529,6 +532,7 @@ impl Art {
         self.sign = None;
         self.grain = None;
         self.motion = None;
+        self.moving.clear();
     }
 
     /// Где рисунок движется (логические точки поверхности) и сколько
@@ -715,6 +719,10 @@ impl Art {
             .map_or(0.0, |start| cx.now.saturating_sub(start).as_secs_f64());
         if let Some(art) = &self.sign {
             art.paint(painter, &cx.theme.colors, rect, center, t);
+            self.moving = (art.moving(center).into_iter())
+                .map(|r| r.intersect(rect))
+                .filter(|r| r.area() > 0.0)
+                .collect();
         }
         let reach = big * 1.02 + 16.0;
         let disc = Rect::from_center_size(center, (reach * 2.0, reach * 2.0)).intersect(rect);
@@ -984,6 +992,9 @@ impl Widget for Art {
         let (position, size) = (self.sketch.position, self.sketch.size);
         self.paint_art(cx, painter, rect, position, size);
     }
+    fn moving(&self) -> Option<&[Rect]> {
+        (self.clock.is_some() && !self.moving.is_empty()).then_some(&self.moving)
+    }
     fn input(&mut self, _: &mut Cx, _: Rect, _: Input) -> Option<Response> {
         None
     }
@@ -1163,6 +1174,89 @@ mod tests {
         }
         let per = start.elapsed() / n as u32;
         eprintln!("круг {rw}×{rh} + копия кадра: {per:?}; край — {speed:.2} px/с");
+        // Только движущееся: так рисует Shell::draw_moving.
+        if ui.moving().is_empty() {
+            return;
+        }
+        let start = std::time::Instant::now();
+        for i in 0..n {
+            painter.begin_region(rw, rh, 1.0, (disc.x0, disc.y0));
+            ui.paint_moving(&mut painter, Duration::from_millis(i * 33));
+            painter.finish_over(&mut region);
+        }
+        eprintln!("только движущееся: {:?}", start.elapsed() / n as u32);
+    }
+
+    /// Неподвижное и движущееся по отдельности дают тот же кадр, а за
+    /// своими местами движущееся не бывает.
+    #[test]
+    fn moving_parts_over_still_ones_are_the_same_picture() {
+        use mercurius::{
+            layout::Group,
+            paint::{Painter, Pass},
+            theme::Theme,
+            ui::Ui,
+        };
+        let sketch = Sketch {
+            seed: 7,
+            style: Style::Sign,
+            position: 0.62,
+            size: 0.8,
+            caption: true,
+            sign: SignChoice::Sulfur,
+            parts: SignParts {
+                motto: true,
+                construction: true,
+                grain: true,
+                margin_note: true,
+            },
+            look: Look::default(),
+            date: "XV · XII · MMXXVI".into(),
+        };
+        let mut ui = Ui::new(Theme::default(), "test").root(Group::column().padding(0.0).gap(0.0));
+        let mut art = Art::new("art", sketch);
+        art.clock = Some(Duration::ZERO);
+        ui.push(art);
+        let (w, h) = (960u16, 540u16);
+        ui.resize(f64::from(w), f64::from(h));
+        let mut painter = Painter::new();
+        let size = usize::from(w) * usize::from(h) * 4;
+        let mut still = vec![0u8; size];
+        painter.begin(w, h, 1.0);
+        painter.only(Pass::Still);
+        ui.paint(&mut painter, Duration::ZERO);
+        painter.finish(&mut still);
+        let places = ui.moving();
+        assert!(!places.is_empty());
+        for at in [0, 7, 100, 1234].map(Duration::from_secs) {
+            let mut whole = vec![0u8; size];
+            painter.begin(w, h, 1.0);
+            ui.paint(&mut painter, at);
+            painter.finish(&mut whole);
+            let mut split = still.clone();
+            painter.begin(w, h, 1.0);
+            ui.paint_moving(&mut painter, at);
+            painter.finish_over(&mut split);
+            for (i, (a, b)) in whole.iter().zip(&split).enumerate() {
+                assert!(a.abs_diff(*b) <= 2, "{at:?}: точка {i}: {a} и {b}");
+            }
+            for (i, (a, b)) in split.iter().zip(&still).enumerate() {
+                let p = (
+                    (i / 4 % usize::from(w)) as f64,
+                    (i / 4 / usize::from(w)) as f64,
+                );
+                let inside = |r: &Rect| {
+                    p.0 >= r.x0.floor()
+                        && p.0 < r.x1.ceil()
+                        && p.1 >= r.y0.floor()
+                        && p.1 < r.y1.ceil()
+                };
+                assert!(
+                    a == b || places.iter().any(inside),
+                    "{at:?}: {p:?} вне мест"
+                );
+            }
+        }
     }
 
     #[test]

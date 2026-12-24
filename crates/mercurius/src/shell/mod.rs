@@ -87,14 +87,17 @@ use smithay_client_toolkit::{
             window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
         },
     },
-    shm::{Shm, ShmHandler, slot::SlotPool},
+    shm::{
+        Shm, ShmHandler,
+        slot::{Buffer, SlotPool},
+    },
 };
 use tracing::{debug, trace, warn};
 use transmutatio::{Motion, Tween};
 use vello_cpu::kurbo::{Point, Rect};
 
 use crate::{
-    paint::Painter,
+    paint::{Painter, Pass},
     theme::{Theme, ThemeSource},
     ui::Ui,
     widget::{Input, Key, Response, Scroll},
@@ -514,6 +517,16 @@ impl Surface {
     }
 }
 
+/// Неподвижное куска, нарисованное один раз: [`Shell::draw_moving`].
+struct Still {
+    /// Пиксели буфера: слева, сверху, ширина, высота.
+    region: (i32, i32, i32, i32),
+    /// RGBA.
+    pixels: Vec<u8>,
+    /// Буферы кадров: вне мест движущегося в них одно и то же.
+    buffers: Vec<Buffer>,
+}
+
 /// Одна поверхность: её виджеты и всё, что нужно, чтобы их рисовать.
 struct View {
     id: SurfaceId,
@@ -543,6 +556,8 @@ struct View {
     last: Vec<u8>,
     region_painter: Option<Painter>,
     scratch: Vec<u8>,
+    /// Неподвижное куска, если движущееся рисуется отдельно.
+    still: Option<Still>,
     /// Диктору — новое дерево, когда дойдут руки.
     access_stale: bool,
     access: access::Access,
@@ -1145,6 +1160,7 @@ impl Shell {
             region: None,
             last: Vec::new(),
             region_painter: None,
+            still: None,
             scratch: Vec::new(),
             access_stale: true,
             access,
@@ -1678,6 +1694,7 @@ impl Shell {
             return self.draw_region(index);
         }
         view.region = None;
+        view.still = None;
         let (w, h) = (
             view.width as i32 * view.scale,
             view.height as i32 * view.scale,
@@ -1776,6 +1793,10 @@ impl Shell {
         if rw <= 0 || rh <= 0 {
             return;
         }
+        let moving = view.ui.moving();
+        if !moving.is_empty() && !view.ui.revealing(now) {
+            return self.draw_moving(index, (x0, y0, rw, rh), &moving);
+        }
         let (buffer, canvas) = match self.pool.create_buffer(w, h, w * 4, self.format) {
             Ok(b) => b,
             Err(e) => {
@@ -1815,6 +1836,119 @@ impl Shell {
         view.dirty = view.ui.animating(now);
         // Ширины доехали — у виджетов новые места: диктору новое дерево.
         view.access_stale |= view.ui.take_moved();
+    }
+
+    /// Кусок `region` (пиксели: слева, сверху, ширина, высота), в котором
+    /// движется только то, что в `moving`: неподвижное рисуется один раз, а
+    /// композитору достаются лишь эти места.
+    fn draw_moving(&mut self, index: usize, region: (i32, i32, i32, i32), moving: &[Rect]) {
+        let now = self.now();
+        let view = &mut self.views[index];
+        let (x0, y0, rw, rh) = region;
+        let sf = f64::from(view.scale);
+        let (w, h) = (
+            view.width as i32 * view.scale,
+            view.height as i32 * view.scale,
+        );
+        let painter = view.region_painter.get_or_insert_with(Painter::new);
+        let begin = |painter: &mut Painter| {
+            painter.begin_region(rw as u16, rh as u16, sf, (f64::from(x0), f64::from(y0)));
+        };
+        if view.still.as_ref().is_none_or(|s| s.region != region) {
+            let mut pixels = vec![0; (rw * rh * 4) as usize];
+            begin(painter);
+            painter.only(Pass::Still);
+            view.ui.paint(painter, now);
+            painter.finish(&mut pixels);
+            view.scratch.clear();
+            view.scratch.extend_from_slice(&pixels);
+            view.still = Some(Still {
+                region,
+                pixels,
+                buffers: Vec::new(),
+            });
+        }
+        let Some(still) = &mut view.still else { return };
+        // Места — пикселями куска.
+        let places: Vec<[usize; 4]> = (moving.iter())
+            .map(|r| {
+                let x = |v: f64| (v - f64::from(x0)).clamp(0.0, f64::from(rw)) as usize;
+                let y = |v: f64| (v - f64::from(y0)).clamp(0.0, f64::from(rh)) as usize;
+                [
+                    x((r.x0 * sf).floor()),
+                    y((r.y0 * sf).floor()),
+                    x((r.x1 * sf).ceil()),
+                    y((r.y1 * sf).ceil()),
+                ]
+            })
+            .filter(|[x0, y0, x1, y1]| x0 < x1 && y0 < y1)
+            .collect();
+        let row = rw as usize * 4;
+        for [x0, y0, x1, y1] in &places {
+            for y in *y0..*y1 {
+                let line = y * row + x0 * 4..y * row + x1 * 4;
+                view.scratch[line.clone()].copy_from_slice(&still.pixels[line]);
+            }
+        }
+        begin(painter);
+        view.ui.paint_moving(painter, now);
+        painter.finish_over(&mut view.scratch);
+
+        // Буфер, который композитор уже вернул, отличается только этими
+        // местами: остальное в него не копировать.
+        let free = (still.buffers.iter()).position(|b| b.canvas(&mut self.pool).is_some());
+        let buffer = match free {
+            Some(at) => still.buffers.remove(at),
+            None => match self.pool.create_buffer(w, h, w * 4, self.format) {
+                Ok((buffer, canvas)) => {
+                    canvas.copy_from_slice(&view.last);
+                    buffer
+                }
+                Err(e) => {
+                    warn!("буфер {w}×{h}: {e}");
+                    return;
+                }
+            },
+        };
+        let Some(canvas) = buffer.canvas(&mut self.pool) else {
+            return;
+        };
+        let swap = self.format == wl_shm::Format::Argb8888;
+        let surface = view.surface.wl_surface();
+        for [px0, py0, px1, py1] in &places {
+            for y in *py0..*py1 {
+                let from = &view.scratch[y * row + px0 * 4..y * row + px1 * 4];
+                let at = ((y0 as usize + y) * w as usize + x0 as usize + px0) * 4;
+                let to = &mut canvas[at..at + from.len()];
+                to.copy_from_slice(from);
+                if swap {
+                    for px in to.chunks_exact_mut(4) {
+                        px.swap(0, 2);
+                    }
+                }
+            }
+            surface.damage_buffer(
+                x0 + *px0 as i32,
+                y0 + *py0 as i32,
+                (px1 - px0) as i32,
+                (py1 - py0) as i32,
+            );
+        }
+        surface.frame(&self.qh, FrameCallbackData(surface.clone()));
+        if let Err(e) = buffer.attach_to(surface) {
+            warn!("буфер не прикрепить: {e}");
+        }
+        view.surface.commit();
+        still.buffers.push(buffer);
+        // Больше трёх не нужно: показанный, следующий и запасной.
+        if still.buffers.len() > 3 {
+            still.buffers.remove(0);
+        }
+        view.frame_pending = true;
+        view.pending_since = now;
+        view.unsettled = false;
+        view.ui.committed(self.start.elapsed());
+        view.dirty = view.ui.animating(now);
     }
 
     /// Виджеты поверхности что-то сообщили: программе — разобраться,
