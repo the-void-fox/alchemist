@@ -39,6 +39,8 @@ pub enum Control {
     Options(&'static [Opt]),
     /// Переключатель: `true` или `false`.
     Toggle,
+    /// Своя строка; применяется по Enter. Пустая — как задумано.
+    Text,
 }
 
 /// Пункт строкового выбора: подпись и что пишется в Соль.
@@ -268,6 +270,13 @@ static LOOK: &[Row] = &[
     ),
 ];
 
+const CORNERS: Control = options(&[
+    opt("↖", "top-left"),
+    opt("↗", "top-right"),
+    opt("↙", "bottom-left"),
+    opt("↘", "bottom-right"),
+]);
+
 static WALLPAPER: &[Row] = &[
     row!(
         "wallpaper.kind",
@@ -367,6 +376,143 @@ static WALLPAPER: &[Row] = &[
         "Метка стадии",
         "На полях внизу справа",
         Control::Toggle
+    ),
+    row!(
+        "wallpaper.parts.sign.x",
+        "знак",
+        "Знак вправо",
+        "В долях радиуса круга; круг остаётся на месте",
+        range(-0.7, 0.7, 0.01)
+    ),
+    row!(
+        "wallpaper.parts.sign.y",
+        "знак",
+        "Знак вниз",
+        "В долях радиуса круга",
+        range(-0.7, 0.7, 0.01)
+    ),
+    row!(
+        "wallpaper.parts.sign.scale",
+        "знак",
+        "Размер знака",
+        "1 — как в макете; построение — вместе с ним",
+        range(0.2, 1.6, 0.05)
+    ),
+    row!(
+        "wallpaper.parts.motto.text",
+        "тексты",
+        "Девиз",
+        "Дугой по поясу; применить — Enter",
+        Control::Text
+    ),
+    row!(
+        "wallpaper.parts.caption.title",
+        "тексты",
+        "Подпись",
+        "Крупно; пусто — имя вещества",
+        Control::Text
+    ),
+    row!(
+        "wallpaper.parts.caption.subtitle",
+        "тексты",
+        "Подпись, вторая строка",
+        "Пусто — что вещество значит",
+        Control::Text
+    ),
+    row!(
+        "wallpaper.parts.caption.note",
+        "тексты",
+        "Подпись, мелкая строка",
+        "Пусто — номер круга",
+        Control::Text
+    ),
+    row!(
+        "wallpaper.parts.margin-note.title",
+        "тексты",
+        "Метка",
+        "Пусто — стадия темы",
+        Control::Text
+    ),
+    row!(
+        "wallpaper.parts.margin-note.subtitle",
+        "тексты",
+        "Метка, вторая строка",
+        "Пусто — номер стадии",
+        Control::Text
+    ),
+    row!(
+        "wallpaper.parts.caption.corner",
+        "места надписей",
+        "Угол подписи",
+        "Слева или справа, вверху или внизу",
+        CORNERS
+    ),
+    row!(
+        "wallpaper.parts.caption.margin-x",
+        "места надписей",
+        "Подпись от бокового края",
+        "Точек макета 2560×1440",
+        range(0.0, 1200.0, 4.0)
+    ),
+    row!(
+        "wallpaper.parts.caption.margin-y",
+        "места надписей",
+        "Подпись от верха или низа",
+        "Точек макета 2560×1440",
+        range(0.0, 1200.0, 2.0)
+    ),
+    row!(
+        "wallpaper.parts.margin-note.corner",
+        "места надписей",
+        "Угол метки",
+        "Слева или справа, вверху или внизу",
+        CORNERS
+    ),
+    row!(
+        "wallpaper.parts.margin-note.margin-x",
+        "места надписей",
+        "Метка от бокового края",
+        "Точек макета 2560×1440",
+        range(0.0, 1200.0, 4.0)
+    ),
+    row!(
+        "wallpaper.parts.margin-note.margin-y",
+        "места надписей",
+        "Метка от верха или низа",
+        "Точек макета 2560×1440",
+        range(0.0, 1200.0, 2.0)
+    ),
+    row!(
+        "wallpaper.parts.grain.kind",
+        "зерно",
+        "Из чего зерно",
+        "Точки как попало, точки равномерно или волокна бумаги",
+        options(&[
+            opt("белый шум", "white"),
+            opt("синий", "blue"),
+            opt("волокна", "fiber"),
+        ])
+    ),
+    row!(
+        "wallpaper.parts.grain.density",
+        "зерно",
+        "Плотность зерна",
+        "Какая доля точек закрашена",
+        range(0.0, 0.8, 0.02)
+    ),
+    row!(
+        "wallpaper.parts.grain.strength",
+        "зерно",
+        "Сила зерна",
+        "1 — как в макете: едва заметно",
+        range(0.0, 8.0, 0.1)
+    ),
+    row!(
+        "wallpaper.parts.grain.seed",
+        "зерно",
+        "Россыпь",
+        "Другое число — другая россыпь",
+        slider(0, 99)
     ),
     row!(
         "wallpaper.art.animate",
@@ -995,6 +1141,10 @@ pub fn config_note(row: &Row, config: &Reader) -> Option<String> {
             "«выключено»"
         }
         .to_owned(),
+        Control::Text => match config.text(row.keys[0])? {
+            "" => "«как задумано»".to_owned(),
+            text => format!("«{text}»"),
+        },
     })
 }
 
@@ -1041,6 +1191,7 @@ mod tests {
                         let text = value.as_str().unwrap_or_else(|| panic!("{key}: не строка"));
                         assert!(option_of(options, text).is_some(), "{key}: «{text}»");
                     }
+                    Control::Text => assert!(value.is_str(), "{key}: не строка"),
                     _ => panic!("{key}: такого выбора у ролей нет"),
                 }
             }

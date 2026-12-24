@@ -68,6 +68,9 @@ const WIDTH: u32 = 1600;
 /// Через сколько перечитать плагины после щелчка: Alchemist успеет применить.
 const RECHECK: Duration = Duration::from_millis(500);
 
+/// Начало имени текстового поля строки: `text:ключ=значение`.
+const TEXT: &str = "text:";
+
 /// Отступ в «Закрепить в Nix»: ключ в памяти программы, шаг и предел.
 const INDENT: &str = "settings.freeze-indent";
 const INDENT_STEP: usize = 2;
@@ -892,6 +895,27 @@ impl Settings {
                     }
                 }
             }
+            Control::Text => {
+                let text = now.text(row.keys[0]).unwrap_or("");
+                if lock.is_some() {
+                    let text = if text.is_empty() {
+                        "как задумано"
+                    } else {
+                        text
+                    };
+                    ui.push(Locked::new(&format!("{id}:locked"), text, None));
+                } else {
+                    // Значение — в имени, как у ручек плагинов: сменилось —
+                    // поле новое, нет — остаётся с тем, что успели набрать.
+                    let field = format!("{TEXT}{id}={text}");
+                    ui.push_kept(TextInput::new(&field, "как задумано"));
+                    if let Some(input) = ui.get_mut::<TextInput>(&field)
+                        && input.text().is_empty()
+                    {
+                        input.set_text(text);
+                    }
+                }
+            }
             Control::Toggle => {
                 let on = now.flag(row.keys[0]).unwrap_or(false);
                 if lock.is_some() {
@@ -1291,7 +1315,7 @@ impl Settings {
         if let Some(ui) = shell.ui(window) {
             let knobs: Vec<String> = (ui.ids())
                 .filter(|id| {
-                    [knobs::PREFIX, monitors::PREFIX, "snd:", "power:"]
+                    [knobs::PREFIX, monitors::PREFIX, TEXT, "snd:", "power:"]
                         .iter()
                         .any(|prefix| id.starts_with(prefix))
                 })
@@ -1421,8 +1445,15 @@ impl Settings {
             }
             return true;
         }
+        let id = match id.strip_prefix(TEXT) {
+            Some(field) => field.split_once('=').map_or(field, |(row, _)| row),
+            None => id,
+        };
         let Some(row) = find(id) else { return false };
         match (&row.control, r) {
+            (Control::Text, Response::Submitted(text)) => {
+                self.put(row.keys[0], text.trim().into());
+            }
             (Control::Range { min, max, step }, Response::Changed(v)) => {
                 let n = snap(v, *min, *max, *step);
                 if let Some(ui) = shell.ui(surface)

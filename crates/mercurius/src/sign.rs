@@ -49,6 +49,9 @@ const MOTTO: &str = "VISITA · INTERIORA · TERRAE · RECTIFICANDO · INVENIES �
 const GRAIN_TILE: u16 = 256;
 const GRAIN_DENSITY: f64 = 0.2;
 const GRAIN_INK: f64 = 0.019;
+/// Высота подписи и метки стадии: от верха первой строки до низа последней.
+const CAPTION_H: f64 = 170.0;
+const NOTE_H: f64 = 43.0;
 /// Скорости шкал, обороты в минуту (мелкая и крупная — в разные стороны).
 pub const SMALL_SPEED: f64 = 0.03;
 pub const LARGE_SPEED: f64 = -0.02;
@@ -163,6 +166,174 @@ impl SignKind {
             Self::Sun => "U+2609",
         }
     }
+}
+
+/// Угол экрана, у которого стоит надпись.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Corner {
+    TopLeft,
+    TopRight,
+    #[default]
+    BottomLeft,
+    BottomRight,
+}
+
+impl Corner {
+    /// Где левый верхний угол блока `size`, если от краёв `rect` отступить
+    /// на `margin`.
+    fn place(self, rect: Rect, margin: (f64, f64), size: (f64, f64)) -> Point {
+        let left = matches!(self, Self::TopLeft | Self::BottomLeft);
+        let top = matches!(self, Self::TopLeft | Self::TopRight);
+        Point::new(
+            if left {
+                rect.x0 + margin.0
+            } else {
+                rect.x1 - margin.0 - size.0
+            },
+            if top {
+                rect.y0 + margin.1
+            } else {
+                rect.y1 - margin.1 - size.1
+            },
+        )
+    }
+
+    /// На сколько сдвинуть строку шириной `line` в блоке шириной `block`:
+    /// у правого края строки прижаты вправо.
+    fn indent(self, block: f64, line: f64) -> f64 {
+        match self {
+            Self::TopLeft | Self::BottomLeft => 0.0,
+            Self::TopRight | Self::BottomRight => block - line,
+        }
+    }
+}
+
+/// Из чего зерно бумаги.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum GrainKind {
+    /// Точки как попало.
+    #[default]
+    White,
+    /// Точки равномерно, без сгустков и пустот.
+    Blue,
+    /// Короткие волокна.
+    Fiber,
+}
+
+/// `[parts.grain]` из wallpaper.toml.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Grain {
+    pub kind: GrainKind,
+    /// Доля закрашенных точек.
+    pub density: f64,
+    /// Во сколько раз ярче, чем в макете.
+    pub strength: f64,
+    pub seed: u64,
+}
+
+impl Default for Grain {
+    fn default() -> Self {
+        Self {
+            kind: GrainKind::White,
+            density: GRAIN_DENSITY,
+            strength: 1.0,
+            seed: 0,
+        }
+    }
+}
+
+/// `[parts.sign]`: знак отдельно от круга. Сдвиг — в долях радиуса круга.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct SignPlace {
+    pub x: f64,
+    pub y: f64,
+    pub scale: f64,
+}
+
+impl Default for SignPlace {
+    fn default() -> Self {
+        Self {
+            x: 0.0,
+            y: 0.0,
+            scale: 1.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct MottoText {
+    /// Пусто — [`MOTTO`].
+    pub text: String,
+}
+
+/// `[parts.caption]`: пустая строка — своя, как в макете.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct CaptionLook {
+    pub corner: Corner,
+    pub margin_x: f64,
+    pub margin_y: f64,
+    pub title: String,
+    pub subtitle: String,
+    pub note: String,
+}
+
+impl Default for CaptionLook {
+    fn default() -> Self {
+        Self {
+            corner: Corner::BottomLeft,
+            margin_x: 64.0,
+            margin_y: 90.0,
+            title: String::new(),
+            subtitle: String::new(),
+            note: String::new(),
+        }
+    }
+}
+
+/// `[parts.margin-note]`: пустая строка — о стадии темы.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct NoteLook {
+    pub corner: Corner,
+    pub margin_x: f64,
+    pub margin_y: f64,
+    pub title: String,
+    pub subtitle: String,
+}
+
+impl Default for NoteLook {
+    fn default() -> Self {
+        Self {
+            corner: Corner::BottomRight,
+            margin_x: 64.0,
+            margin_y: 64.0,
+            title: String::new(),
+            subtitle: String::new(),
+        }
+    }
+}
+
+/// `[parts]` из wallpaper.toml: где стоят части рисунка, что в них написано
+/// и из чего зерно.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Look {
+    pub sign: SignPlace,
+    pub motto: MottoText,
+    pub caption: CaptionLook,
+    pub margin_note: NoteLook,
+    pub grain: Grain,
+}
+
+/// Своя строка или, если она пуста, обычная.
+fn own<'a>(text: &'a str, usual: &'a str) -> &'a str {
+    if text.trim().is_empty() { usual } else { text }
 }
 
 /// Какие части рисуются.
@@ -392,6 +563,31 @@ pub fn geometry(kind: SignKind) -> Geometry {
     }
 }
 
+/// Знак и построение, сдвинутые и растянутые внутри круга: хорды и прямые
+/// по-прежнему кончаются на внутреннем круге, а что ушло за него — пропадает.
+fn moved(geo: Geometry, at: SignPlace) -> Geometry {
+    if at == SignPlace::default() {
+        return geo;
+    }
+    let scale = at.scale.clamp(0.1, 3.0);
+    let shift = Vec2::new(at.x.clamp(-1.0, 1.0), at.y.clamp(-1.0, 1.0)) * BELT;
+    let to = |p: Point| (p.to_vec2() * scale + shift).to_point();
+    let inside = |[a, b]: &[Point; 2]| (*b - *a).hypot() > 1.0;
+    Geometry {
+        sign: Affine::translate(shift) * Affine::scale(scale) * geo.sign,
+        anchor: to(geo.anchor),
+        dashed: geo.dashed * scale,
+        solid: geo.solid * scale,
+        levels: (geo.levels.iter().map(|y| y * scale + shift.y))
+            .filter(|y| y.abs() < INNER)
+            .collect(),
+        lines: (geo.lines.iter())
+            .map(|[a, b]| extend(to(*a), to(*b), INNER))
+            .filter(inside)
+            .collect(),
+    }
+}
+
 /// Простой генератор для зерна: одно зерно — одна плитка.
 fn splitmix(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -401,19 +597,31 @@ fn splitmix(state: &mut u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// Плитка зерна цветом чернил: случайные точки, края стыкуются сами
-/// (у каждой точки своё значение, соседей нет).
-pub fn grain_tile(ink: Rgba) -> Pixmap {
-    let mut tile = Pixmap::new(GRAIN_TILE, GRAIN_TILE);
-    let mut state = 0x6772_6169_6E00_0001;
-    for px in tile.data_as_u8_slice_mut().chunks_exact_mut(4) {
-        let u = (splitmix(&mut state) >> 11) as f64 / (1u64 << 53) as f64;
-        let v = (splitmix(&mut state) >> 11) as f64 / (1u64 << 53) as f64;
-        if u >= GRAIN_DENSITY {
-            continue;
-        }
-        // Сила точки чуть разная: от 0,9 до полной.
-        let a = (f64::from(ink.0[3]) / 255.0) * GRAIN_INK * (0.9 + 0.1 * v);
+/// Случайная доля от нуля до единицы.
+fn unit(state: &mut u64) -> f64 {
+    (splitmix(state) >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// Плитка зерна цветом чернил; края стыкуются сами: узор замкнут, правый
+/// край продолжается слева, нижний — сверху.
+pub fn grain_tile(ink: Rgba, grain: &Grain) -> Pixmap {
+    let mut state = 0x6772_6169_6E00_0001_u64 ^ grain.seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let density = grain.density.clamp(0.0, 1.0);
+    // У волокон повтор плитки заметнее, чем у точек: плитка больше.
+    let (side, marks) = match grain.kind {
+        GrainKind::White => (GRAIN_TILE, white(&mut state, density)),
+        GrainKind::Blue => (GRAIN_TILE, blue(&mut state, density)),
+        GrainKind::Fiber => (4 * GRAIN_TILE, fiber(&mut state, density, 4 * SIDE)),
+    };
+    let mut tile = Pixmap::new(side, side);
+    let strength = GRAIN_INK * grain.strength.max(0.0);
+    for (px, mark) in tile
+        .data_as_u8_slice_mut()
+        .chunks_exact_mut(4)
+        .zip(marks)
+        .filter(|(_, mark)| *mark > 0.0)
+    {
+        let a = (f64::from(ink.0[3]) / 255.0 * strength * mark).min(1.0);
         for (i, c) in ink.0[..3].iter().enumerate() {
             px[i] = (f64::from(*c) * a).round() as u8;
         }
@@ -422,10 +630,86 @@ pub fn grain_tile(ink: Rgba) -> Pixmap {
     tile
 }
 
+const SIDE: usize = GRAIN_TILE as usize;
+
+/// Каждая точка сама по себе. Сила — чуть разная: от 0,9 до полной.
+fn white(state: &mut u64, density: f64) -> Vec<f64> {
+    (0..SIDE * SIDE)
+        .map(|_| {
+            let (u, v) = (unit(state), unit(state));
+            if u < density { 0.9 + 0.1 * v } else { 0.0 }
+        })
+        .collect()
+}
+
+/// Белый шум, из которого раз за разом вычитают среднее по соседям: остаются
+/// только мелкие перепады, и самые высокие точки стоят врозь.
+fn blue(state: &mut u64, density: f64) -> Vec<f64> {
+    let mut noise: Vec<f64> = (0..SIDE * SIDE).map(|_| unit(state)).collect();
+    let mut order: Vec<usize> = (0..noise.len()).collect();
+    for _ in 0..4 {
+        let sharp: Vec<f64> = (0..noise.len())
+            .map(|i| {
+                let (x, y) = (i % SIDE, i / SIDE);
+                let near = |dx: usize, dy: usize| {
+                    noise[(y + dy + SIDE - 1) % SIDE * SIDE + (x + dx + SIDE - 1) % SIDE]
+                };
+                let sides = near(1, 0) + near(0, 1) + near(2, 1) + near(1, 2);
+                let corners = near(0, 0) + near(2, 0) + near(0, 2) + near(2, 2);
+                noise[i] - (sides * 2.0 + corners) / 12.0
+            })
+            .collect();
+        // Снова поровну от нуля до единицы: место точки в общем ряду.
+        order.sort_by(|a, b| sharp[*a].total_cmp(&sharp[*b]));
+        for (rank, i) in order.iter().enumerate() {
+            noise[*i] = rank as f64 / order.len() as f64;
+        }
+    }
+    let from = 1.0 - density;
+    (noise.iter())
+        .map(|n| {
+            if *n >= from {
+                0.9 + 0.1 * unit(state)
+            } else {
+                0.0
+            }
+        })
+        .collect()
+}
+
+/// Волокна: короткие, чуть изогнутые, каждое своей яркости.
+fn fiber(state: &mut u64, density: f64, cells: usize) -> Vec<f64> {
+    let mut marks = vec![0.0; cells * cells];
+    // Плотнее девяти десятых волокна всё равно сливаются, а ждать, пока
+    // случайные закроют последнюю точку, незачем.
+    let wanted = (density.min(0.9) * marks.len() as f64) as usize;
+    let mut filled = 0;
+    let side = cells as f64;
+    while filled < wanted {
+        let (mut x, mut y) = (unit(state) * side, unit(state) * side);
+        let mut angle = unit(state) * TAU;
+        let bend = (unit(state) - 0.5) * 0.12;
+        let length = 8 + (unit(state) * 28.0) as usize;
+        let ink = 0.45 + 0.55 * unit(state);
+        for _ in 0..length {
+            let cell = |v: f64| v.rem_euclid(side) as usize % cells;
+            let at = cell(y) * cells + cell(x);
+            if marks[at] == 0.0 {
+                filled += 1;
+            }
+            marks[at] = f64::max(marks[at], ink);
+            angle += bend;
+            x += angle.cos();
+            y += angle.sin();
+        }
+    }
+    marks
+}
+
 /// Зерно бумаги плитками [`grain_tile`] по `rect` — только там, где
 /// сейчас рисуют (кадр обоев перерисовывает лишь круг).
 pub fn paint_grain(painter: &mut Painter, tile: &Arc<Pixmap>, rect: Rect) {
-    let side = f64::from(GRAIN_TILE);
+    let side = f64::from(tile.width());
     let area = painter.visible().intersect(rect);
     let mut y = rect.y0 + ((area.y0 - rect.y0) / side).floor().max(0.0) * side;
     while y < area.y1 {
@@ -470,14 +754,17 @@ fn style(font_size: f64, base: TextStyle, px: f64, spacing_px: f64, weight: f32)
 }
 
 /// Девиз дугой: контуры букв, каждая со своим поворотом.
-fn motto_path(cx: &mut Cx, k: f64) -> BezPath {
+fn motto_path(cx: &mut Cx, k: f64, text: &str) -> BezPath {
     let font_size = f64::from(cx.theme.font.size);
     let st = style(font_size, TextStyle::TAG, 9.0 * k, 6.0 * k, 400.0);
     let probe = |cx: &mut Cx, s: &str| f64::from(cx.styled(s, st, Rgba([0; 4])).width());
     let step = probe(cx, "MM") - probe(cx, "M");
     let r = MOTTO_R * k;
     let mut out = BezPath::new();
-    for (i, ch) in MOTTO.chars().enumerate() {
+    // Вшитый девиз занимает дугу целиком; у своего середина там же.
+    let spare = MOTTO.chars().count() as f64 - text.chars().count() as f64;
+    let start = MOTTO_START + spare / 2.0 * step / r;
+    for (i, ch) in text.chars().enumerate() {
         if ch == ' ' {
             continue;
         }
@@ -487,7 +774,7 @@ fn motto_path(cx: &mut Cx, k: f64) -> BezPath {
             .next()
             .map_or(0.0, |l| f64::from(l.metrics().baseline));
         // Середина клетки буквы на дуге.
-        let a = MOTTO_START + (i as f64 + 0.5) * step / r;
+        let a = start + (i as f64 + 0.5) * step / r;
         let at = Point::new(r * a.cos(), r * a.sin());
         let place = Affine::translate(at.to_vec2())
             * Affine::rotate(a + TAU / 4.0)
@@ -551,6 +838,28 @@ pub struct SignArt {
     grain: Option<Arc<Pixmap>>,
     caption: Option<Caption>,
     note: Option<Note>,
+    caption_at: Place,
+    note_at: Place,
+}
+
+/// Угол и отступы надписи, в макетных точках.
+struct Place {
+    corner: Corner,
+    margin: (f64, f64),
+}
+
+impl Place {
+    fn of(corner: Corner, x: f64, y: f64) -> Self {
+        Self {
+            corner,
+            margin: (x, y),
+        }
+    }
+
+    fn at(&self, rect: Rect, sc: f64, size: (f64, f64)) -> Point {
+        let margin = (self.margin.0 * sc, self.margin.1 * sc);
+        self.corner.place(rect, margin, size)
+    }
 }
 
 struct Construction {
@@ -598,7 +907,7 @@ pub fn sign_stroke(k: f64) -> Stroke {
 struct Caption {
     name: Layout<Rgba>,
     meaning: Layout<Rgba>,
-    glyph: Layout<Rgba>,
+    glyph: Option<Layout<Rgba>>,
     code: Layout<Rgba>,
     /// Сдвиг знака: он из другого шрифта, у него своя высота строки, а
     /// середина его рисунка должна быть вровень с серединой букв.
@@ -622,13 +931,14 @@ impl SignArt {
         big: f64,
         screen: (f64, f64),
         parts: Parts,
+        look: &Look,
     ) -> Self {
         let k = big / BELT;
         let font_size = f64::from(cx.theme.font.size);
         // Подписи считаются от размера экрана, а не круга.
         let sc = (screen.0.min(screen.1) / 1440.0).clamp(0.5, 2.0);
         let c: Colors = cx.theme.colors.clone();
-        let geo = geometry(kind);
+        let geo = moved(geometry(kind), look.sign);
         let scaled = |path: &BezPath| Affine::scale(k) * path.clone();
         let mut circles = BezPath::new();
         for r in [OUTER, BELT, INNER] {
@@ -658,22 +968,28 @@ impl SignArt {
         });
         let mut caption = parts.caption.then(|| Caption {
             name: cx.styled(
-                kind.name(),
+                own(&look.caption.title, kind.name()),
                 style(font_size, TextStyle::DISPLAY, 104.0 * sc, 0.0, 300.0),
                 c.text_strong,
             ),
             meaning: cx.styled(
-                kind.meaning(),
+                own(&look.caption.subtitle, kind.meaning()),
                 style(font_size, TextStyle::TAG, 13.0 * sc, 4.0 * sc, 400.0),
                 c.text,
             ),
-            glyph: cx.styled(
-                kind.glyph(),
-                style(font_size, TextStyle::SYMBOL, 10.0 * sc, 0.0, 400.0),
-                c.text_faint,
-            ),
+            // Знак стоит перед номером круга; к своему тексту он ни к чему.
+            glyph: (look.caption.note.trim().is_empty()).then(|| {
+                cx.styled(
+                    kind.glyph(),
+                    style(font_size, TextStyle::SYMBOL, 10.0 * sc, 0.0, 400.0),
+                    c.text_faint,
+                )
+            }),
             code: cx.styled(
-                &format!("{} · КРУГ № {} · ПРОЦЕДУРНЫЕ", kind.code(), number % 1000),
+                own(
+                    &look.caption.note,
+                    &format!("{} · КРУГ № {} · ПРОЦЕДУРНЫЕ", kind.code(), number % 1000),
+                ),
                 style(font_size, TextStyle::TAG, 10.0 * sc, 3.0 * sc, 400.0),
                 c.text_faint,
             ),
@@ -681,18 +997,23 @@ impl SignArt {
         });
         if let Some(cap) = &mut caption {
             let middle = |l: &Layout<Rgba>| ink_bounds(l).map_or(0.0, |b| b.center().y);
-            cap.glyph_dy = middle(&cap.code) - middle(&cap.glyph);
+            cap.glyph_dy = cap
+                .glyph
+                .as_ref()
+                .map_or(0.0, |g| middle(&cap.code) - middle(g));
         }
         let note = parts.margin_note.then(|| {
             let (name, number) = stage_labels(cx.theme.stage);
+            let name = own(&look.margin_note.title, &name);
+            let number = own(&look.margin_note.subtitle, &number);
             Note {
                 stage: cx.styled(
-                    &name,
+                    name,
                     style(font_size, TextStyle::TAG, 9.0 * sc, 5.0 * sc, 400.0),
                     c.text_muted,
                 ),
                 number: cx.styled(
-                    &number,
+                    number,
                     style(font_size, TextStyle::TAG, 9.0 * sc, 2.0 * sc, 400.0),
                     c.text_faint,
                 ),
@@ -704,12 +1025,24 @@ impl SignArt {
             sign: parts.sign.then(|| scaled(&geo.sign)),
             circles,
             elements: elements_path(k),
-            motto: parts.motto.then(|| motto_path(cx, k)),
+            motto: (parts.motto).then(|| motto_path(cx, k, own(&look.motto.text, MOTTO))),
             construction,
             axes,
-            grain: parts.grain.then(|| Arc::new(grain_tile(c.text))),
+            grain: parts
+                .grain
+                .then(|| Arc::new(grain_tile(c.text, &look.grain))),
             caption,
             note,
+            caption_at: Place::of(
+                look.caption.corner,
+                look.caption.margin_x,
+                look.caption.margin_y,
+            ),
+            note_at: Place::of(
+                look.margin_note.corner,
+                look.margin_note.margin_x,
+                look.margin_note.margin_y,
+            ),
         }
     }
 
@@ -813,37 +1146,35 @@ impl SignArt {
 
     /// Подпись знака и метка стадии на полях.
     fn paint_notes(&self, painter: &mut Painter, c: &Colors, rect: Rect, sc: f64) {
+        let width = |l: &Layout<Rgba>| f64::from(l.width());
         if let Some(cap) = &self.caption {
-            let x = rect.x0 + 64.0 * sc;
-            let y = rect.y1 - 260.0 * sc;
-            painter.text(&cap.name, x, y);
-            painter.text(&cap.meaning, x, y + 128.0 * sc);
-            let line = y + 156.0 * sc;
-            painter.text(&cap.glyph, x, line + cap.glyph_dy);
-            painter.text(
-                &cap.code,
-                x + f64::from(cap.glyph.width()) + 12.0 * sc,
-                line,
-            );
+            let corner = self.caption_at.corner;
+            let lead = (cap.glyph.as_ref()).map_or(0.0, |g| width(g) + 12.0 * sc);
+            let code = lead + width(&cap.code);
+            let block = width(&cap.name).max(width(&cap.meaning)).max(code);
+            let at = self.caption_at.at(rect, sc, (block, CAPTION_H * sc));
+            let x = |line: f64| at.x + corner.indent(block, line);
+            painter.text(&cap.name, x(width(&cap.name)), at.y);
+            painter.text(&cap.meaning, x(width(&cap.meaning)), at.y + 128.0 * sc);
+            let line = at.y + 156.0 * sc;
+            if let Some(glyph) = &cap.glyph {
+                painter.text(glyph, x(code), line + cap.glyph_dy);
+            }
+            painter.text(&cap.code, x(code) + lead, line);
         }
         if let Some(note) = &self.note {
-            let right = rect.x1 - 64.0 * sc;
-            let top = rect.y1 - 107.0 * sc;
+            let corner = self.note_at.corner;
+            let dash = 48.0 * sc;
+            let block = width(&note.stage).max(width(&note.number)).max(dash);
+            let at = self.note_at.at(rect, sc, (block, NOTE_H * sc));
+            let x = |line: f64| at.x + corner.indent(block, line);
             painter.fill(
-                Rect::new(right - 48.0 * sc, top, right, top + 1.0),
+                Rect::new(x(dash), at.y, x(dash) + dash, at.y + 1.0),
                 0.0,
                 c.line_strong,
             );
-            painter.text(
-                &note.stage,
-                right - f64::from(note.stage.width()),
-                top + 11.0 * sc,
-            );
-            painter.text(
-                &note.number,
-                right - f64::from(note.number.width()),
-                top + 32.0 * sc,
-            );
+            painter.text(&note.stage, x(width(&note.stage)), at.y + 11.0 * sc);
+            painter.text(&note.number, x(width(&note.number)), at.y + 32.0 * sc);
         }
     }
 }
@@ -925,7 +1256,10 @@ mod tests {
     #[test]
     fn grain_is_deterministic_and_not_flat() {
         let ink = Rgba([224, 208, 171, 255]);
-        let (a, b) = (grain_tile(ink), grain_tile(ink));
+        let (a, b) = (
+            grain_tile(ink, &Grain::default()),
+            grain_tile(ink, &Grain::default()),
+        );
         assert_eq!(a.data_as_u8_slice(), b.data_as_u8_slice());
         let lit = a.data_as_u8_slice().chunks(4).filter(|p| p[3] > 0).count();
         let all = usize::from(GRAIN_TILE).pow(2);
@@ -940,6 +1274,98 @@ mod tests {
                 assert!((0.0..=4.0).contains(&lift), "точка светлее на {lift}");
             }
         }
+    }
+
+    /// Сколько точек закрашено и сколько из них стоят вплотную к соседу.
+    fn crowded(grain: Grain) -> (f64, f64) {
+        let tile = grain_tile(Rgba([255; 4]), &grain);
+        let side = usize::from(tile.width());
+        let on: Vec<bool> = (tile.data_as_u8_slice().chunks(4))
+            .map(|p| p[3] > 0)
+            .collect();
+        let lit = on.iter().filter(|p| **p).count() as f64;
+        let near = (0..on.len())
+            .filter(|&i| on[i] && on[i / side * side + (i + 1) % side])
+            .count() as f64;
+        (lit / on.len() as f64, near / lit)
+    }
+
+    #[test]
+    fn grain_kinds_differ_and_keep_the_density() {
+        let grain = |kind| Grain {
+            kind,
+            density: 0.2,
+            ..Grain::default()
+        };
+        let (white, white_near) = crowded(grain(GrainKind::White));
+        let (blue, blue_near) = crowded(grain(GrainKind::Blue));
+        let (fiber, fiber_near) = crowded(grain(GrainKind::Fiber));
+        for lit in [white, blue, fiber] {
+            assert!((lit - 0.2).abs() < 0.01, "закрашено {lit}");
+        }
+        assert!(blue_near < white_near / 2.0, "{blue_near} и {white_near}");
+        assert!(fiber_near > white_near * 1.5, "{fiber_near} и {white_near}");
+        // Края: пусто и сплошь — без вечного цикла.
+        for kind in [GrainKind::White, GrainKind::Blue, GrainKind::Fiber] {
+            let only = |density| {
+                crowded(Grain {
+                    density,
+                    ..grain(kind)
+                })
+                .0
+            };
+            assert_eq!(only(0.0), 0.0);
+            assert!(only(1.0) > 0.89);
+        }
+        let other = Grain {
+            seed: 1,
+            ..Grain::default()
+        };
+        let ink = Rgba([255; 4]);
+        assert_ne!(
+            grain_tile(ink, &other).data_as_u8_slice(),
+            grain_tile(ink, &Grain::default()).data_as_u8_slice()
+        );
+    }
+
+    #[test]
+    fn moved_sign_takes_its_construction_along() {
+        let at = SignPlace {
+            x: 0.2,
+            y: -0.1,
+            scale: 0.5,
+        };
+        let (was, now) = (geometry(SignKind::Sulfur), geometry(SignKind::Sulfur));
+        let now = moved(now, at);
+        let center = now.sign.bounding_box().center();
+        let shift = was.sign.bounding_box().center().to_vec2() * 0.5;
+        assert!((center.x - 0.2 * BELT - shift.x).abs() < 1e-6);
+        assert!((center.y + 0.1 * BELT - shift.y).abs() < 1e-6);
+        assert_eq!(now.solid, was.solid * 0.5);
+        for [a, b] in &now.lines {
+            for p in [a, b] {
+                assert!((p.to_vec2().hypot() - INNER).abs() < 1e-6);
+            }
+        }
+        // Далеко за кругом построения нет, но ничего и не ломается.
+        let gone = SignPlace {
+            x: 1.0,
+            y: 1.0,
+            scale: 0.1,
+        };
+        let gone = moved(geometry(SignKind::Sulfur), gone);
+        assert!(gone.levels.is_empty());
+        assert!(gone.lines.iter().flatten().all(|p| p.is_finite()));
+    }
+
+    #[test]
+    fn corners_keep_the_block_on_the_screen() {
+        let screen = Rect::new(0.0, 0.0, 1000.0, 500.0);
+        let at = |c: Corner| c.place(screen, (10.0, 20.0), (100.0, 50.0));
+        assert_eq!(at(Corner::TopLeft), Point::new(10.0, 20.0));
+        assert_eq!(at(Corner::BottomRight), Point::new(890.0, 430.0));
+        assert_eq!(Corner::TopRight.indent(100.0, 30.0), 70.0);
+        assert_eq!(Corner::BottomLeft.indent(100.0, 30.0), 0.0);
     }
 
     #[test]
