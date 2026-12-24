@@ -149,6 +149,11 @@ in
       };
     };
 
+    polkit.enable = lib.mkEnableOption ''
+      агент polkit Mercurius в сеансе (mercurius polkit): окно пароля, когда
+      программе нужно разрешение. Агент в сеансе может быть только один
+    '';
+
     osd = {
       enable = lib.mkEnableOption "указатель громкости и яркости Mercurius в сеансе (mercurius osd)";
       settings = lib.mkOption {
@@ -239,6 +244,10 @@ in
       (lib.mkIf cfg.osd.enable {
         environment.etc."xdg/mercurius/osd.toml" = roleConfig "osd.toml" cfg.osd.settings;
         systemd.user.services.mercurius-osd = shellService "Указатель громкости и яркости Mercurius" "osd";
+      })
+      (lib.mkIf cfg.polkit.enable {
+        security.polkit.enable = true;
+        systemd.user.services.mercurius-polkit = shellService "Агент polkit Mercurius" "polkit";
       })
       (lib.mkIf cfg.lock.enable {
         environment.etc."xdg/mercurius/lock.toml" = roleConfig "lock.toml" cfg.lock.settings;

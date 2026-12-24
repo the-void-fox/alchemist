@@ -64,7 +64,7 @@ in
     );
 
     # Оболочка сеанса: панель, лаунчер (Mod+D), обои, уведомления, указатель
-    # громкости и экран блокировки Mercurius (плагин idle: lock-command,
+    # громкости, агент polkit и экран блокировки Mercurius (плагин idle: lock-command,
     # Mod+Escape).
     # Выключить — custom.mercurius.bar.enable = false и т. п.
     custom.mercurius = {
@@ -74,6 +74,7 @@ in
       wallpaper.enable = lib.mkDefault true;
       notify.enable = lib.mkDefault true;
       osd.enable = lib.mkDefault true;
+      polkit.enable = lib.mkDefault true;
       lock.enable = lib.mkDefault true;
     };
 
