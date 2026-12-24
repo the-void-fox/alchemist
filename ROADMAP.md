@@ -53,22 +53,16 @@
 
 | Крейт | Что | Сейчас | Нужно |
 |---|---|---|---|
-| alchemist | Снимок экрана (wlr-screencopy) — любой программе сеанса | всегда | фича `screencopy` и список разрешённых в `[permissions]` (в коде TODO) |
-| alchemist | wp_presentation | всегда | фича `presentation` |
-| alchemist | linux-drm-syncobj | ключ `[render] explicit-sync` | фича `syncobj` |
-| alchemist | cursor-shape | всегда | фича `cursor-shape` |
-| alchemist | relative-pointer и pointer-constraints | всегда | фича `pointer-extras` |
-| alchemist | data-control (менеджеры буфера) | ключ `[permissions] clipboard`, глобал есть всегда | фича `data-control` |
 | alchemist | Анимации | ключ `[animations.default] enabled` | плагин (строка выше) или фича `animations` |
-| alchemist | Слежка за конфигом | всегда | ключ `[config] watch` |
-| alchemist | IPC-сокет `alchemist msg` | всегда | фича `ipc` (без неё `alchemist msg` и Mercurius-панель без столов) |
-| alchemist | Цель systemd `alchemist-session.target` | всегда | ключ `[session] systemd` (порталам нужна, по умолчанию да) |
-| alchemist | Полоски вкладок (`tabs.rs`) | рисуются, если макет просит | фича `tabs` |
 | mercurius | История запусков лаунчера | ключ `history` | фича `launcher-history` |
 | mercurius | «Не беспокоить» (`dnd.rs`) | собирается всегда | под фичи `bar-dnd` и `notify` |
 | mercurius | AccessKit | всегда | фича `accessibility` |
 | mercurius | SVG-значки (usvg) | всегда | фича `svg-icons` |
 | mercurius | Рисованные обои «знак» | ключ `kind` | фича `wallpaper-art`, картинка — без неё |
+
+Сделаны (#24): screencopy (и `[permissions] screencopy`), presentation,
+syncobj, cursor-shape, pointer-extras, data-control, ipc (и `[ipc] enabled`),
+tabs, `[config] watch`, `[session] systemd`.
 
 ## 1. Окна и макеты
 

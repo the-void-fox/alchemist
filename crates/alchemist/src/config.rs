@@ -60,6 +60,10 @@ pub struct Config {
     pub workspaces: WorkspacesConfig,
     #[serde(default)]
     pub render: RenderConfig,
+    #[serde(default)]
+    pub config: FilesConfig,
+    #[serde(default)]
+    pub session: SessionConfig,
     pub binds: crate::binds::Table,
     /// Режимы клавиш: в режиме вместо `[binds]` работают его сочетания.
     #[serde(default)]
@@ -92,6 +96,34 @@ pub struct WorkspacesConfig {
     /// Окно, перенесённое на другой стол, уводит за собой: стол
     /// открывается, фокус — окну.
     pub follow: bool,
+}
+
+/// Таблица `[config]`: сам конфиг.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct FilesConfig {
+    /// Применять изменения файлов и Соли на ходу.
+    pub watch: bool,
+}
+
+impl Default for FilesConfig {
+    fn default() -> Self {
+        Self { watch: true }
+    }
+}
+
+/// Таблица `[session]`.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct SessionConfig {
+    /// Отдать дисплей systemd и поднять alchemist-session.target.
+    pub systemd: bool,
+}
+
+impl Default for SessionConfig {
+    fn default() -> Self {
+        Self { systemd: true }
+    }
 }
 
 /// Как кадры программ попадают на монитор. Оба ключа нужны, чтобы найти
@@ -512,6 +544,15 @@ mod tests {
         assert!(config.layout.workspaces.is_empty());
         assert!(config.binds.contains_key("Mod+Q"));
         assert!(config.plugin_settings.contains_key("scrolling"));
+    }
+
+    #[test]
+    fn everything_can_be_off() {
+        let built_in = merge(None).unwrap();
+        assert!(built_in.config.watch && built_in.session.systemd && built_in.ipc.enabled);
+        let own = "[config]\nwatch = false\n[session]\nsystemd = false\n[ipc]\nenabled = false";
+        let own = merge(Some(own)).unwrap();
+        assert!(!own.config.watch && !own.session.systemd && !own.ipc.enabled);
     }
 
     #[test]

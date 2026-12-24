@@ -289,7 +289,9 @@
   (`cargo clippy -p alchemist --no-default-features`), ключ в
   `config.toml` с пояснением, флаг `with…` в пакете Nix, если нужен.
   Сделаны (#5): session-lock, idle-protocol, viewporter, xdg-activation,
-  primary-selection, shortcuts-inhibit.
+  primary-selection, shortcuts-inhibit. Сделаны (#24): остальные протоколы
+  Alchemist, IPC, полоски вкладок, слежка за конфигом, цель systemd.
+  Остались анимации Alchemist и строки Mercurius.
 
 ## Не брать: делаем сами
 

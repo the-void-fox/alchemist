@@ -1,6 +1,6 @@
 //! Что программам можно сверх обычного Wayland: `[permissions]` в конфиге.
-//! Буфер обмена без фокуса (data-control) и забрать сочетания себе
-//! (keyboard-shortcuts-inhibit).
+//! Буфер обмена без фокуса (data-control), снимать экран (wlr-screencopy) и
+//! забрать сочетания себе (keyboard-shortcuts-inhibit).
 //!
 //! Программа узнаётся по имени своего исполняемого файла. Это предохранитель,
 //! а не замок: программа, которая хочет обойти запрет, может запустить
@@ -14,8 +14,8 @@ use std::{
 
 use serde::Deserialize;
 use smithay::reexports::wayland_server::{Client, DisplayHandle};
-use tracing::debug;
 
+#[cfg(any(feature = "data-control", feature = "screencopy"))]
 use crate::state::ClientState;
 
 /// Кому можно: всем, никому или программам из списка.
@@ -27,6 +27,12 @@ pub enum Access {
 }
 
 impl Access {
+    #[cfg(any(
+        feature = "data-control",
+        feature = "screencopy",
+        feature = "shortcuts-inhibit",
+        test
+    ))]
     pub fn allows(&self, executable: Option<&str>) -> bool {
         match self {
             Self::All(all) => *all,
@@ -41,11 +47,16 @@ pub struct PermissionsConfig {
     /// Читать и менять буфер обмена без окна в фокусе: менеджеры истории
     /// (cliphist через `wl-paste --watch`, лаунчер Mercurius), wl-copy и
     /// wl-paste.
+    // Без фичи ключ только разбирается: конфиг не должен стать ошибочным.
+    // Так и у остальных.
+    #[cfg_attr(not(feature = "data-control"), allow(dead_code))]
     pub clipboard: Access,
+    /// Снимать экран: скриншоты, запись, трансляция через портал.
+    #[cfg_attr(not(feature = "screencopy"), allow(dead_code))]
+    pub screencopy: Access,
     /// Забрать сочетания себе, пока окно в фокусе: виртуальные машины,
     /// удалённый рабочий стол. Сочетания с `allow-inhibit = false` и
     /// Ctrl+Alt+F1…F12 работают всё равно.
-    // Без фичи ключ только разбирается: конфиг не должен стать ошибочным.
     #[cfg_attr(not(feature = "shortcuts-inhibit"), allow(dead_code))]
     pub inhibit_shortcuts: Access,
 }
@@ -58,6 +69,7 @@ impl Default for PermissionsConfig {
                 "wl-paste".into(),
                 "mercurius".into(),
             ]),
+            screencopy: Access::All(true),
             inhibit_shortcuts: Access::All(true),
         }
     }
@@ -104,17 +116,30 @@ fn normalize(name: &str) -> &str {
 }
 
 /// Проверка для глобала data-control: видит ли его программа.
+#[cfg(feature = "data-control")]
 pub fn clipboard_filter(shared: Shared) -> impl Fn(&Client) -> bool + Send + Sync + 'static {
+    filter(shared, "clipboard", |p| &p.clipboard)
+}
+
+/// То же для wlr-screencopy.
+#[cfg(feature = "screencopy")]
+pub fn screencopy_filter(shared: Shared) -> impl Fn(&Client) -> bool + Send + Sync + 'static {
+    filter(shared, "screencopy", |p| &p.screencopy)
+}
+
+#[cfg(any(feature = "data-control", feature = "screencopy"))]
+fn filter(
+    shared: Shared,
+    key: &'static str,
+    of: fn(&PermissionsConfig) -> &Access,
+) -> impl Fn(&Client) -> bool + Send + Sync + 'static {
     move |client| {
         let executable = client
             .get_data::<ClientState>()
             .and_then(|state| state.identity.executable());
-        let allowed = shared.read().is_ok_and(|p| p.clipboard.allows(executable));
+        let allowed = shared.read().is_ok_and(|p| of(&p).allows(executable));
         if !allowed {
-            debug!(
-                ?executable,
-                "буфер обмена без фокуса не дан: [permissions] clipboard"
-            );
+            tracing::debug!(?executable, "не дано: [permissions] {key}");
         }
         allowed
     }
@@ -160,5 +185,10 @@ mod tests {
         let only: PermissionsConfig = toml::from_str("clipboard = [\"wl-paste\"]").unwrap();
         assert_eq!(only.clipboard, Access::Only(vec!["wl-paste".into()]));
         assert!(toml::from_str::<PermissionsConfig>("clipboard = 3").is_err());
+        // Снимать экран — всем, пока не сказано иначе.
+        assert_eq!(only.screencopy, Access::All(true));
+        let grim: PermissionsConfig = toml::from_str("screencopy = [\"grim\"]").unwrap();
+        assert!(grim.screencopy.allows(Some("grim")));
+        assert!(!grim.screencopy.allows(Some("firefox")));
     }
 }

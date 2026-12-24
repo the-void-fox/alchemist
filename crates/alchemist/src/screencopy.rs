@@ -40,7 +40,7 @@ use smithay::{
 };
 use tracing::warn;
 
-use crate::{backend::BACKGROUND, state::Alchemist};
+use crate::{backend::BACKGROUND, permissions, state::Alchemist};
 
 /// Формат буфера в памяти: так glReadPixels отдаёт пиксели на любой
 /// видеокарте, без перестановки каналов.
@@ -54,18 +54,16 @@ pub struct Screencopy {
 }
 
 impl Screencopy {
-    pub fn new<D>(dh: &DisplayHandle) -> Self
-    where
-        D: GlobalDispatch<ZwlrScreencopyManagerV1, ()> + 'static,
-    {
-        // TODO: протокол видят все программы сеанса, и любая может молча
-        // снять экран. Отдавать его только разрешённым (create_global_with_filter:
-        // не программам из песочницы по security-context, список в конфиге),
-        // остальным — через портал с вопросом. См. README, «Дальше».
-        dh.create_global::<D, ZwlrScreencopyManagerV1, _>(3, ());
+    /// Кому глобал виден — решает `[permissions] screencopy`.
+    pub fn new(dh: &DisplayHandle, permissions: permissions::Shared) -> Self {
+        let filter = Box::new(permissions::screencopy_filter(permissions));
+        dh.create_global::<Alchemist, ZwlrScreencopyManagerV1, Filter>(3, filter);
         Self::default()
     }
 }
+
+/// Видит ли программа глобал.
+type Filter = Box<dyn Fn(&Client) -> bool + Send + Sync>;
 
 /// Что снимать: монитор и часть его буфера.
 #[derive(Clone)]
@@ -90,16 +88,20 @@ struct Copy {
     damage: bool,
 }
 
-impl GlobalDispatch<ZwlrScreencopyManagerV1, ()> for Alchemist {
+impl GlobalDispatch<ZwlrScreencopyManagerV1, Filter> for Alchemist {
     fn bind(
         _: &mut Self,
         _: &DisplayHandle,
         _: &Client,
         resource: New<ZwlrScreencopyManagerV1>,
-        _: &(),
+        _: &Filter,
         data_init: &mut DataInit<'_, Self>,
     ) {
         data_init.init(resource, ());
+    }
+
+    fn can_view(client: Client, allowed: &Filter) -> bool {
+        allowed(&client)
     }
 }
 

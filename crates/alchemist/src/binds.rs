@@ -355,6 +355,7 @@ fn parse_bind(
 
 /// Действие строкой, как в [binds], — для IPC. Действие незагруженного
 /// плагина — ошибка, а не пропуск.
+#[cfg(feature = "ipc")]
 pub fn action(s: &str, registry: &Registry) -> Result<Action> {
     let action = resolve(s, parse_action(s)?, registry);
     available(&action, registry).map_err(anyhow::Error::msg)?;

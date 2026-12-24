@@ -39,6 +39,14 @@
   withXdgActivation ? true,
   withPrimarySelection ? true,
   withShortcutsInhibit ? true,
+  withScreencopy ? true,
+  withPresentation ? true,
+  withSyncobj ? true,
+  withCursorShape ? true,
+  withPointerExtras ? true,
+  withDataControl ? true,
+  withIpc ? true,
+  withTabs ? true,
 }:
 
 rustPlatform.buildRustPackage {
@@ -70,7 +78,15 @@ rustPlatform.buildRustPackage {
     ++ lib.optional withViewporter "viewporter"
     ++ lib.optional withXdgActivation "xdg-activation"
     ++ lib.optional withPrimarySelection "primary-selection"
-    ++ lib.optional withShortcutsInhibit "shortcuts-inhibit";
+    ++ lib.optional withShortcutsInhibit "shortcuts-inhibit"
+    ++ lib.optional withScreencopy "screencopy"
+    ++ lib.optional withPresentation "presentation"
+    ++ lib.optional withSyncobj "syncobj"
+    ++ lib.optional withCursorShape "cursor-shape"
+    ++ lib.optional withPointerExtras "pointer-extras"
+    ++ lib.optional withDataControl "data-control"
+    ++ lib.optional withIpc "ipc"
+    ++ lib.optional withTabs "tabs";
 
   # Тесты — у всего рабочего пространства и всех плагинов, сколько бы их ни
   # вошло в бинарь. Mercurius — отдельный пакет со своими тестами.

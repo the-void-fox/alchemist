@@ -52,7 +52,7 @@ use tracing::{debug, info, warn};
 use crate::{
     animation::{self, AnimationConfig, Curve, MotionConfig, Slide},
     binds,
-    outputs::OutputState,
+    output_states::OutputState,
     state::Alchemist,
     workspace::Cover,
 };
@@ -144,12 +144,23 @@ impl MouseButton {
 }
 
 /// Таблица `[ipc]` конфига.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct IpcConfig {
+    /// Открыть сокет.
+    pub enabled: bool,
     /// Разрешить запросы `pointer`, `key` и `type`: скрипт водит мышью и
     /// печатает.
     pub input: bool,
+}
+
+impl Default for IpcConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            input: false,
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -321,6 +332,10 @@ impl Ipc {
         handle: &LoopHandle<'static, Alchemist>,
         config: &IpcConfig,
     ) -> Option<Self> {
+        if !config.enabled {
+            info!("IPC выключен: [ipc] enabled = false");
+            return None;
+        }
         match Self::bind(socket_name, handle) {
             Ok(mut ipc) => {
                 ipc.input = config.input;

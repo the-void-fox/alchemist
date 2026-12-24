@@ -5,19 +5,36 @@ mod backend;
 mod binds;
 mod config;
 mod decor;
+mod drop_hint;
 mod effects;
 mod extensions;
 mod grabs;
 mod handlers;
 mod idle;
 mod input;
+#[cfg(feature = "ipc")]
 mod input_knobs;
+#[cfg(feature = "ipc")]
+mod ipc;
+#[cfg(not(feature = "ipc"))]
+#[path = "ipc_off.rs"]
 mod ipc;
 mod monitors;
+#[cfg(feature = "ipc")]
+mod output_states;
 mod outputs;
 mod permissions;
 mod plugins;
+#[cfg(feature = "presentation")]
+mod presentation;
+#[cfg(not(feature = "presentation"))]
+#[path = "presentation_off.rs"]
+mod presentation;
 mod rules;
+#[cfg(feature = "screencopy")]
+mod screencopy;
+#[cfg(not(feature = "screencopy"))]
+#[path = "screencopy_off.rs"]
 mod screencopy;
 #[cfg(feature = "script-input")]
 mod script_input;
@@ -25,6 +42,10 @@ mod session;
 mod shortcuts;
 mod signals;
 mod state;
+#[cfg(feature = "tabs")]
+mod tabs;
+#[cfg(not(feature = "tabs"))]
+#[path = "tabs_off.rs"]
 mod tabs;
 mod views;
 mod workspace;
@@ -204,7 +225,9 @@ fn main() -> Result<()> {
 
     signals::listen(signals, &state.loop_handle)?;
     // Поменялся слой конфига — применить на ходу, что можно.
-    state.watch_config();
+    if config.config.watch {
+        state.watch_config();
+    }
 
     // Дополнения — за работу: таймеры бездействия считают от запуска.
     state.ext_started();
@@ -216,7 +239,8 @@ fn main() -> Result<()> {
     state.ipc = ipc::Ipc::start(&state.socket_name.clone(), &state.loop_handle, &config.ipc);
     // Порталам и службам пользователя — наш дисплей. Останавливается при
     // выходе, раньше состояния: объявлен после него.
-    let _session = (!nested).then(|| session::Session::start(state.session_env()));
+    let _session =
+        (!nested && config.session.systemd).then(|| session::Session::start(state.session_env()));
     for command in &config.autostart {
         info!("автозапуск: {command}");
         state.spawn_shell(command);
