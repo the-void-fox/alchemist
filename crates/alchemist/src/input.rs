@@ -51,6 +51,9 @@ impl Alchemist {
         if wakes {
             self.activity();
         }
+        if let InputEvent::PointerAxis { .. } = &event {
+            self.show_cursor();
+        }
         // Прокрутка, когда ввод у дополнения (обзор), — ему, в щелчках.
         if let InputEvent::PointerAxis { event } = &event
             && self.input_grab().is_some()
@@ -144,6 +147,7 @@ impl Alchemist {
         let serial = SERIAL_COUNTER.next_serial();
         let pointer = self.seat.get_pointer().unwrap();
         let pressed = state == ButtonState::Pressed;
+        self.show_cursor();
         // Ввод у дополнения (обзор): кнопки — ему.
         if self.input_grab().is_some() {
             self.grabbed_button(button, pressed);
@@ -173,6 +177,7 @@ impl Alchemist {
 
     /// Курсор — в точку `location`; фокус от этого не меняется.
     pub fn pointer_to(&mut self, location: Point<f64, Logical>, time: u32) {
+        self.show_cursor();
         let pointer = self.seat.get_pointer().unwrap();
         let under = self.surface_under(location);
         let motion = MotionEvent {
@@ -196,9 +201,15 @@ impl Alchemist {
         let serial = SERIAL_COUNTER.next_serial();
         // Сочетания — в shortcuts.rs; действия — когда клавиатура отпущена.
         let mut todo = Vec::new();
-        keyboard.input(self, keycode, state, serial, time, |data, mods, keysym| {
+        let mut letter = state == KeyState::Pressed;
+        let taken = keyboard.input(self, keycode, state, serial, time, |data, mods, keysym| {
+            letter &= !keysym.modified_sym().is_modifier_key();
             data.filter_key(keycode, state, Mods::from(mods), &keysym, &mut todo)
         });
+        // Сочетания и сами Shift, Ctrl — не печать.
+        if letter && taken.is_none() {
+            self.cursor_typed();
+        }
         self.run_all(todo);
     }
 

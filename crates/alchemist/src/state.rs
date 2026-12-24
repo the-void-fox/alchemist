@@ -313,6 +313,9 @@ pub struct Alchemist {
     pub monitors: Monitors,
     /// Фокус окну под курсором.
     focus_follows_mouse: bool,
+    /// Когда курсор прячется (cursor.rs).
+    #[cfg_attr(not(feature = "cursor-hide"), allow(dead_code))]
+    pub hiding: crate::cursor::Hiding,
     workspace_config: WorkspacesConfig,
     /// Дополнения: спецстолы, закреплённые окна (extensions.rs).
     pub extensions: Vec<plugins::Loaded>,
@@ -426,6 +429,7 @@ impl Alchemist {
             .map(|name| Ok(Workspace::new(name, setup.registry.new_layout(name)?)))
             .collect::<Result<Vec<_>>>()?;
         let focus_follows_mouse = setup.input.focus_follows_mouse;
+        let hiding = crate::cursor::Hiding::new(&setup.input);
 
         let socket_name = Self::listen(display, event_loop)?;
 
@@ -507,6 +511,7 @@ impl Alchemist {
             departed: HashMap::new(),
             departures: 0,
             focus_follows_mouse,
+            hiding,
             workspace_config: setup.workspaces,
             extensions: setup.extensions,
             calling: None,
@@ -982,6 +987,7 @@ impl Alchemist {
             Err(e) => warn!("сочетания не применены: {e:#}"),
         }
         self.focus_follows_mouse = config.input.focus_follows_mouse;
+        self.cursor_config(&config.input);
         self.workspace_config = config.workspaces;
         // Глобал явной синхронизации создаётся при запуске.
         if config.render.explicit_sync != self.render.explicit_sync {

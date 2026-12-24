@@ -166,6 +166,12 @@ pub struct InputConfig {
     /// Фокус окну под курсором, без клика. Монитор в фокусе — всегда тот,
     /// что под курсором.
     pub focus_follows_mouse: bool,
+    /// Прятать курсор, пока печатают.
+    #[cfg_attr(not(feature = "cursor-hide"), allow(dead_code))]
+    pub hide_cursor_typing: bool,
+    /// И когда мышь стоит столько секунд; 0 — не прятать.
+    #[cfg_attr(not(feature = "cursor-hide"), allow(dead_code))]
+    pub hide_cursor_after: u32,
     pub mouse: PointerConfig,
     pub touchpad: PointerConfig,
 }
@@ -218,6 +224,8 @@ impl Default for InputConfig {
             repeat_delay: 300,
             repeat_rate: 30,
             focus_follows_mouse: true,
+            hide_cursor_typing: false,
+            hide_cursor_after: 0,
             mouse: PointerConfig::default(),
             touchpad: PointerConfig {
                 tap: Some(true),

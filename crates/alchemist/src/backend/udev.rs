@@ -949,6 +949,7 @@ impl Alchemist {
         let at = pointer - geometry.loc.to_f64();
         match &self.cursor_status {
             CursorImageStatus::Hidden => {}
+            _ if self.cursor_hidden() => {}
             CursorImageStatus::Surface(surface) if surface.alive() => {
                 let hotspot = with_states(surface, |states| {
                     states

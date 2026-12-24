@@ -47,6 +47,7 @@
   withDataControl ? true,
   withIpc ? true,
   withTabs ? true,
+  withCursorHide ? true,
   # Движение окон и столов; плагины construct и mercury включают его сами.
   withAnimations ? true,
 }:
@@ -89,6 +90,7 @@ rustPlatform.buildRustPackage {
     ++ lib.optional withDataControl "data-control"
     ++ lib.optional withIpc "ipc"
     ++ lib.optional withTabs "tabs"
+    ++ lib.optional withCursorHide "cursor-hide"
     ++ lib.optional withAnimations "animations";
 
   # Тесты — у всего рабочего пространства и всех плагинов, сколько бы их ни

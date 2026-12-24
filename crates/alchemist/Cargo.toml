@@ -31,6 +31,7 @@ default = [
   "data-control",
   "ipc",
   "tabs",
+  "cursor-hide",
   "animations",
   "floating",
   "scrolling",
@@ -78,6 +79,8 @@ data-control = []
 ipc = []
 # Полоски вкладок, которые просят макеты.
 tabs = []
+# Курсор прячется при наборе и бездействии ([input] hide-cursor-…).
+cursor-hide = []
 # Движение окон и столов ([animations]). Без неё всё сразу на месте.
 animations = []
 floating = ["dep:alchemist-floating"]
