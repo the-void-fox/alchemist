@@ -11,7 +11,7 @@ use mercurius::{
     text::TextStyle,
     ui::Ui,
     widget::Response,
-    widgets::{Button, Label, Slider, Toggle},
+    widgets::{Button, Label, Progress, Slider, Toggle},
 };
 
 use super::{
@@ -20,6 +20,7 @@ use super::{
     widgets::Pick,
 };
 use crate::audio::{
+    check,
     graph::{self, Ask, Card, Device, Graph, Stream},
     listen::Listener,
 };
@@ -33,6 +34,9 @@ const GATHER: Duration = Duration::from_millis(40);
 /// Столько после своей перемены верить ей, а не PipeWire: он ещё досылает
 /// прежние значения.
 const OWN: Duration = Duration::from_millis(600);
+
+/// Уровень проверяемого входа: чей и какой.
+pub struct Level(u64, f64);
 
 /// Новый граф или почему его нет.
 pub struct News(Result<Graph, String>);
@@ -50,6 +54,8 @@ pub struct State {
     touched: Option<Duration>,
     /// Таймер перестройки заведён.
     pending: bool,
+    /// Какой вход проверяют: его уровень слушаем, только пока просят.
+    checked: Option<(u64, Listener)>,
     /// Раскрытый список: имя его строки.
     open: Option<String>,
 }
@@ -165,6 +171,10 @@ impl Graph {
 }
 
 impl State {
+    fn checking(&self, serial: u64) -> bool {
+        matches!(&self.checked, Some((at, _)) if *at == serial)
+    }
+
     /// Пришли новости. `true` — пора завести таймер перестройки.
     fn news(&mut self, news: Result<Graph, String>) -> bool {
         self.waiting = Some(news);
@@ -182,6 +192,12 @@ impl State {
         }
         self.pending = false;
         if let Some(news) = self.waiting.take() {
+            // Проверяемый вход вынули — слушать нечего.
+            if let (Some((serial, _)), Ok(graph)) = (&self.checked, &news)
+                && !graph.inputs.iter().any(|d| d.serial == *serial)
+            {
+                self.checked = None;
+            }
             self.known = Some(news);
         }
         None
@@ -220,6 +236,8 @@ impl Settings {
             (false, true) => {
                 self.sound.listener = None;
                 self.sound.open = None;
+                // Ушли из раздела — микрофон больше не слушаем.
+                self.sound.checked = None;
             }
             _ => {}
         }
@@ -228,6 +246,16 @@ impl Settings {
     pub(super) fn sound_news(&mut self, shell: &mut Shell, news: News) {
         if self.sound.news(news.0) {
             shell.after(GATHER, super::SOUND);
+        }
+    }
+
+    /// Уровень входа — прямо в полоску, окно не перестраивается.
+    pub(super) fn sound_level(&self, shell: &mut Shell, Level(serial, level): Level) {
+        if self.sound.checking(serial)
+            && let Some(ui) = self.window.and_then(|window| shell.ui(window))
+            && let Some(bar) = ui.get_mut::<Progress>(&format!("{PREFIX}{serial}:level"))
+        {
+            bar.set(level);
         }
     }
 
@@ -263,7 +291,12 @@ impl Settings {
         ] {
             group(ui, id, title, devices.is_empty(), |ui| {
                 for d in devices {
-                    device_view(ui, d, devices.len() > 1, max);
+                    let input = id == "snd-in";
+                    let check = match (input, self.sound.checking(d.serial)) {
+                        (false, _) => Check::Tone,
+                        (true, on) => Check::Level(on),
+                    };
+                    device_view(ui, d, devices.len() > 1, max, check);
                 }
             });
         }
@@ -380,6 +413,9 @@ impl Settings {
             self.sound.open = (open.as_ref() != Some(&line)).then_some(line);
             return true;
         }
+        if what == "check" && response == Response::Clicked {
+            return self.sound_check(shell, serial);
+        }
         let max = volume_max(&self.snapshot());
         let Some(Ok(graph)) = &mut self.sound.known else {
             return false;
@@ -412,6 +448,37 @@ impl Settings {
     }
 }
 
+impl Settings {
+    /// Щелчок по «Проверить»: выход — сыграть, вход — слушать или хватит.
+    fn sound_check(&mut self, shell: &Shell, serial: u64) -> bool {
+        let Some(Ok(graph)) = &self.sound.known else {
+            return false;
+        };
+        if graph.outputs.iter().any(|d| d.serial == serial) {
+            check::play(serial);
+            return false;
+        }
+        let was = self.sound.checking(serial);
+        self.sound.checked = None;
+        if !was && graph.inputs.iter().any(|d| d.serial == serial) {
+            let sender = shell.sender();
+            let listener = check::level(serial, move |level| {
+                let _ = sender.send(Box::new(Level(serial, level)));
+            });
+            self.sound.checked = Some((serial, listener));
+        }
+        true
+    }
+}
+
+/// Что проверяет кнопка устройства.
+enum Check {
+    /// Пробный звук.
+    Tone,
+    /// Уровень; слушают ли сейчас.
+    Level(bool),
+}
+
 /// Предел громкости — тот же, что у клавиш.
 fn volume_max(snap: &Snapshot) -> u32 {
     let max = snap.roles.get("osd.volume-max");
@@ -432,7 +499,7 @@ fn group(ui: &mut Ui, id: &str, title: &str, empty: bool, inside: impl FnOnce(&m
     });
 }
 
-fn device_view(ui: &mut Ui, d: &Device, choose: bool, max: u32) {
+fn device_view(ui: &mut Ui, d: &Device, choose: bool, max: u32, check: Check) {
     let knob = Knob {
         serial: d.serial,
         name: &d.name,
@@ -449,7 +516,20 @@ fn device_view(ui: &mut Ui, d: &Device, choose: bool, max: u32) {
         } else if choose {
             ui.push(Button::new(&format!("{id}:default"), "Выбрать").label_style());
         }
+        let text = match check {
+            Check::Level(true) => "Хватит",
+            _ => "Проверить",
+        };
+        ui.push(Button::new(&format!("{id}:check"), text).label_style());
     });
+    if let Check::Level(true) = check {
+        let id = format!("{PREFIX}{}:level", d.serial);
+        ui.group(Group::row().shrinkable().inset(0.0, 8.0).gap(12.0), |ui| {
+            let hint = Label::new(&format!("{id}:hint"), "Скажите что-нибудь");
+            ui.push(hint.muted());
+            ui.push_kept(Progress::new(&id, "Уровень входа", 0.0));
+        });
+    }
     ui.separator();
 }
 

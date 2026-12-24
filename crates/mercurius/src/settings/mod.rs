@@ -1751,6 +1751,11 @@ impl Program for Settings {
             Ok(news) => return self.sound_news(shell, *news),
             Err(message) => message,
         };
+        #[cfg(feature = "settings-sound")]
+        let message = match message.downcast::<sound::Level>() {
+            Ok(level) => return self.sound_level(shell, *level),
+            Err(message) => message,
+        };
         #[cfg(feature = "settings-power")]
         let message = match message.downcast::<power::Reply>() {
             Ok(reply) => {

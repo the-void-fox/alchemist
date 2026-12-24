@@ -26,7 +26,7 @@ impl Listener {
     /// запустилось или кончилось само — причину. Отпустили — ничего.
     pub fn start(
         name: &str,
-        command: fn() -> Command,
+        command: impl Fn() -> Command + Send + 'static,
         heard: impl FnMut(Result<ChildStdout, io::Error>) + Send + 'static,
     ) -> Self {
         let run = Arc::new(Mutex::new(Run::default()));
@@ -73,7 +73,7 @@ pub fn command(program: &str) -> Command {
 }
 
 fn listen(
-    command: fn() -> Command,
+    command: impl Fn() -> Command,
     mut heard: impl FnMut(Result<ChildStdout, io::Error>),
     run: &Mutex<Run>,
 ) {

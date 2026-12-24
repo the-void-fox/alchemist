@@ -2,6 +2,8 @@
 //! (PipeWire), яркость — через logind (`SetBrightness`): без прав root и
 //! без сторонних утилит.
 
+#[cfg(feature = "settings-sound")]
+pub mod check;
 #[cfg(all(feature = "bar-cards", feature = "bar-audio"))]
 pub mod devices;
 #[cfg(feature = "settings-sound")]
