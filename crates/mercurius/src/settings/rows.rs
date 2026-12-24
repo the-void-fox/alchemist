@@ -804,6 +804,15 @@ static SOUND: &[Row] = &[
     ),
 ];
 
+/// Остальное в разделе — ручки плагина `idle` и режим питания.
+static POWER: &[Row] = &[row!(
+    "lock.before-sleep",
+    "сон",
+    "Запирать перед сном",
+    "Любым: и крышкой, и из лаунчера",
+    Control::Toggle
+)];
+
 /// Строки раздела. «Анимации» и «Плагины» — не списком строк (первые ещё в
 /// работе, вторые приходят от Alchemist), у «Панели» к строкам добавлен
 /// порядок модулей.
@@ -815,11 +824,11 @@ pub fn rows(section: Section) -> &'static [Row] {
         Section::Notify => NOTIFY,
         Section::Launcher => LAUNCHER,
         Section::Sound => SOUND,
+        Section::Power => POWER,
         Section::Animations
         | Section::Plugins
         | Section::Input
         | Section::Monitors
-        | Section::Power
         | Section::System => &[],
     }
 }
@@ -901,12 +910,13 @@ impl Reader<'_> {
 pub struct Roles(BTreeMap<String, toml::Table>);
 
 /// Встроенные настройки ролей, у которых есть раздел в настройках.
-pub const BUILTIN: [(&str, &str); 5] = [
+pub const BUILTIN: [(&str, &str); 6] = [
     ("wallpaper", include_str!("../../wallpaper.toml")),
     ("bar", include_str!("../../bar.toml")),
     ("notify", include_str!("../../notify.toml")),
     ("launcher", include_str!("../../launcher.toml")),
     ("osd", include_str!("../../osd.toml")),
+    ("lock", include_str!("../../lock.toml")),
 ];
 
 impl Roles {
@@ -1001,6 +1011,7 @@ mod tests {
             Section::Notify,
             Section::Launcher,
             Section::Sound,
+            Section::Power,
         ] {
             for row in rows(section) {
                 let key = row.keys[0];

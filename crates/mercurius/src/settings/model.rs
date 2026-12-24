@@ -108,7 +108,7 @@ impl Section {
             Self::Input => "Alchemist · [input]",
             Self::Monitors => "Alchemist · [outputs]",
             Self::Sound => "PipeWire · указатель — osd.toml",
-            Self::Power => "Alchemist · [idle]",
+            Self::Power => "Alchemist · [idle] · lock.toml",
             Self::System => "опции NixOS · custom",
         }
     }
@@ -132,7 +132,8 @@ impl Section {
             Self::Notify => &["notify"],
             Self::Launcher => &["launcher"],
             Self::Sound => &["osd"],
-            Self::Plugins | Self::Input | Self::Monitors | Self::Power | Self::System => &[],
+            Self::Power => &["lock"],
+            Self::Plugins | Self::Input | Self::Monitors | Self::System => &[],
         }
     }
 }

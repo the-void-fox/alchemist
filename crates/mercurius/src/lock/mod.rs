@@ -21,7 +21,8 @@ mod pam;
 mod screen;
 
 use std::{
-    cell::RefCell, collections::HashMap, path::PathBuf, process::Command, rc::Rc, time::Duration,
+    cell::RefCell, collections::HashMap, io::Write, path::PathBuf, process::Command, rc::Rc,
+    time::Duration,
 };
 
 use anyhow::{Result, bail};
@@ -43,7 +44,9 @@ use self::{
 };
 use crate::clock;
 
-const BUILTIN: &str = include_str!("../../lock.toml");
+pub const BUILTIN: &str = include_str!("../../lock.toml");
+/// Сказать в stdout строчкой, когда сеанс заперт: её ждёт `sleep-lock`.
+pub const READY: &str = "--ready";
 const WALLPAPER: &str = include_str!("../../wallpaper.toml");
 
 const CONFIG: u64 = 1;
@@ -117,6 +120,9 @@ pub struct Config {
     pub notifications: Notifications,
     pub power: Vec<Power>,
     pub shake: bool,
+    /// Читает `mercurius sleep-lock`.
+    #[cfg_attr(not(feature = "lock-sleep"), allow(dead_code))]
+    pub before_sleep: bool,
 }
 
 /// Из настроек обоев — только где круг и какие у него части; прочие ключи
@@ -186,7 +192,8 @@ fn authenticator() -> Result<Box<dyn Authenticator>> {
 }
 
 pub fn main(args: &[String], theme_path: Option<PathBuf>) -> Result<()> {
-    if let Some(other) = args.first() {
+    let ready = args.iter().any(|a| a == READY);
+    if let Some(other) = args.iter().find(|a| *a != READY) {
         bail!("блокировка: непонятный аргумент «{other}»; см. mercurius --help");
     }
     let source = ThemeSource::new(theme_path);
@@ -212,6 +219,7 @@ pub fn main(args: &[String], theme_path: Option<PathBuf>) -> Result<()> {
         #[cfg(feature = "lock-media")]
         media: None,
         locked: false,
+        ready,
         leaving: false,
         expire: 0,
         disarm: 0,
@@ -262,6 +270,8 @@ struct Locker {
     media: Option<std::sync::mpsc::Sender<crate::media::Ask>>,
     /// Композитор подтвердил: сеанс заперт.
     locked: bool,
+    /// Сказать об этом в stdout.
+    ready: bool,
     /// Пароль верный, экран гаснет.
     leaving: bool,
     expire: u64,
@@ -500,6 +510,10 @@ impl Program for Locker {
     fn locked(&mut self, shell: &mut Shell) {
         info!("блокировка: сеанс заперт");
         self.locked = true;
+        if std::mem::take(&mut self.ready) {
+            // Не println!: читателя могло уже не быть, и это не беда.
+            let _ = writeln!(std::io::stdout(), "заперто");
+        }
         self.sync(shell);
     }
 
