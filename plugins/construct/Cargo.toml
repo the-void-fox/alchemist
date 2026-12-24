@@ -1,0 +1,16 @@
+[package]
+name = "alchemist-construct"
+description = "Плагин Alchemist: окна появляются «построением» — по чертёжным линиям"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+alchemist-api.workspace = true
+serde.workspace = true
+# Цвет линий — из темы оболочки, как у «построения» её программ.
+mercurius.workspace = true
+toml.workspace = true
+# Кривая хода линий.
+transmutatio.workspace = true

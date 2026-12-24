@@ -12,6 +12,7 @@ license = "GPL-3.0-or-later"
 alchemist-api = { path = "crates/alchemist-api" }
 alchemist-floating = { path = "plugins/floating" }
 alchemist-frames = { path = "plugins/frames" }
+alchemist-construct = { path = "plugins/construct" }
 alchemist-mercury = { path = "plugins/mercury" }
 alchemist-idle = { path = "plugins/idle" }
 alchemist-memory = { path = "plugins/memory" }

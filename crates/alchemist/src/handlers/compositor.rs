@@ -62,7 +62,16 @@ impl CompositorHandler for Alchemist {
 
     /// Исчезла поверхность (меню, курсор, подповерхность): её место на экране
     /// надо перерисовать.
-    fn destroyed(&mut self, _surface: &WlSurface) {
+    fn destroyed(&mut self, surface: &WlSurface) {
+        // Программа вышла, не закрыв окна: поверхность пропадает раньше него.
+        // Последний случай снять картинку — иначе растаяла бы пустая рамка.
+        if let Some((id, _)) = self.window_by_surface(surface)
+            && self.animator.wants_close(id)
+            && !self.animator.snapshots.contains_key(&id)
+            && let Some(snapshot) = self.snapshot(id)
+        {
+            self.animator.snapshots.insert(id, snapshot);
+        }
         self.queue_redraw();
     }
 }
