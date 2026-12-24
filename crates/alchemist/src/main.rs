@@ -36,6 +36,7 @@ mod presentation;
 #[path = "presentation_off.rs"]
 mod presentation;
 mod rules;
+mod runs;
 #[cfg(feature = "screencopy")]
 mod screencopy;
 #[cfg(not(feature = "screencopy"))]

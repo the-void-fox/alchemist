@@ -165,6 +165,9 @@ pub struct Alchemist {
     pub display_handle: DisplayHandle,
     pub loop_handle: LoopHandle<'static, Self>,
     pub loop_signal: LoopSignal,
+    /// Команды, ответа которых ждут дополнения.
+    pub runs: crate::runs::Runs,
+    pub last_run: u64,
 
     pub space: Space<Window>,
     pub popups: PopupManager,
@@ -439,6 +442,8 @@ impl Alchemist {
             display_handle: dh,
             loop_handle: event_loop.handle(),
             loop_signal: event_loop.get_signal(),
+            runs: Default::default(),
+            last_run: 0,
             space: Space::default(),
             popups: PopupManager::default(),
             popup_grab: None,
@@ -2098,6 +2103,18 @@ impl Alchemist {
     }
 
     pub fn spawn(&self, mut process: Process) {
+        self.prepare(&mut process);
+        match process.spawn() {
+            // Ждём в отдельном потоке, иначе завершившийся процесс останется зомби.
+            Ok(mut child) => {
+                std::thread::spawn(move || child.wait());
+            }
+            Err(e) => warn!("не запустить {process:?}: {e}"),
+        }
+    }
+
+    /// Окружение сеанса и чистые сигналы — всему, что запускаем.
+    pub fn prepare(&self, process: &mut Process) {
         // X11 — через свой satellite. Нет его — и DISPLAY нет: X11-программы
         // не должны уйти во внешний сеанс. Так же и с сокетом: без своего
         // `alchemist msg` управлял бы внешним.
@@ -2106,14 +2123,7 @@ impl Alchemist {
             .env_remove(ipc::SOCKET_VAR)
             .stdin(Stdio::null());
         process.envs(self.session_env());
-        crate::signals::unblock_on_exec(&mut process);
-        match process.spawn() {
-            // Ждём в отдельном потоке, иначе завершившийся процесс останется зомби.
-            Ok(mut child) => {
-                std::thread::spawn(move || child.wait());
-            }
-            Err(e) => warn!("не запустить {process:?}: {e}"),
-        }
+        crate::signals::unblock_on_exec(process);
     }
 
     /// Показать окно и дать ему фокус: его монитор, его стол.
@@ -2460,6 +2470,9 @@ pub struct ClientState {
     pub compositor_state: CompositorClientState,
     /// Какая программа: для `[permissions]`.
     pub identity: Identity,
+    /// Человек разрешил снимать экран, пока программа не отключится.
+    #[cfg(feature = "screencopy")]
+    pub screen_granted: std::sync::atomic::AtomicBool,
 }
 
 impl ClientData for ClientState {

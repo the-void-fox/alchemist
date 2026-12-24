@@ -71,6 +71,7 @@ default = [
     "settings-power",
     "askpass",
     "polkit",
+    "permission",
     "lock",
     "lock-media",
     "lock-sleep",
@@ -145,6 +146,9 @@ settings-sound = ["settings"]
 settings-power = ["settings", "dep:zbus"]
 # Окно пароля (mercurius askpass) для sudo -A.
 askpass = []
+# Окно «программа хочет видеть экран» (mercurius permission): его открывает
+# плагин ask Alchemist.
+permission = []
 # Агент polkit (mercurius polkit) на том же окне: разрешения для программ.
 polkit = ["dep:zbus"]
 # Только для живой проверки: помощник polkit — из MERCURIUS_POLKIT_HELPER. В

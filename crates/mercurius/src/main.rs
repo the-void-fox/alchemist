@@ -22,6 +22,8 @@ mod bar;
 mod clock;
 #[cfg(feature = "launcher")]
 mod launcher;
+#[cfg(any(feature = "askpass", feature = "polkit", feature = "permission"))]
+mod lines;
 #[cfg(feature = "lock")]
 mod lock;
 #[cfg(any(feature = "bar-media", feature = "lock-media"))]
@@ -32,6 +34,8 @@ mod notify;
 mod osd;
 #[cfg(any(feature = "askpass", feature = "polkit"))]
 mod password;
+#[cfg(feature = "permission")]
+mod permission;
 #[cfg(feature = "polkit")]
 mod polkit;
 #[cfg(any(
@@ -97,6 +101,9 @@ mercurius — виджеты для Wayland
   mercurius polkit                          агент polkit: окно пароля, когда
                                             программе нужно разрешение
                                             (смонтировать диск, править сеть)
+  mercurius permission screen [ПРОГРАММА]   вопрос «пустить ли к экрану»:
+                                            once, always или deny — в stdout
+                                            (его задаёт плагин ask Alchemist)
 
   mercurius demo [--theme ПУТЬ] [--bottom]   панель-образец: кнопка, поле,
                                              ползунок, перетаскивание (хоть
@@ -159,6 +166,8 @@ fn main() -> Result<()> {
         Some("sleep-lock") => return sleep::main(&rest, theme),
         #[cfg(feature = "askpass")]
         Some("askpass") => return askpass::main(&rest, theme),
+        #[cfg(feature = "permission")]
+        Some("permission") => return permission::main(&rest, theme),
         #[cfg(feature = "polkit")]
         Some("polkit") => return polkit::main(&rest, theme),
         _ => {}

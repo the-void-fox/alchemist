@@ -20,6 +20,7 @@
     "pin"
     "memory"
     "idle"
+    "ask"
     "overview"
     "switcher"
     "frames"
