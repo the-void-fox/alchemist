@@ -23,4 +23,11 @@ p_what=(); p_detail=(); p_hint=()
 journalctl() { echo '{"MESSAGE_ID":"other","__REALTIME_TIMESTAMP":"1700000000000000"}'; }
 check_shutdown
 [[ ${p_what[0]} == 'Прошлый раз система выключилась аварийно' ]]
+notes=()
+PACKAGES_DATE=$(($(date +%s) - 20 * 86400 - 60))
+check_updates
+REMIND_DAYS=21 check_updates
+[[ ${#notes[@]} == 0 ]]
+REMIND_DAYS=14 check_updates
+[[ ${notes[0]} == *'(20 д назад)'* ]]
 echo 'today: все тесты пройдены'

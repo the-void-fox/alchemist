@@ -98,6 +98,8 @@
           HDMI-A-1."2" = { command = "foot"; class = "foot"; };
         };
         custom.news.monitor = "DP-1";
+        # Так «где фокус» переносит из интерфейса sal freeze.
+        custom.today.monitor = "";
       };
       # Скрипты собираются так же, как в системе: writeShellApplication гоняет
       # полный shellcheck, а не только ошибки, как shellTests ниже.
@@ -193,6 +195,10 @@
           in
           assert builtins.any (nixpkgs.lib.hasPrefix "custom.desktop.autostart: монитора HDMI-A-1 нет") cfg.warnings;
           assert !(builtins.any (nixpkgs.lib.hasPrefix "custom.news.monitor") cfg.warnings);
+          assert cfg.custom.today.monitor == null;
+          # Мониторы известны — в «Системе» их выбирают из списка.
+          assert builtins.any (k: k.key == "news.monitor" && k.kind.choice == [ [ "не открывать" "" ] [ "DP-1" "DP-1" ] ])
+            (builtins.fromJSON cfg.environment.etc."sal/system.json".text);
           pkgs.runCommand "alchemist-desktop-lua" { nativeBuildInputs = [ pkgs.lua5_4 ]; } ''
             luac -p ${lua}
             grep -q 'hl.on("hyprland.start"' ${lua}
@@ -268,6 +274,12 @@
           assert knobs."shell.theme".active == "nixi" && knobs."shell.theme".default == "minimal";
           assert knobs."shell.theme".config == null;
           assert knobs."today.autostart".config == "problems";
+          assert cfg.custom.today.monitor == "DP-1" && cfg.custom.news.monitor == null;
+          assert knobs."news.monitor".default == "" && knobs."news.monitor".active == "";
+          assert knobs."today.monitor".active == "DP-1" && knobs."today.monitor".kind == "text";
+          assert cfg.custom.news.feeds == [ "LOR" "OpenNET" ];
+          assert cfg.nix.gc.options == "--delete-older-than 30d";
+          assert knobs."updates.remind".active == 0;
           assert systemLocks == {
             apps.appimage.enable = "configuration.example.nix";
             desktop.sessions = "configuration.example.nix";

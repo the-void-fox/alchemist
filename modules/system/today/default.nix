@@ -9,6 +9,7 @@
 #                   (custom.today.autostart).
 {
   config,
+  inputs,
   lib,
   pkgs,
   ...
@@ -37,17 +38,20 @@ let
       systemd
       util-linux
     ];
+    runtimeEnv = {
+      PACKAGES_DATE = toString inputs.nixpkgs.lastModified;
+      REMIND_DAYS = toString config.custom.updates.remind;
+    };
     # Без errexit: одна неудачная проверка не должна обрывать сводку.
     bashOptions = [ ];
     # Тема — первой: вид по умолчанию добавляет только то, чего в ней нет.
-    text =
-      ''
-        ${config.custom.shell.pickTheme}
-        # shellcheck source=/dev/null
-        if [[ -f $__theme_dir/today.sh ]]; then source "$__theme_dir/today.sh"; fi
-      ''
-      + builtins.readFile ./look.sh
-      + builtins.readFile ./today.sh;
+    text = ''
+      ${config.custom.shell.pickTheme}
+      # shellcheck source=/dev/null
+      if [[ -f $__theme_dir/today.sh ]]; then source "$__theme_dir/today.sh"; fi
+    ''
+    + builtins.readFile ./look.sh
+    + builtins.readFile ./today.sh;
   };
 in
 {
@@ -89,7 +93,7 @@ in
   };
 
   options.custom.today.monitor = lib.mkOption {
-    type = lib.types.nullOr lib.types.str;
+    type = sal.orNull (lib.types.strMatching "[A-Za-z0-9-]+");
     default = null;
     example = "DP-1";
     description = ''
