@@ -819,6 +819,7 @@ pub fn rows(section: Section) -> &'static [Row] {
         | Section::Plugins
         | Section::Input
         | Section::Monitors
+        | Section::Power
         | Section::System => &[],
     }
 }

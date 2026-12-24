@@ -29,6 +29,11 @@ mod media;
 mod notify;
 #[cfg(feature = "osd")]
 mod osd;
+#[cfg(any(
+    all(feature = "bar-cards", feature = "bar-battery"),
+    feature = "settings-power"
+))]
+mod power;
 #[cfg(any(feature = "lock", feature = "askpass"))]
 mod secret;
 #[cfg(feature = "settings")]

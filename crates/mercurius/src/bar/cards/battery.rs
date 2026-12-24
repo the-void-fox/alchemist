@@ -1,5 +1,5 @@
 //! Карточка заряда: проценты, сколько осталось до конца или до полного и
-//! режим питания (`power.rs`), если его есть кому менять. Всё — из
+//! режим питания (`crate::power`), если его есть кому менять. Всё — из
 //! /sys/class/power_supply; несколько батарей считаются вместе.
 
 use std::{
@@ -10,14 +10,17 @@ use std::{
 
 use mercurius::{layout::Group, ui::Ui, widget::Response};
 
-#[cfg(feature = "bar-power-profiles")]
-use super::power::Daemon;
 use super::{
     Ask, Facts, Source,
     parts::{Fact, Pick, rule},
     track::{Mood, Track},
 };
-use crate::bar::Config;
+#[cfg(feature = "bar-power-profiles")]
+use crate::power::Daemon;
+use crate::{
+    bar::Config,
+    power::{Profiles, profile_name},
+};
 
 /// Что батарея делает.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,22 +168,6 @@ fn span(d: Duration) -> String {
         (0, m) => format!("{m} мин"),
         (h, 0) => format!("{h} ч"),
         (h, m) => format!("{h} ч {m} мин"),
-    }
-}
-
-/// Режимы питания: какие есть и который сейчас.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Profiles {
-    pub names: Vec<String>,
-    pub active: String,
-}
-
-fn profile_name(profile: &str) -> &str {
-    match profile {
-        "power-saver" => "экономия",
-        "balanced" => "баланс",
-        "performance" => "мощность",
-        other => other,
     }
 }
 
