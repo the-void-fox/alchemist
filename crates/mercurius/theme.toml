@@ -83,6 +83,10 @@ size = 16.0
 # style — у всех, ниже — свой у одной: settings, lock, launcher, menu (меню и
 # карточки панели), notification, center (центр уведомлений), osd, bar (сама
 # панель: "mercury" или сразу).
+# И то, что движется внутри окна (это рисует сама программа, «ртуть» — тоже):
+# page — страница сменяется другой (разделы настроек), list — выпадающий
+# список, widgets — подсветка выбранного и бегунки ("construct" — просто едут).
+# Всё сразу, вместе с окнами Alchemist, — «Анимации» → «Движение» в настройках.
 [appear]
 style = "fade"
 settings = "construct"
@@ -118,6 +122,13 @@ opacity = 0.3
 #   toggle.hover, toggle.move           переключатель
 #   checkbox.hover, checkbox.check      флажок (галочка дорисовывается)
 #   choice.hover, choice.move           выбор (подсветка переезжает)
+#   select.unfold, select.fold          выпадающий список раскрывается и
+#   select.pour                         закрывается; вытекает «ртутью»
+#   select.move, select.scroll,         подсветка строки, прокрутка списка,
+#   select.hover                        подсветка поля
+#   marker.move                         подсветка раздела едет к выбранному
+#   page.enter, page.leave              новая страница окна проявляется,
+#   page.flow                           прежняя гаснет; заливает «ртутью»
 #   progress.move                       полоса
 #   list.scroll                         прокрутка списка
 #   scroll.move                         прокрутка группы (окна настроек)
@@ -166,7 +177,8 @@ opacity = 0.3
 #                                       ромбы стираются справа налево
 #   construct.sign, construct.lines,    «построение»: знак, линии, части и
 #   construct.items, construct.erase    стирание линий; у одной поверхности —
-#                                       "#launcher.lines", "#menu" и так далее
+#                                       "#launcher.lines", "#menu", "#page"
+#                                       (страница), "#list" и так далее
 # Три скорости: щелчок — 90 мс, сдвиг — 170, перестановка — 210.
 [motion.default]
 duration = 170
@@ -295,3 +307,54 @@ duration = 160
 #
 # [motion."#name.focus"]
 # duration = 0               # у одного поля рамка фокуса — сразу
+
+# Страница окна и список: раз за разом — ещё быстрее.
+[motion."#page.sign"]
+duration = 170
+
+[motion."#page.lines"]
+duration = 260
+
+[motion."#page.items"]
+duration = 130
+
+[motion."#page.erase"]
+duration = 180
+
+[motion."#list.sign"]
+duration = 90
+
+[motion."#list.lines"]
+duration = 140
+
+[motion."#list.items"]
+duration = 90
+
+[motion."#list.erase"]
+duration = 120
+
+[motion."page.enter"]
+duration = 210
+
+[motion."page.leave"]
+duration = 90
+
+[motion."page.flow"]
+duration = 480
+curve = "ease-in-out-cubic"
+
+[motion."select.unfold"]
+duration = 130
+
+[motion."select.fold"]
+duration = 90
+
+[motion."select.pour"]
+duration = 360
+curve = { spring = 0.75 }
+
+[motion."select.move"]
+duration = 90
+
+[motion."marker.move"]
+duration = 210

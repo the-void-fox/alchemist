@@ -171,12 +171,23 @@ pub struct Appear {
     pub osd: Option<Look>,
     /// Сама панель: сразу или «ртутью».
     pub bar: Option<Look>,
+    /// Страница внутри окна: раздел настроек сменился другим.
+    pub page: Option<Look>,
+    /// Выпадающий список.
+    pub list: Option<Look>,
+    /// Подсветка выбранного и бегунки: разделы, кнопки выбора.
+    pub widgets: Option<Look>,
 }
 
 impl Appear {
     /// Поверхность `name`; незнакомая — как все.
     pub fn look(&self, name: &str) -> Look {
-        let own = match name {
+        self.own(name).unwrap_or(self.style)
+    }
+
+    /// Своё у поверхности `name`, если задано.
+    pub fn own(&self, name: &str) -> Option<Look> {
+        match name {
             "settings" => self.settings,
             "lock" => self.lock,
             "launcher" => self.launcher,
@@ -185,9 +196,11 @@ impl Appear {
             "center" => self.center,
             "osd" => self.osd,
             "bar" => self.bar,
+            "page" => self.page,
+            "list" => self.list,
+            "widgets" => self.widgets,
             _ => None,
-        };
-        own.unwrap_or(self.style)
+        }
     }
 }
 

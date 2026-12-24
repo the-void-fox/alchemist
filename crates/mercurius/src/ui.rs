@@ -12,6 +12,13 @@
 //! Прокрутка: группа с [`Group::scroll`] показывает окно в своё
 //! содержимое. Колесо и тачпад над ней, PageUp/PageDown/Home/End и фокус,
 //! ушедший за край, крутят её; виджет, уехавший за край, мышь не ловит.
+//!
+//! Поверх всего окна рисует раскрытое виджетом ([`Widget::overlay`]):
+//! выпадающий список. Пока оно есть, мышь — только ему.
+
+mod marker;
+#[cfg(feature = "pages")]
+mod page;
 
 use std::time::Duration;
 
@@ -23,6 +30,9 @@ use vello_cpu::kurbo::{Point, Rect};
 
 #[cfg(feature = "construct")]
 use crate::construct::{Plan, Timing};
+#[cfg(feature = "pages")]
+pub use page::Page;
+
 use crate::{
     dnd::Drag,
     icons::Icons,
@@ -157,8 +167,53 @@ pub struct Ui {
     /// Затемнение всей поверхности цветом `scrim`: плашка посреди неё.
     scrim: bool,
     /// Виджеты, что пережили [`Ui::rebuild`], — ждут своего
-    /// [`Ui::push_kept`].
-    kept: Vec<Box<dyn Widget>>,
+    /// [`Ui::push_kept`]; с прежними номерами.
+    kept: Vec<(usize, Box<dyn Widget>)>,
+    /// Подсветки выбранного ([`Ui::mark`]).
+    markers: Vec<marker::Marker>,
+    /// Страница сменяется другой ([`Ui::rebuild_page`]).
+    #[cfg(feature = "pages")]
+    turn: Option<page::Turn>,
+    /// Нажатием мимо закрыли раскрытое: отпускание никому не слать.
+    swallow: bool,
+}
+
+/// Что рисовать: всё или, пока сменяется страница, стоящее и приходящее
+/// порознь.
+#[cfg_attr(not(feature = "pages"), allow(dead_code))]
+enum Part<'a> {
+    All,
+    /// Всё, кроме приходящего в прокрутку `scroll`.
+    Old {
+        scroll: usize,
+        fresh: &'a [bool],
+        whole: bool,
+    },
+    New {
+        scroll: usize,
+        fresh: &'a [bool],
+        whole: bool,
+    },
+}
+
+impl Part<'_> {
+    fn takes_widget(&self, i: usize) -> bool {
+        match self {
+            Self::All => true,
+            Self::Old { fresh, .. } => !fresh[i],
+            Self::New { fresh, .. } => fresh[i],
+        }
+    }
+
+    /// Плашка или черта в прокрутке `at`: имён у них нет, поэтому с новой
+    /// страницей приходят все, а с новыми строками — стоят.
+    fn takes_box(&self, ui: &Ui, at: Option<usize>) -> bool {
+        match *self {
+            Self::All => true,
+            Self::Old { scroll, whole, .. } => !(whole && ui.scroll_inside(at, scroll)),
+            Self::New { scroll, whole, .. } => whole && ui.scroll_inside(at, scroll),
+        }
+    }
 }
 
 /// Идущее «построение» ([`Ui::construct`]).
@@ -346,6 +401,10 @@ impl Ui {
             plates_sent: Vec::new(),
             scrim: false,
             kept: Vec::new(),
+            markers: Vec::new(),
+            #[cfg(feature = "pages")]
+            turn: None,
+            swallow: false,
         }
     }
 
@@ -551,6 +610,10 @@ impl Ui {
         {
             *start = (*start).min(now.saturating_sub(b.timing.settled()));
         }
+        #[cfg(feature = "pages")]
+        if let Some(turn) = &mut self.turn {
+            turn.hurry(now);
+        }
         #[cfg(not(feature = "construct"))]
         let _ = now;
     }
@@ -606,6 +669,10 @@ impl Ui {
         #[cfg(feature = "construct")]
         if let Some(b) = &mut self.building {
             b.start.get_or_insert(now);
+        }
+        #[cfg(feature = "pages")]
+        if let Some(turn) = &mut self.turn {
+            turn.start.get_or_insert(now);
         }
     }
 
@@ -671,6 +738,16 @@ impl Ui {
     /// не теряет захват мыши) — их возвращает [`Ui::push_kept`]. Что под
     /// мышью, нажато и в фокусе, находится по имени.
     pub fn rebuild(&mut self, keep: &[&str], now: Duration, build: impl FnOnce(&mut Self)) {
+        self.rebuild_with(keep, now, build);
+    }
+
+    /// То же; отдаёт виджеты, что не пережили, с их прежними номерами.
+    fn rebuild_with(
+        &mut self,
+        keep: &[&str],
+        now: Duration,
+        build: impl FnOnce(&mut Self),
+    ) -> Vec<(usize, Box<dyn Widget>)> {
         let id_of = |ui: &Self, at: Option<usize>| {
             at.and_then(|i| ui.widgets.get(i))
                 .map(|w| w.id().to_owned())
@@ -678,10 +755,10 @@ impl Ui {
         let (hover, pressed) = (id_of(self, self.hover), id_of(self, self.pressed));
         let (focus, focused) = (id_of(self, self.focus), id_of(self, self.focused));
         let drop_over = id_of(self, self.drop_over);
-        let (kept, dropped): (Vec<_>, Vec<_>) = std::mem::take(&mut self.widgets)
+        let (kept, mut dropped): (Vec<_>, Vec<_>) = std::mem::take(&mut self.widgets)
             .into_iter()
-            .partition(|w| keep.contains(&w.id()));
-        drop(dropped);
+            .enumerate()
+            .partition(|(_, w)| keep.contains(&w.id()));
         self.kept = kept;
         self.rects.clear();
         self.clips.clear();
@@ -708,7 +785,7 @@ impl Ui {
         self.stale = true;
         build(self);
         // Не взятые обратно — не нужны.
-        self.kept.clear();
+        dropped.append(&mut self.kept);
         let find = |ui: &Self, id: Option<String>| {
             let id = id?;
             ui.widgets.iter().position(|w| w.id() == id)
@@ -726,14 +803,15 @@ impl Ui {
             self.focused = self.focus;
         }
         self.refocus(now);
+        dropped
     }
 
     /// После [`Ui::rebuild`]: поставить в текущую группу уцелевший виджет
     /// `widget.id()`, а если такого не было — новый `widget`.
     pub fn push_kept(&mut self, widget: impl Widget) -> &mut Self {
-        match self.kept.iter().position(|w| w.id() == widget.id()) {
+        match self.kept.iter().position(|(_, w)| w.id() == widget.id()) {
             Some(i) => {
-                let old = self.kept.remove(i);
+                let (_, old) = self.kept.remove(i);
                 self.add(Item::Widget(self.widgets.len()));
                 self.widgets.push(old);
                 self.rings.push(Tween::new(0.0));
@@ -846,6 +924,7 @@ impl Ui {
                 drag: &mut self.drag,
                 clipboard: &mut self.clipboard,
                 resizing: false,
+                turn: 0.0,
             },
             &mut self.widgets,
         )
@@ -1070,6 +1149,52 @@ impl Ui {
             });
             self.backdrop = Some(backdrop);
         }
+        #[cfg(feature = "pages")]
+        if self.turn.as_ref().is_some_and(|turn| turn.over(now)) {
+            self.turn = None;
+        }
+        #[cfg(feature = "pages")]
+        if let Some(mut turn) = self.turn.take_if(|_| stage.is_none()) {
+            self.paint_turn(painter, now, &mut turn);
+            self.turn = Some(turn);
+        } else {
+            self.paint_parts(painter, now, stage, &Part::All, None);
+        }
+        #[cfg(not(feature = "pages"))]
+        self.paint_parts(painter, now, stage, &Part::All, None);
+        self.paint_bars(painter, now);
+        if let Some(s) = stage {
+            s.paint_lines(painter);
+        }
+        let soft = self.theme.colors.separator;
+        match self.frame {
+            Frame::None => {}
+            Frame::All => {
+                let line = self.theme.colors.line;
+                let edge = Rect::new(0.5, 0.5, w - 0.5, h - 0.5);
+                painter.stroke(edge, self.theme.shape.radius, 1.0, line.fade(ground));
+            }
+            Frame::Bottom => painter.fill(Rect::new(0.0, h - 1.0, w, h), 0.0, soft),
+            Frame::Top => painter.fill(Rect::new(0.0, 0.0, w, 1.0), 0.0, soft),
+        }
+        let rects = self.rects.clone();
+        let (mut cx, widgets) = self.cx(now);
+        for (widget, rect) in widgets.iter_mut().zip(rects) {
+            widget.paint_overlay(&mut cx, painter, rect, Rect::new(0.0, 0.0, w, h));
+        }
+    }
+
+    /// Плашки, черты, подсветки, виджеты и рамки фокуса — то, что в `part`.
+    /// `sign` — чей знак поворачивается и на сколько ещё.
+    fn paint_parts(
+        &mut self,
+        painter: &mut Painter,
+        now: Duration,
+        stage: Option<&Stage>,
+        part: &Part,
+        sign: Option<(usize, f64)>,
+    ) {
+        let h = self.size.1;
         let c = &self.theme.colors;
         let radius = self.theme.shape.radius;
         let groups = self
@@ -1077,18 +1202,16 @@ impl Ui {
             .iter()
             .zip(&self.group_rects)
             .zip(&self.group_clips);
-        for ((group, rect), clip) in groups {
+        for (g, ((group, rect), clip)) in groups.enumerate() {
             if !group.card && group.plate_shown(*rect) <= 0.0 {
+                continue;
+            }
+            if !part.takes_box(self, self.group_scroll[g]) {
                 continue;
             }
             let draw = |painter: &mut Painter| {
                 if group.card {
-                    painter.fill(*rect, radius, c.card);
-                    if group.outline {
-                        // Рамка — внутри плашки, точно по пикселям.
-                        let edge = rect.inset(-0.5);
-                        painter.stroke(edge, (radius - 0.5).max(0.0), 1.0, c.line_strong);
-                    }
+                    plate(painter, &self.theme, *rect, group.outline);
                 }
                 let shown = group.plate_shown(*rect);
                 if shown > 0.0 {
@@ -1102,13 +1225,31 @@ impl Ui {
                 None => draw(p),
             });
         }
-        for (line, clip) in self.separators.iter().zip(&self.separator_clips) {
+        for (i, (line, clip)) in (self.separators.iter())
+            .zip(&self.separator_clips)
+            .enumerate()
+        {
+            if !part.takes_box(self, self.separator_scroll[i]) {
+                continue;
+            }
             let draw = |p: &mut Painter| p.fill(*line, 0.0, c.separator);
             within(painter, *clip, *line, |p| match stage {
                 Some(s) => s.part(p, *line, draw),
                 None => draw(p),
             });
         }
+        let mut markers = std::mem::take(&mut self.markers);
+        self.paint_markers(
+            &mut markers,
+            painter,
+            now,
+            |i| part.takes_widget(i),
+            |p, rect, draw| match stage {
+                Some(s) => s.part(p, rect, |p| draw(p)),
+                None => draw(p),
+            },
+        );
+        self.markers = markers;
         let rects = self.rects.clone();
         let clips = self.clips.clone();
         // Чья ширина едет — рисуется только в своей ячейке (по высоте — во
@@ -1117,6 +1258,10 @@ impl Ui {
         let (mut cx, widgets) = self.cx(now);
         let all = widgets.iter_mut().zip(&rects).zip(&clips).zip(resizing);
         for (i, (((widget, rect), clip), sizing)) in all.enumerate() {
+            if !part.takes_widget(i) {
+                continue;
+            }
+            cx.turn = sign.filter(|(s, _)| *s == i).map_or(0.0, |(_, turn)| turn);
             cx.resizing = sizing;
             if sizing {
                 let cell = Rect::new(rect.x0, 0.0, rect.x1, h);
@@ -1135,9 +1280,9 @@ impl Ui {
         }
         let focus = self.theme.colors.focus;
         let rings = self.rings.iter().zip(&rects).zip(&clips).zip(&self.widgets);
-        for (((ring, rect), clip), widget) in rings {
+        for (i, (((ring, rect), clip), widget)) in rings.enumerate() {
             let shown = ring.value(now);
-            if shown > 0.0 && widget.focus_ring() {
+            if shown > 0.0 && widget.focus_ring() && part.takes_widget(i) {
                 let mut color = focus;
                 color.0[3] = (f64::from(color.0[3]) * shown).round() as u8;
                 let edge = rect.inflate(2.5, 2.5);
@@ -1146,21 +1291,73 @@ impl Ui {
                 });
             }
         }
-        self.paint_bars(painter, now);
-        if let Some(s) = stage {
-            s.paint_lines(painter);
-        }
-        let soft = self.theme.colors.separator;
-        match self.frame {
-            Frame::None => {}
-            Frame::All => {
-                let line = self.theme.colors.line;
-                let edge = Rect::new(0.5, 0.5, w - 0.5, h - 0.5);
-                painter.stroke(edge, radius, 1.0, line.fade(ground));
+    }
+
+    /// Прокрутка `at` — это `s` или лежит в ней.
+    fn scroll_inside(&self, mut at: Option<usize>, s: usize) -> bool {
+        while let Some(x) = at {
+            if x == s {
+                return true;
             }
-            Frame::Bottom => painter.fill(Rect::new(0.0, h - 1.0, w, h), 0.0, soft),
-            Frame::Top => painter.fill(Rect::new(0.0, 0.0, w, 1.0), 0.0, soft),
+            at = self.scrolls[x].parent;
         }
+        false
+    }
+
+    /// Раскрытое виджетом поверх окна: чьё и где.
+    fn popup(&self) -> Option<(usize, Rect)> {
+        let area = Rect::new(0.0, 0.0, self.size.0, self.size.1);
+        (self.widgets.iter().zip(&self.rects).enumerate())
+            .find_map(|(i, (w, rect))| Some((i, w.overlay(*rect, area)?)))
+    }
+
+    /// Раскрыт ли список: Escape сейчас закроет его, а не окно.
+    pub fn has_popup(&self) -> bool {
+        self.popup().is_some()
+    }
+
+    /// Мышь, пока раскрыт список виджета `i`.
+    fn popup_pointer(
+        &mut self,
+        (i, place): (usize, Rect),
+        input: Input,
+        now: Duration,
+    ) -> Vec<(String, Response)> {
+        let mut out = Vec::new();
+        self.pointer_changed = true;
+        if let Input::Press(p) = input
+            && !place.contains(p)
+            && !self.rects[i].contains(p)
+        {
+            let (mut cx, widgets) = self.cx(now);
+            widgets[i].dismiss(&mut cx);
+            self.swallow = true;
+            return out;
+        }
+        if self.hover != Some(i)
+            && !matches!(input, Input::Leave)
+            && let Some(old) = self.hover.replace(i)
+        {
+            self.send(old, Input::Leave, now, &mut out);
+        }
+        self.send(i, input, now, &mut out);
+        match input {
+            Input::Press(_) => self.pressed = Some(i),
+            Input::Release(p) => {
+                self.pressed = None;
+                // Выбрали — список закрылся, под курсором уже другое.
+                if self.popup().is_none() && self.at(p) != Some(i) {
+                    self.hover = None;
+                    self.send(i, Input::Leave, now, &mut out);
+                }
+            }
+            Input::Leave => {
+                self.hover = None;
+                self.pressed = None;
+            }
+            _ => {}
+        }
+        out
     }
 
     /// Полосы прокрутки: тонкая черта `line` у правого края группы, пока
@@ -1230,6 +1427,17 @@ impl Ui {
         if let Some(backdrop) = &mut self.backdrop {
             any |= backdrop.animating(now);
         }
+        for marker in &mut self.markers {
+            any |= marker.moving(now);
+        }
+        #[cfg(feature = "pages")]
+        if let Some(turn) = &self.turn {
+            // Последний кадр — уже без неё.
+            any = true;
+            if turn.over(now) {
+                self.turn = None;
+            }
+        }
         any |= self.constructing(now);
         any | self.sizing | self.reveal.moving(now) | self.reveal_waits.is_some()
     }
@@ -1266,14 +1474,7 @@ impl Ui {
 
     /// Виджет `i` лежит в прокрутке `s` (или во вложенной в неё).
     fn inside(&self, i: usize, s: usize) -> bool {
-        let mut at = self.widget_scroll.get(i).copied().flatten();
-        while let Some(x) = at {
-            if x == s {
-                return true;
-            }
-            at = self.scrolls[x].parent;
-        }
-        false
+        self.scroll_inside(self.widget_scroll.get(i).copied().flatten(), s)
     }
 
     /// Полоса прокрутки под точкой — за неё берётся мышь.
@@ -1445,6 +1646,13 @@ impl Ui {
             Input::Leave => self.pointer_at = None,
             Input::Scroll(_) => {}
         }
+        if let Some(popup) = self.popup() {
+            return self.popup_pointer(popup, input, now);
+        }
+        if self.swallow && matches!(input, Input::Release(_) | Input::Leave) {
+            self.swallow = false;
+            return out;
+        }
         if self.bar_pointer(input, now) {
             return out;
         }
@@ -1542,6 +1750,8 @@ impl Ui {
     /// Дерево для экранного диктора и управления без мыши.
     pub fn access_tree(&mut self, now: Duration) -> TreeUpdate {
         self.layout(now);
+        // Раскрытый список узнаёт своё место: строки — его части.
+        self.popup();
         let mut root = Node::new(Role::Window);
         root.set_label(self.title.clone());
         let mut nodes = Vec::with_capacity(self.widgets.len() + 1);
@@ -1988,6 +2198,17 @@ impl Ui {
 /// `rect`, поднятый на `dy` точек.
 fn up(rect: Rect, dy: f64) -> Rect {
     Rect::new(rect.x0, rect.y0 - dy, rect.x1, rect.y1 - dy)
+}
+
+/// Плашка группы ([`Group::card`]).
+fn plate(painter: &mut Painter, theme: &Theme, rect: Rect, outline: bool) {
+    let (c, radius) = (&theme.colors, theme.shape.radius);
+    painter.fill(rect, radius, c.card);
+    if outline {
+        // Рамка — внутри плашки, точно по пикселям.
+        let edge = rect.inset(-0.5);
+        painter.stroke(edge, (radius - 0.5).max(0.0), 1.0, c.line_strong);
+    }
 }
 
 /// Нарисовать `draw` с обрезкой по `clip`: не видно вовсе — не рисовать,

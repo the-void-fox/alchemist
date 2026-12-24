@@ -11,13 +11,13 @@ use mercurius::{
     text::TextStyle,
     ui::Ui,
     widget::Response,
-    widgets::{Button, Label, Progress, Slider, Toggle},
+    widgets::{Button, Label, Progress, SelectOption, Slider, Toggle},
 };
 
 use super::{
     Section, Settings, Snapshot,
     animations::{Line, line_view, set_toggle},
-    widgets::Pick,
+    push_select,
 };
 use crate::audio::{
     check,
@@ -56,8 +56,6 @@ pub struct State {
     pending: bool,
     /// Какой вход проверяют: его уровень слушаем, только пока просят.
     checked: Option<(u64, Listener)>,
-    /// Раскрытый список: имя его строки.
-    open: Option<String>,
 }
 
 /// Общее у устройства и программы.
@@ -129,12 +127,7 @@ impl Graph {
                 }
                 Vec::new()
             }
-            (what, Response::Clicked) => {
-                let Some(at) = what.strip_prefix("opt:").and_then(|at| at.parse().ok()) else {
-                    return Vec::new();
-                };
-                self.pick(serial, at)
-            }
+            ("opt", Response::Selected(at)) => self.pick(serial, *at),
             _ => Vec::new(),
         }
     }
@@ -235,7 +228,6 @@ impl Settings {
             }
             (false, true) => {
                 self.sound.listener = None;
-                self.sound.open = None;
                 // Ушли из раздела — микрофон больше не слушаем.
                 self.sound.checked = None;
             }
@@ -355,7 +347,7 @@ impl Settings {
                 };
                 let label = Label::new(&format!("{id}:where"), text);
                 ui.push(label.muted().shrink()).spacer();
-                self.pick_view(ui, &id, &options, Some(now));
+                self.pick_view(ui, &id, text, &options, Some(now));
             });
         }
         ui.separator();
@@ -373,24 +365,21 @@ impl Settings {
             lock: None,
         };
         line_view(ui, self.narrow, line, |ui, _| {
-            self.pick_view(ui, &id, &options, now);
+            self.pick_view(ui, &id, &card.name, &options, now);
         });
     }
 
-    /// Поле со списком: столбиком под собой, когда раскрыто.
-    fn pick_view(&self, ui: &mut Ui, id: &str, options: &[String], now: Option<usize>) {
-        let family = ui.theme.font.family.clone();
-        ui.group(Group::column().gap(4.0), |ui| {
-            let text = now.map_or("—", |at| options[at].as_str());
-            ui.push(Pick::new(&format!("{id}:pick"), text, &family, true, false));
-            if self.sound.open.as_deref() != Some(id) {
-                return;
-            }
-            for (i, option) in options.iter().enumerate() {
-                let name = format!("{id}:opt:{i}");
-                ui.push(Pick::new(&name, option, &family, false, now == Some(i)));
-            }
-        });
+    /// Поле со списком.
+    fn pick_view(
+        &self,
+        ui: &mut Ui,
+        id: &str,
+        label: &str,
+        options: &[String],
+        now: Option<usize>,
+    ) {
+        let options = options.iter().map(|text| SelectOption::new(text));
+        push_select(ui, &format!("{id}:opt"), label, options.collect(), now);
     }
 
     /// Ответ виджета раздела. `true` — перестроить сразу.
@@ -407,12 +396,6 @@ impl Settings {
         let Ok(serial) = line.parse::<u64>() else {
             return false;
         };
-        if what == "pick" && response == Response::Clicked {
-            let line = format!("{PREFIX}{line}");
-            let open = self.sound.open.take();
-            self.sound.open = (open.as_ref() != Some(&line)).then_some(line);
-            return true;
-        }
         if what == "check" && response == Response::Clicked {
             return self.sound_check(shell, serial);
         }
@@ -440,9 +423,6 @@ impl Settings {
                 set_toggle(ui, &format!("{PREFIX}{line}:on"), !muted);
             }
             return false;
-        }
-        if what.starts_with("opt:") {
-            self.sound.open = None;
         }
         true
     }
@@ -632,7 +612,6 @@ pub mod tests {
     pub fn sample() -> State {
         State {
             known: Some(Ok(graph())),
-            open: Some("snd:104".into()),
             ..State::default()
         }
     }
@@ -662,15 +641,15 @@ pub mod tests {
     #[test]
     fn list_picks_a_place_or_a_profile() {
         let mut g = graph();
-        let mut click = |serial: u64, at: &str| g.change(serial, at, &Response::Clicked, 100);
-        assert_eq!(click(104, "opt:2"), [Ask::Target(4, Some(102))]);
-        assert!(click(104, "opt:2").is_empty(), "уже там");
-        assert_eq!(click(104, "opt:0"), [Ask::Target(4, None)]);
-        assert!(click(104, "opt:9").is_empty());
+        let mut pick = |serial, at| g.change(serial, "opt", &Response::Selected(at), 100);
+        assert_eq!(pick(104, 2), [Ask::Target(4, Some(102))]);
+        assert!(pick(104, 2).is_empty(), "уже там");
+        assert_eq!(pick(104, 0), [Ask::Target(4, None)]);
+        assert!(pick(104, 9).is_empty());
         // Кто пишет, выбирает из входов.
-        assert_eq!(click(105, "opt:1"), [Ask::Target(5, Some(103))]);
-        assert_eq!(click(106, "opt:0"), [Ask::Profile(6, 0)]);
-        assert!(click(106, "opt:0").is_empty());
+        assert_eq!(pick(105, 1), [Ask::Target(5, Some(103))]);
+        assert_eq!(pick(106, 0), [Ask::Profile(6, 0)]);
+        assert!(pick(106, 0).is_empty());
     }
 
     #[test]

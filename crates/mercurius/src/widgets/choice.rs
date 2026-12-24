@@ -12,8 +12,9 @@ use vello_cpu::kurbo::{Point, Rect};
 use crate::{
     paint::Painter,
     text::TextStyle,
-    theme::Rgba,
+    theme::{Look, Rgba},
     widget::{Cx, Input, Key, KeyName, Response, Widget, bounds},
+    widgets::select::glide,
 };
 
 pub struct Choice {
@@ -26,6 +27,8 @@ pub struct Choice {
     selected: usize,
     /// Где подсветка: номер пункта, дробный, пока едет.
     shown: Tween,
+    /// Откуда она едет, тоже номером.
+    came: f64,
     hover: Option<usize>,
     hover_shown: Tween,
     pressed: Option<usize>,
@@ -45,6 +48,7 @@ impl Choice {
             widths: Vec::new(),
             selected,
             shown: Tween::new(selected as f64),
+            came: selected as f64,
             hover: None,
             hover_shown: Tween::new(0.0),
             pressed: None,
@@ -67,6 +71,7 @@ impl Choice {
         if i < self.options.len() {
             self.selected = i;
             self.shown = Tween::new(i as f64);
+            self.came = i as f64;
         }
     }
 
@@ -76,6 +81,7 @@ impl Choice {
         }
         self.selected = i;
         let motion = cx.motion("choice", "move", &self.id);
+        self.came = self.shown.value(cx.now);
         self.shown.go(i as f64, &motion, cx.now);
         Some(Response::Selected(i))
     }
@@ -170,15 +176,27 @@ impl Widget for Choice {
             .shown
             .value(cx.now)
             .clamp(0.0, (segments.len() - 1) as f64);
-        let (a, b) = (at.floor() as usize, at.ceil() as usize);
-        let t = at - at.floor();
-        let (ra, rb) = (segments[a], segments[b]);
-        let pill = Rect::new(
-            ra.x0 + (rb.x0 - ra.x0) * t,
-            ra.y0,
-            ra.x1 + (rb.x1 - ra.x1) * t,
-            ra.y1,
-        );
+        let to = self.selected as f64;
+        // Между пунктами — тоже место: перехватили на полпути.
+        let place = |at: f64| {
+            let (a, b) = (at.floor() as usize, at.ceil() as usize);
+            let (ra, rb, t) = (segments[a], segments[b], at - at.floor());
+            Rect::new(
+                ra.x0 + (rb.x0 - ra.x0) * t,
+                ra.y0,
+                ra.x1 + (rb.x1 - ra.x1) * t,
+                ra.y1,
+            )
+        };
+        let pill = if at == to {
+            place(to)
+        } else if cx.theme.appear.look("widgets") == Look::Mercury {
+            let came = self.came.clamp(0.0, (segments.len() - 1) as f64);
+            let t = (at - came) / (to - came);
+            glide(cx.theme, place(came), place(to), t.clamp(0.0, 1.0))
+        } else {
+            place(at)
+        };
         let pill_color = if self.quiet { c.selection } else { c.accent };
         painter.fill(pill.inset(-2.0), radius - 2.0, pill_color);
         for (i, (segment, layout)) in segments.iter().zip(&self.layouts).enumerate() {

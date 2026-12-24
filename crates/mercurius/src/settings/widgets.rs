@@ -127,111 +127,6 @@ impl Widget for GlyphButton {
     }
 }
 
-/// Поле выбора шрифта: название показано своим шрифтом. Закрытое — со
-/// стрелкой; в раскрытом списке такие же поля, выбранное — с рамкой.
-pub struct Pick {
-    id: String,
-    text: String,
-    family: String,
-    chosen: bool,
-    arrow: bool,
-    hover: Tween,
-    layout: Option<Layout<Rgba>>,
-}
-
-impl Pick {
-    /// `family` — шрифт, которым написано `text`.
-    pub fn new(id: &str, text: &str, family: &str, arrow: bool, chosen: bool) -> Self {
-        Self {
-            id: id.into(),
-            text: text.into(),
-            family: family.into(),
-            chosen,
-            arrow,
-            hover: Tween::new(0.0),
-            layout: None,
-        }
-    }
-}
-
-impl Widget for Pick {
-    fn kind(&self) -> &'static str {
-        "pick"
-    }
-    fn id(&self) -> &str {
-        &self.id
-    }
-    fn theme_changed(&mut self) {
-        self.layout = None;
-    }
-    fn measure(&mut self, cx: &mut Cx) -> (f64, f64) {
-        let pad = cx.theme.shape.padding;
-        let color = cx.theme.colors.text;
-        let size = cx.theme.font.size;
-        let layout = cx.fonts.layout(&self.text, &self.family, size, color, None);
-        (CONTROL_W, f64::from(layout.height().ceil()) + pad * 3.0)
-    }
-    fn paint(&mut self, cx: &mut Cx, painter: &mut Painter, rect: Rect) {
-        let c = cx.theme.colors.clone();
-        let radius = cx.theme.shape.radius;
-        let pad = cx.theme.shape.padding;
-        let size = cx.theme.font.size;
-        let fill = c.surface.mix(c.surface_hover, self.hover.value(cx.now));
-        painter.fill(rect, radius, fill);
-        if self.chosen {
-            painter.stroke(rect.inset(-0.5), radius, 1.0, c.accent);
-        }
-        if self.layout.is_none() {
-            self.layout =
-                Some(
-                    cx.fonts
-                        .layout(&self.text, &self.family, size, c.text_strong, None),
-                );
-        }
-        let mut room = Rect::new(rect.x0 + pad * 2.0, rect.y0, rect.x1 - pad, rect.y1);
-        if self.arrow {
-            let arrow = cx.styled("▾", TextStyle::TAG, c.text_muted);
-            let x = rect.x1 - pad * 2.0 - f64::from(arrow.width());
-            painter.text(&arrow, x, centered_y(rect, &arrow));
-            room.x1 = x - pad;
-        }
-        if let Some(layout) = &self.layout {
-            let y = centered_y(rect, layout);
-            if f64::from(layout.width()) <= room.width() {
-                painter.text(layout, room.x0, y);
-            } else {
-                // Длинное имя обрезается у края, а не вылезает из поля.
-                painter.clipped(room, |painter| painter.text(layout, room.x0, y));
-            }
-        }
-    }
-    fn input(&mut self, cx: &mut Cx, rect: Rect, input: Input) -> Option<Response> {
-        click(&mut self.hover, cx, rect, input)
-    }
-    fn animating(&mut self, now: Duration) -> bool {
-        self.hover.moving(now)
-    }
-    fn access(&self, rect: Rect) -> Node {
-        let mut node = Node::new(Role::Button);
-        node.set_label(self.text.clone());
-        node.add_action(Action::Click);
-        node.set_bounds(bounds(rect));
-        node
-    }
-    fn action(&mut self, _: &mut Cx, request: &ActionRequest) -> Option<Response> {
-        (request.action == Action::Click).then_some(Response::Clicked)
-    }
-    fn focusable(&self) -> bool {
-        true
-    }
-    fn key(&mut self, _: &mut Cx, _: Rect, key: &Key) -> Option<Response> {
-        pressed(key).then_some(Response::Clicked)
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
-}
-
 /// Закреплённое в Nix: значение бледно в рамке пунктиром, справа ⊣.
 /// Не меняется.
 pub struct Locked {
@@ -520,14 +415,8 @@ impl Widget for NavItem {
     fn paint(&mut self, cx: &mut Cx, painter: &mut Painter, rect: Rect) {
         let c = cx.theme.colors.clone();
         let pad = cx.theme.shape.padding;
-        if self.selected {
-            painter.fill(rect, 0.0, c.surface);
-            painter.fill(
-                Rect::new(rect.x0, rect.y0, rect.x0 + 2.0, rect.y1),
-                0.0,
-                c.accent,
-            );
-        } else if self.enabled {
+        // Подсветка выбранного — под ним и одна на всех: [`Ui::mark`].
+        if self.enabled && !self.selected {
             let shade = c.surface_hover.fade(self.hover.value(cx.now) * 0.6);
             painter.fill(rect, 0.0, shade);
         }
@@ -545,7 +434,10 @@ impl Widget for NavItem {
         let cell = f64::from(cx.theme.font.size) * 2.0;
         let glyph = cx.styled(self.glyph, TextStyle::SYMBOL.scale(1.3), glyph_ink);
         let gx = rect.x0 + pad * 2.0 + (cell - f64::from(glyph.width())) / 2.0;
-        painter.text(&glyph, gx, centered_y(rect, &glyph));
+        let center = Point::new(gx + f64::from(glyph.width()) / 2.0, rect.center().y);
+        painter.turned(center, cx.turn(), |p| {
+            p.text(&glyph, gx, centered_y(rect, &glyph));
+        });
         let title = cx.styled(self.title, TextStyle::BODY, ink);
         painter.text(
             &title,

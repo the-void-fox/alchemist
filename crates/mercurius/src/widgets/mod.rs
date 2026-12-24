@@ -8,6 +8,7 @@ mod input;
 mod label;
 mod list;
 mod progress;
+pub(crate) mod select;
 mod slider;
 mod toggle;
 
@@ -19,5 +20,6 @@ pub use input::TextInput;
 pub use label::Label;
 pub use list::{List, ListItem};
 pub use progress::Progress;
+pub use select::{Select, SelectOption};
 pub use slider::Slider;
 pub use toggle::{Checkbox, Toggle};
