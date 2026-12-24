@@ -14,7 +14,7 @@ use mercurius::{
     text::TextStyle,
     ui::Ui,
     widget::{Cx, Grow, Input, Response, Widget, bounds},
-    widgets::{Button, Label, TextInput},
+    widgets::{Button, Label, TextInput, Toggle},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -22,7 +22,7 @@ use vello_cpu::kurbo::{Point, Rect, Shape, Stroke, Vec2};
 
 use super::{
     RECHECK, Settings, Snapshot,
-    animations::{Line, Store, line_view},
+    animations::{Line, Store, line_view, set_toggle},
     widgets::{Locked, Pick},
 };
 
@@ -34,12 +34,37 @@ const ROOT: &str = "outputs";
 const TRIAL: u32 = 15;
 const SCALES: [f64; 9] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0];
 /// По этим словам раздел находит поиск.
-const WORDS: &str = "мониторы экран разрешение режим частота герц масштаб место";
+const WORDS: &str = "мониторы экран разрешение режим частота герц масштаб место \
+                     поворот включён выключить переменная vrr freesync модель";
+/// Повороты, против часовой стрелки: значение конфига и подпись.
+const TURNS: [(&str, &str); 8] = [
+    ("normal", "обычно"),
+    ("90", "90°"),
+    ("180", "180°"),
+    ("270", "270°"),
+    ("flipped", "зеркально"),
+    ("flipped-90", "зеркально, 90°"),
+    ("flipped-180", "зеркально, 180°"),
+    ("flipped-270", "зеркально, 270°"),
+];
 
 /// Монитор, как его описал Alchemist.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Monitor {
     pub name: String,
+    /// Производитель и модель; пусто — монитор не назвался.
+    #[serde(default)]
+    pub model: String,
+    /// Под каким именем он в `[outputs]`: разъём или модель.
+    #[serde(default)]
+    key: String,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    #[serde(default)]
+    transform: String,
+    /// `None` — переменной частоты монитор не умеет.
+    #[serde(default)]
+    vrr: Option<bool>,
     #[serde(default)]
     pub mode: Option<String>,
     #[serde(default)]
@@ -51,6 +76,10 @@ pub struct Monitor {
     pub height: i32,
     #[serde(default)]
     pub config: Option<Value>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Default)]
@@ -177,7 +206,19 @@ impl Monitor {
                     .map(|scale| (percent(scale), json!(scale)))
                     .collect()
             }
+            "transform" => (TURNS.iter())
+                .map(|(value, label)| ((*label).to_owned(), json!(value)))
+                .collect(),
             _ => Vec::new(),
+        }
+    }
+
+    /// Имя таблицы в `[outputs]`. Старый Alchemist его не говорит.
+    fn key(&self) -> &str {
+        if self.key.is_empty() {
+            &self.name
+        } else {
+            &self.key
         }
     }
 
@@ -187,6 +228,10 @@ impl Monitor {
         match row {
             "size" => mode.map_or("—".into(), |(size, _)| size.replace('x', " × ")),
             "rate" => mode.map_or("—".into(), |(_, hz)| self.rate_label(hz)),
+            "transform" => (TURNS.iter())
+                .find(|(value, _)| *value == self.transform)
+                .map_or(TURNS[0].1, |(_, label)| label)
+                .to_owned(),
             _ => percent(self.scale),
         }
     }
@@ -293,7 +338,10 @@ impl Settings {
             && match &self.monitors.known {
                 Known::Ready(list) => {
                     WORDS.contains(&query)
-                        || (list.iter()).any(|m| m.name.to_lowercase().contains(&query))
+                        || (list.iter()).any(|m| {
+                            m.name.to_lowercase().contains(&query)
+                                || m.model.to_lowercase().contains(&query)
+                        })
                 }
                 _ => false,
             }
@@ -315,16 +363,18 @@ impl Settings {
             }
         };
         if let Some(trial) = &self.monitors.trial {
+            // Кнопки — под вопросом: на повёрнутом мониторе окно узкое, а их
+            // должно быть видно.
+            let text = format!("Оставить? Вернётся через {} с", trial.left);
+            ui.push(Label::new("out:trial", &text).strong().shrink());
             ui.group(Group::row().shrinkable().gap(12.0), |ui| {
-                let text = format!("Оставить? Вернётся через {} с", trial.left);
-                ui.push(Label::new("out:trial", &text).strong().shrink());
-                ui.spacer();
                 ui.push(Button::new("out:keep", "Оставить").label_style());
                 ui.push(Button::new("out:revert", "Вернуть").label_style());
             });
         }
-        if list.len() > 1 {
-            let boxes: Vec<_> = list.iter().map(|m| (m.name.clone(), m.rect())).collect();
+        let lit: Vec<&Monitor> = list.iter().filter(|m| m.enabled).collect();
+        if lit.len() > 1 {
+            let boxes: Vec<_> = lit.iter().map(|m| (m.name.clone(), m.rect())).collect();
             ui.push_kept(MonitorMap::new(boxes.clone()));
             if let Some(map) = ui.get_mut::<MonitorMap>(MAP) {
                 map.set(boxes);
@@ -334,26 +384,44 @@ impl Settings {
         }
         for monitor in list {
             let inside = Group::column().shrinkable().gap(0.0);
-            ui.group(inside, |ui| self.monitor_view(ui, snap, monitor));
+            // Последний горящий не выключить.
+            let last = monitor.enabled && lit.len() < 2;
+            ui.group(inside, |ui| self.monitor_view(ui, snap, monitor, last));
         }
     }
 
-    fn monitor_view(&self, ui: &mut Ui, snap: &Snapshot, monitor: &Monitor) {
+    fn monitor_view(&self, ui: &mut Ui, snap: &Snapshot, monitor: &Monitor, last: bool) {
         let name = &monitor.name;
+        let title = if monitor.model.is_empty() {
+            name.clone()
+        } else {
+            format!("{name} · {}", monitor.model)
+        };
         ui.push(
-            Label::new(&format!("{PREFIX}{name}"), name)
+            Label::new(&format!("{PREFIX}{name}"), &title)
                 .style(TextStyle::LABEL)
                 .muted(),
         );
         let salt = (snap.windows.as_ref())
-            .and_then(|w| w.get(ROOT)?.get(name))
+            .and_then(|w| w.get(ROOT)?.get(monitor.key()))
             .filter(|salt| salt.is_object());
         for (row, title, about) in [
+            ("enabled", "Включён", "Выключенный отдаёт окна соседу"),
             ("size", "Разрешение", "Частота — самая высокая для него"),
             ("rate", "Частота", "Сколько кадров в секунду"),
             ("scale", "Масштаб", "Крупнее или мельче всё сразу"),
+            ("transform", "Поворот", "Против часовой стрелки"),
+            ("vrr", "Переменная частота", "Кадр виден, как только готов"),
             ("position", "Место", "Левый верхний угол: x, y"),
         ] {
+            let shown = match row {
+                "enabled" => !last,
+                "vrr" => monitor.enabled && monitor.vrr.is_some(),
+                _ => monitor.enabled,
+            };
+            if !shown {
+                continue;
+            }
             let field = field(row);
             let id = format!("{PREFIX}{name}:{row}");
             let salted = salt.is_some_and(|s| s.get(field).is_some());
@@ -363,7 +431,7 @@ impl Settings {
                 (true, None) => "в конфиге не задано".into(),
                 (true, Some(was)) => format!("в конфиге {}", written(was)),
             };
-            let lock = self.lock_of(Store::Alchemist, &format!("{ROOT}.{name}.{field}"));
+            let lock = self.lock_of(Store::Alchemist, &path(&[monitor.key(), field]));
             let line = Line {
                 id: &id,
                 name: title,
@@ -373,6 +441,21 @@ impl Settings {
                 lock: lock.as_deref(),
             };
             line_view(ui, self.narrow, line, |ui, locked| {
+                if row == "enabled" || row == "vrr" {
+                    let on = if row == "vrr" {
+                        monitor.vrr == Some(true)
+                    } else {
+                        monitor.enabled
+                    };
+                    if locked {
+                        let text = if on { "вкл" } else { "выкл" };
+                        ui.push(Locked::new(&format!("{id}:locked"), text, None));
+                        return;
+                    }
+                    ui.push_kept(Toggle::new(&id, title, on));
+                    set_toggle(ui, &id, on);
+                    return;
+                }
                 if row == "position" {
                     let text = format!("{}, {}", monitor.x, monitor.y);
                     if locked {
@@ -416,6 +499,52 @@ impl Settings {
                 });
             });
         }
+        // Записан в файлах — там его имя и меняют: выбор отсюда их таблицу
+        // не перенесёт.
+        if monitor.model.is_empty() || monitor.config.is_some() {
+            return;
+        }
+        let id = format!("{PREFIX}{name}:by-model");
+        let line = Line {
+            id: &id,
+            name: "Узнавать по модели",
+            help: "Настройки — за монитором, а не за разъёмом",
+            salted: false,
+            lock: None,
+        };
+        line_view(ui, self.narrow, line, |ui, _| {
+            let on = monitor.key() != name;
+            ui.push_kept(Toggle::new(&id, "Узнавать по модели", on));
+            set_toggle(ui, &id, on);
+        });
+    }
+
+    /// Переписать выбор под другое имя: по модели или по разъёму.
+    fn rename_monitor(&mut self, monitor: &Monitor, by_model: bool) {
+        let to = if by_model {
+            &monitor.model
+        } else {
+            &monitor.name
+        };
+        let from = monitor.key();
+        if to == from {
+            return;
+        }
+        // Проба помнит прежнее имя: вернуть её было бы некуда.
+        self.monitors.trial = None;
+        let mut values = match self.salted_output(&path(&[from])) {
+            Some(Value::Object(values)) => values,
+            _ => Default::default(),
+        };
+        // Хоть что-то: иначе имени в [outputs] не будет и его не узнают.
+        values.entry("enabled").or_insert(json!(monitor.enabled));
+        for (field, value) in values {
+            self.put_to(Store::Alchemist, &path(&[to, &field]), value);
+            if !self.status.is_empty() {
+                return;
+            }
+        }
+        self.forget_in(Store::Alchemist, &path(&[from]));
     }
 
     /// Ответ виджета раздела. `true` — перестроить сразу.
@@ -462,8 +591,10 @@ impl Settings {
             return false;
         };
         let line = format!("{PREFIX}{name}:{row}");
-        let key = format!("{ROOT}.{name}.{}", field(row));
+        let key = path(&[monitor.key(), field(row)]);
         match response {
+            Response::Toggled(on) if row == "by-model" => self.rename_monitor(&monitor, on),
+            Response::Toggled(on) => self.try_out(shell, &key, Some(json!(on)), true),
             Response::Clicked if rest.ends_with(":forget") => {
                 self.try_out(shell, &key, None, field(row) != "position");
             }
@@ -521,8 +652,7 @@ impl Settings {
 
     fn salted_output(&self, key: &str) -> Option<Value> {
         let values = self.alchemist.as_ref()?.unlocked().ok()?;
-        let path: Vec<&str> = output_path(key);
-        path.into_iter()
+        (sal::parse_key(key).ok()?.iter())
             .try_fold(&values, |v, part| v.get(part))
             .cloned()
     }
@@ -561,8 +691,8 @@ impl Settings {
             return;
         };
         let mut writes = Vec::new();
-        for monitor in list.iter_mut() {
-            let key = format!("{ROOT}.{}.position", monitor.name);
+        for monitor in list.iter_mut().filter(|m| m.enabled) {
+            let key = path(&[monitor.key(), "position"]);
             if monitor.name == name {
                 (monitor.x, monitor.y) = at;
                 writes.insert(0, (key, at));
@@ -591,9 +721,9 @@ impl Settings {
     }
 }
 
-/// `outputs.DP-3.mode` → части.
-fn output_path(key: &str) -> Vec<&str> {
-    key.split('.').collect()
+/// Ключ Соли внутри `[outputs]`; в модели бывают пробелы.
+fn path(parts: &[&str]) -> String {
+    sal::key(&[&[ROOT], parts].concat())
 }
 
 /// Значение из конфига словами.
@@ -783,12 +913,15 @@ pub mod tests {
     pub fn sample() -> Known {
         Known::Ready(
             serde_json::from_value(json!([
-                {"name": "DP-3", "mode": "2560x1440@239.97", "scale": 1.0,
+                {"name": "DP-3", "model": "GSM 27GR75Q", "key": "DP-3", "enabled": true,
+                 "transform": "normal", "vrr": false, "mode": "2560x1440@239.97", "scale": 1.0,
                  "modes": ["2560x1440@59.951", "2560x1440@239.97", "1920x1080@60", "1920x1080@59.94"],
                  "x": 0, "y": 0, "width": 2560, "height": 1440,
                  "config": {"mode": "2560x1440@240", "position": [0, 0]}},
                 {"name": "HDMI-A-1", "mode": "1920x1080@60", "modes": ["1920x1080@60"],
                  "scale": 1.1, "x": -1920, "y": 0, "width": 1746, "height": 982},
+                {"name": "DP-1", "model": "DEL U2720Q", "key": "DEL U2720Q", "enabled": false,
+                 "transform": "90", "scale": 1.0, "x": 0, "y": 0, "width": 0, "height": 0},
             ]))
             .unwrap(),
         )
@@ -816,6 +949,23 @@ pub mod tests {
         assert_eq!(close.now("rate"), labels[0]);
         // Свой масштаб из конфига — тоже в списке.
         assert!(list[1].options("scale").iter().any(|(l, _)| l == "110 %"));
+    }
+
+    #[test]
+    fn monitor_is_kept_by_connector_or_model() {
+        let Known::Ready(list) = sample() else {
+            unreachable!()
+        };
+        let keys: Vec<&str> = list.iter().map(Monitor::key).collect();
+        // Второй — от Alchemist, который ещё не называл `key`.
+        assert_eq!(keys, ["DP-3", "HDMI-A-1", "DEL U2720Q"]);
+        assert!(list[1].enabled && !list[2].enabled);
+        assert_eq!(list[2].now("transform"), "90°");
+        assert_eq!(list[1].now("transform"), "обычно");
+        assert_eq!(path(&["DP-3", "mode"]), "outputs.DP-3.mode");
+        let key = path(&["DEL U2720Q", "mode"]);
+        let parts = sal::parse_key(&key).unwrap();
+        assert_eq!(parts, ["outputs", "DEL U2720Q", "mode"]);
     }
 
     #[test]

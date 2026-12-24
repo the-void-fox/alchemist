@@ -12,13 +12,14 @@ use smithay::{
             MotionEvent,
         },
     },
-    utils::{Logical, Point, SERIAL_COUNTER, Serial},
+    utils::{Logical, Point, SERIAL_COUNTER, Serial, Size, Transform},
 };
 use tracing::debug;
 
 use alchemist_api::Edges;
 
 use crate::{
+    backend::Backend,
     binds::Mods,
     grabs::{Drag, WindowGrab},
     state::Alchemist,
@@ -29,6 +30,15 @@ pub const BTN_LEFT: u32 = 0x110;
 pub const BTN_RIGHT: u32 = 0x111;
 
 impl Alchemist {
+    /// Как повёрнут монитор вложенного режима: мышь приходит в точках окна.
+    /// Планшету свой монитор не повернуть — он как был.
+    fn window_turn(&self) -> Transform {
+        match &self.backend {
+            Some(Backend::Winit(winit)) => winit.output().current_transform(),
+            _ => Transform::Normal,
+        }
+    }
+
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
         // Отпущенная клавиша или кнопка не будит: иначе screen-off по
         // сочетанию тут же зажёг бы мониторы обратно.
@@ -88,7 +98,11 @@ impl Alchemist {
                 let Some(a) = self.monitors.focused().map(|m| m.area) else {
                     return;
                 };
-                let location = event.position_transformed((a.w, a.h).into())
+                let turn = self.window_turn();
+                // Окно вложенного режима само не повёрнуто, монитор — может.
+                let window = turn.invert().transform_size(Size::from((a.w, a.h)));
+                let at = event.position_transformed(window);
+                let location = turn.transform_point_in(at, &window.to_f64())
                     + Point::from((a.x as f64, a.y as f64));
                 self.pointer_to(location, event.time_msec());
                 self.hover(location);

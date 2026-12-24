@@ -153,7 +153,10 @@ pub fn init(event_loop: &mut EventLoop<'static, Alchemist>, state: &mut Alchemis
 fn window_tracker(output: &Output) -> OutputDamageTracker {
     let size = output.current_mode().map(|m| m.size).unwrap_or_default();
     let scale = output.current_scale().fractional_scale();
-    OutputDamageTracker::new(size, scale, Transform::Flipped180)
+    // Трекер сам берёт обратный поворот, как для видеокарты; картинка окна
+    // вверх ногами — и поворачивает она в другую сторону.
+    let turned = output.current_transform() + Transform::Flipped180;
+    OutputDamageTracker::new(size, scale, turned.invert())
 }
 
 impl Alchemist {

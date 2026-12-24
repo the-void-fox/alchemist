@@ -199,6 +199,9 @@ impl Default for InputConfig {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OutputConfig {
+    /// Выключен — подключён, но не горит, и столов у него нет.
+    #[serde(default = "yes")]
+    pub enabled: bool,
     /// Режим; без него — тот, что монитор называет предпочтительным.
     pub mode: Option<ModeSpec>,
     /// Левый верхний угол в логических пикселях; без него — справа от
@@ -206,20 +209,53 @@ pub struct OutputConfig {
     pub position: Option<[i32; 2]>,
     #[serde(default = "one")]
     pub scale: f64,
+    #[serde(default)]
+    pub transform: Turn,
+    /// Переменная частота: кадр показывают, когда он готов.
+    #[serde(default)]
+    pub vrr: bool,
+}
+
+/// Как повёрнута картинка, словами wl_output: против часовой стрелки.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Turn {
+    #[default]
+    Normal,
+    #[serde(rename = "90")]
+    Quarter,
+    #[serde(rename = "180")]
+    Half,
+    #[serde(rename = "270")]
+    ThreeQuarters,
+    Flipped,
+    #[serde(rename = "flipped-90")]
+    FlippedQuarter,
+    #[serde(rename = "flipped-180")]
+    FlippedHalf,
+    #[serde(rename = "flipped-270")]
+    FlippedThreeQuarters,
 }
 
 impl Default for OutputConfig {
     fn default() -> Self {
         Self {
+            enabled: true,
             mode: None,
             position: None,
             scale: 1.0,
+            transform: Turn::Normal,
+            vrr: false,
         }
     }
 }
 
 fn one() -> f64 {
     1.0
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// «1920x1080» или «1920x1080@59.94». Без частоты берётся самая высокая.
