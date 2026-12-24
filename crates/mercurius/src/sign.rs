@@ -1,5 +1,8 @@
 // Обоям не нужны планеты, блокировке — сера и рисунок с подписью.
-#![cfg_attr(not(all(feature = "wallpaper", feature = "lock")), allow(dead_code))]
+#![cfg_attr(
+    not(all(feature = "wallpaper-art", feature = "lock")),
+    allow(dead_code)
+)]
 
 //! Круг «большого знака» — общий у обоев (`style = "sign"`) и экрана
 //! блокировки: один знак толстым штрихом в середине круга (у обоев —

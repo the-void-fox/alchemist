@@ -41,6 +41,10 @@ mod emoji;
 #[cfg(feature = "launcher-files")]
 mod files;
 mod footer;
+#[cfg(feature = "launcher-history")]
+mod history;
+#[cfg(not(feature = "launcher-history"))]
+#[path = "history_off.rs"]
 mod history;
 mod item;
 #[cfg(feature = "launcher-power")]
@@ -48,6 +52,8 @@ mod power;
 mod results;
 #[cfg(feature = "launcher-run")]
 mod run;
+#[cfg(any(feature = "launcher-history", feature = "launcher-clipboard"))]
+mod state;
 #[cfg(feature = "launcher-symbols")]
 mod symbols;
 #[cfg(feature = "launcher-windows")]

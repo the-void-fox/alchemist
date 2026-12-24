@@ -49,8 +49,9 @@ use smithay_client_toolkit::reexports::{
 use tracing::{debug, info, warn};
 
 use super::{
-    Provider, history,
+    Provider,
     item::{Action, Icon, Item, find_text, score},
+    state,
 };
 
 /// Пометка менеджеров паролей (KeePassXC, Bitwarden, приватные окна
@@ -97,7 +98,7 @@ impl Store {
     /// Прочитать с диска, если так настроено; если нет — стереть, что
     /// осталось от прежней настройки.
     pub fn open(config: &Config) -> Self {
-        let path = history::state_dir().map(|d| d.join("mercurius/clipboard.json"));
+        let path = state::state_dir().map(|d| d.join("mercurius/clipboard.json"));
         Self::at(config, path)
     }
 
@@ -127,7 +128,7 @@ impl Store {
     /// Новая запись. Такая уже есть — поднимается наверх, а не
     /// повторяется: так же и своё, возвращённое из истории.
     pub fn add(&mut self, text: String) {
-        if self.put(text, history::now()) {
+        if self.put(text, state::now()) {
             self.save();
         }
     }
@@ -156,7 +157,7 @@ impl Store {
         self.limit = config.limit;
         self.max_bytes = config.max_bytes();
         self.clips.truncate(self.limit);
-        let path = history::state_dir().map(|d| d.join("mercurius/clipboard.json"));
+        let path = state::state_dir().map(|d| d.join("mercurius/clipboard.json"));
         self.repath(config.persist, path);
     }
 
@@ -610,7 +611,7 @@ impl Provider for Clips {
             return;
         }
         let store = self.store.borrow();
-        let now = history::now();
+        let now = state::now();
         let query = query.trim();
         for (i, clip) in store.clips.iter().enumerate() {
             let found = find_text(&clip.text, query);

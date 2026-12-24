@@ -291,7 +291,7 @@
   Сделаны (#5): session-lock, idle-protocol, viewporter, xdg-activation,
   primary-selection, shortcuts-inhibit. Сделаны (#24): остальные протоколы
   Alchemist, IPC, полоски вкладок, слежка за конфигом, цель systemd.
-  Остались анимации Alchemist и строки Mercurius.
+  Сделаны (#25): строки Mercurius. Остались анимации Alchemist.
 
 ## Не брать: делаем сами
 

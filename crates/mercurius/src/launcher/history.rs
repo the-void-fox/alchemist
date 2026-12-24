@@ -2,14 +2,12 @@
 //! строке поиска — первые. Хранится в `$XDG_STATE_HOME/mercurius/launcher.json`
 //! — только ключи строк (id программы, команда) и счёт, ничего больше.
 
-use std::{
-    collections::HashMap,
-    path::PathBuf,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{collections::HashMap, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 use tracing::warn;
+
+use super::state::{now, state_dir};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
 struct Entry {
@@ -109,18 +107,6 @@ impl History {
             warn!("история лаунчера: {}: {e}", path.display());
         }
     }
-}
-
-pub(super) fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
-
-pub(super) fn state_dir() -> Option<PathBuf> {
-    (std::env::var_os("XDG_STATE_HOME").map(PathBuf::from))
-        .filter(|d| d.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
 }
 
 #[cfg(test)]

@@ -5,9 +5,6 @@
 //! Рисунок задаёт число (`seed`): одно число — один рисунок. Знаки ставятся
 //! по центру их контура, а размеры считаются от радиуса круга. Движется всё
 //! очень медленно — см. [`Art::motion`].
-//!
-//! Или картинка PNG — вписанная, обрезанная или растянутая, по желанию
-//! серая и притемнённая.
 
 use std::{any::Any, f64::consts::TAU, sync::Arc, time::Duration};
 
@@ -26,19 +23,6 @@ use vello_cpu::{
     Pixmap,
     kurbo::{Affine, BezPath, Circle, Point, Rect, Shape, Stroke},
 };
-
-/// Как картинка ложится на экран.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum Fit {
-    /// Заполнить экран, обрезав лишнее.
-    #[default]
-    Cover,
-    /// Целиком, с полями цвета бумаги.
-    Contain,
-    /// Растянуть, не глядя на пропорции.
-    Stretch,
-}
 
 /// Какой рисунок.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -410,28 +394,21 @@ impl Drawing {
     }
 }
 
+/// Что нарисовать.
 #[derive(Clone)]
-pub enum Kind {
-    Art {
-        seed: u64,
-        style: Style,
-        /// Где центр круга по ширине экрана: 0 — левый край, 1 — правый.
-        position: f64,
-        /// Размер круга: доля меньшей стороны экрана.
-        size: f64,
-        caption: bool,
-        /// Какой знак у вида `sign` и какие части рисуются.
-        sign: SignChoice,
-        parts: SignParts,
-        /// Дата римскими цифрами — для подписи.
-        date: String,
-    },
-    Image {
-        pixmap: Arc<Pixmap>,
-        fit: Fit,
-        /// Насколько притемнить: 0 — как есть.
-        dim: f64,
-    },
+pub struct Sketch {
+    pub seed: u64,
+    pub style: Style,
+    /// Где центр круга по ширине экрана: 0 — левый край, 1 — правый.
+    pub position: f64,
+    /// Размер круга: доля меньшей стороны экрана.
+    pub size: f64,
+    pub caption: bool,
+    /// Какой знак у вида `sign` и какие части рисуются.
+    pub sign: SignChoice,
+    pub parts: SignParts,
+    /// Дата римскими цифрами — для подписи.
+    pub date: String,
 }
 
 /// Какие части рисунка включены (ключи `[art]`): зерно — у всех видов,
@@ -504,7 +481,7 @@ struct Marks {
 
 pub struct Art {
     id: String,
-    kind: Kind,
+    sketch: Sketch,
     drawing: Option<Drawing>,
     marks: Marks,
     /// Вид `sign`: неподвижное, свёрстанное один раз на размер.
@@ -530,10 +507,10 @@ fn hole(painter: &mut Painter, p: Point, r: f64, paper: Rgba, line: Rgba) {
 }
 
 impl Art {
-    pub fn new(id: &str, kind: Kind) -> Self {
+    pub fn new(id: &str, sketch: Sketch) -> Self {
         Self {
             id: id.into(),
-            kind,
+            sketch,
             drawing: None,
             marks: Marks::default(),
             sign: None,
@@ -543,8 +520,8 @@ impl Art {
         }
     }
 
-    pub fn set_kind(&mut self, kind: Kind) {
-        self.kind = kind;
+    pub fn set_sketch(&mut self, sketch: Sketch) {
+        self.sketch = sketch;
         self.drawing = None;
         self.marks = Marks::default();
         self.sign = None;
@@ -561,17 +538,14 @@ impl Art {
     }
 
     fn ensure(&mut self, cx: &mut Cx, big: f64) {
-        let Kind::Art {
+        let Sketch {
             seed,
             style,
             caption,
             sign,
             ref date,
             ..
-        } = self.kind
-        else {
-            return;
-        };
+        } = self.sketch;
         let drawing = self
             .drawing
             .get_or_insert_with(|| Drawing::new(seed, style, sign));
@@ -652,9 +626,7 @@ impl Art {
             return self.paint_sign(cx, painter, rect, center, big);
         }
         // Зерно бумаги — под рисунком любого вида, как у `sign`.
-        if let Kind::Art { parts, .. } = &self.kind
-            && parts.grain
-        {
+        if self.sketch.parts.grain {
             let ink = cx.theme.colors.text;
             if self.grain.as_ref().is_none_or(|(had, _)| *had != ink) {
                 self.grain = Some((ink, Arc::new(sign::grain_tile(ink))));
@@ -699,9 +671,10 @@ impl Art {
         center: Point,
         big: f64,
     ) {
-        let (Kind::Art { caption, parts, .. }, Some(drawing)) = (&self.kind, &self.drawing) else {
+        let Some(drawing) = &self.drawing else {
             return;
         };
+        let Sketch { caption, parts, .. } = &self.sketch;
         let Plan::Sign(plan) = &drawing.plan else {
             return;
         };
@@ -734,37 +707,6 @@ impl Art {
         let reach = big * 1.02 + 16.0;
         let disc = Rect::from_center_size(center, (reach * 2.0, reach * 2.0)).intersect(rect);
         self.motion = Some((disc, drawing.speed() * big));
-    }
-
-    fn paint_image(
-        cx: &Cx,
-        painter: &mut Painter,
-        rect: Rect,
-        pixmap: &Arc<Pixmap>,
-        fit: Fit,
-        dim: f64,
-    ) {
-        let (w, h) = (f64::from(pixmap.width()), f64::from(pixmap.height()));
-        if w <= 0.0 || h <= 0.0 {
-            return;
-        }
-        let target = match fit {
-            Fit::Stretch => rect,
-            Fit::Cover | Fit::Contain => {
-                let sx = rect.width() / w;
-                let sy = rect.height() / h;
-                let s = if fit == Fit::Cover {
-                    sx.max(sy)
-                } else {
-                    sx.min(sy)
-                };
-                Rect::from_center_size(rect.center(), (w * s, h * s))
-            }
-        };
-        painter.clipped(rect, |p| p.image(pixmap, target, 1.0));
-        if dim > 0.0 {
-            painter.fill(rect, 0.0, cx.theme.colors.background.fade(dim.min(1.0)));
-        }
     }
 }
 
@@ -1027,15 +969,8 @@ impl Widget for Art {
         Grow::BOTH
     }
     fn paint(&mut self, cx: &mut Cx, painter: &mut Painter, rect: Rect) {
-        match &self.kind {
-            Kind::Art { position, size, .. } => {
-                let (position, size) = (*position, *size);
-                self.paint_art(cx, painter, rect, position, size);
-            }
-            Kind::Image { pixmap, fit, dim } => {
-                Self::paint_image(cx, painter, rect, pixmap, *fit, *dim)
-            }
-        }
+        let (position, size) = (self.sketch.position, self.sketch.size);
+        self.paint_art(cx, painter, rect, position, size);
     }
     fn input(&mut self, _: &mut Cx, _: Rect, _: Input) -> Option<Response> {
         None
@@ -1171,7 +1106,7 @@ mod tests {
 
     fn frame_cost_of(style: Style, parts: SignParts) {
         use mercurius::{layout::Group, paint::Painter, theme::Theme, ui::Ui};
-        let kind = Kind::Art {
+        let sketch = Sketch {
             seed: 7,
             style,
             position: 0.62,
@@ -1182,7 +1117,7 @@ mod tests {
             date: "XV · XII · MMXXVI".into(),
         };
         let mut ui = Ui::new(Theme::default(), "bench").root(Group::column().padding(0.0).gap(0.0));
-        let mut art = Art::new("art", kind);
+        let mut art = Art::new("art", sketch);
         art.clock = Some(Duration::ZERO);
         ui.push(art);
         let (w, h) = (1920u16, 1080u16);
