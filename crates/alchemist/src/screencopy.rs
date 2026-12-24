@@ -6,8 +6,16 @@
 //! (под блокировкой — только блокировщик). `copy` — сразу; `copy_with_damage`
 //! — со следующим кадром монитора: на неподвижном экране трансляция не
 //! тратит ни видеокарту, ни процессор.
+//!
+//! Кому можно — `[permissions] screencopy`. Программы нет в списке — её снимок
+//! ждёт, пока дополнение (плагин `ask`) спросит человека.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
+
+use alchemist_api::{Permission, PermissionRequest};
 
 use anyhow::{Context, Result, anyhow, bail};
 use smithay::{
@@ -22,6 +30,7 @@ use smithay::{
     },
     output::Output,
     reexports::{
+        calloop::timer::{TimeoutAction, Timer},
         rustix::time::{ClockId, clock_gettime},
         wayland_protocols_wlr::screencopy::v1::server::{
             zwlr_screencopy_frame_v1::{self, Flags, ZwlrScreencopyFrameV1},
@@ -29,6 +38,7 @@ use smithay::{
         },
         wayland_server::{
             Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
+            backend::ClientId,
             protocol::{wl_buffer::WlBuffer, wl_output::WlOutput, wl_shm},
         },
     },
@@ -40,7 +50,16 @@ use smithay::{
 };
 use tracing::warn;
 
-use crate::{backend::BACKGROUND, permissions, state::Alchemist};
+use crate::{
+    backend::BACKGROUND,
+    permissions::{self, Access},
+    state::{Alchemist, ClientState},
+};
+
+/// Разрешили — ждём, пока окно с вопросом уйдёт с экрана: на снимке ему не
+/// место. Проверяем через столько и не дольше `SETTLE_CHECKS` раз.
+const SETTLE: Duration = Duration::from_millis(50);
+const SETTLE_CHECKS: u32 = 40;
 
 /// Формат буфера в памяти: так glReadPixels отдаёт пиксели на любой
 /// видеокарте, без перестановки каналов.
@@ -51,6 +70,20 @@ const DMABUF_FORMAT: Fourcc = Fourcc::Xrgb8888;
 pub struct Screencopy {
     /// Ждут следующего кадра своего монитора.
     pending: Vec<Copy>,
+    /// Ждут ответа, можно ли.
+    asked: Vec<Asked>,
+    last_ask: u64,
+}
+
+/// Программа, о которой спрашивают, и её снимки.
+struct Asked {
+    id: u64,
+    client: Client,
+    copies: Vec<Copy>,
+    /// Дополнение, которое взялось ответить. `None` — ещё решает.
+    plugin: Option<&'static str>,
+    /// Разрешено, ждём чистого экрана.
+    allowed: bool,
 }
 
 impl Screencopy {
@@ -204,7 +237,7 @@ fn target(output: &WlOutput, region: Option<Rectangle<i32, Logical>>) -> Option<
 impl Dispatch<ZwlrScreencopyFrameV1, FrameData> for Alchemist {
     fn request(
         state: &mut Self,
-        _: &Client,
+        client: &Client,
         frame: &ZwlrScreencopyFrameV1,
         request: zwlr_screencopy_frame_v1::Request,
         data: &FrameData,
@@ -214,10 +247,7 @@ impl Dispatch<ZwlrScreencopyFrameV1, FrameData> for Alchemist {
         let (buffer, damage) = match request {
             zwlr_screencopy_frame_v1::Request::Copy { buffer } => (buffer, false),
             zwlr_screencopy_frame_v1::Request::CopyWithDamage { buffer } => (buffer, true),
-            zwlr_screencopy_frame_v1::Request::Destroy => {
-                state.screencopy.pending.retain(|c| &c.frame != frame);
-                return;
-            }
+            // Уборка — в `destroyed`.
             _ => return,
         };
         if data.used.swap(true, Ordering::Relaxed) {
@@ -245,10 +275,24 @@ impl Dispatch<ZwlrScreencopyFrameV1, FrameData> for Alchemist {
             cursor: data.cursor,
             damage,
         };
-        if damage {
-            state.screencopy.pending.push(copy);
-        } else {
-            state.capture(copy);
+        state.admit(client, copy);
+    }
+
+    /// Кадр больше не нужен или программа отключилась.
+    fn destroyed(state: &mut Self, _: ClientId, frame: &ZwlrScreencopyFrameV1, _: &FrameData) {
+        state.screencopy.pending.retain(|c| &c.frame != frame);
+        let Some(i) = (state.screencopy.asked.iter())
+            .position(|a| a.copies.iter().any(|c| &c.frame == frame))
+        else {
+            return;
+        };
+        let asked = &mut state.screencopy.asked[i];
+        asked.copies.retain(|c| &c.frame != frame);
+        if asked.copies.is_empty() {
+            let gone = state.screencopy.asked.remove(i);
+            if let Some(plugin) = gone.plugin.filter(|_| !gone.allowed) {
+                state.one(plugin, |e, core| e.permission_withdrawn(gone.id, core));
+            }
         }
     }
 }
@@ -289,6 +333,121 @@ fn check_buffer(buffer: &WlBuffer, target: &Target) -> Result<()> {
 }
 
 impl Alchemist {
+    /// Можно — снять, нельзя — отказать, неизвестно — спросить.
+    fn admit(&mut self, client: &Client, copy: Copy) {
+        let data = client.get_data::<ClientState>();
+        let program = data.and_then(|d| d.identity.executable());
+        let (allowed, never) = (self.permissions.read()).map_or((false, true), |p| {
+            let never = p.screencopy == Access::All(false);
+            (p.screencopy.allows(program), never)
+        });
+        if never {
+            return copy.frame.failed();
+        }
+        let asked = &mut self.screencopy.asked;
+        if let Some(asked) = asked.iter_mut().find(|a| &a.client == client) {
+            return asked.copies.push(copy);
+        }
+        if allowed || data.is_some_and(|d| d.screen_granted.load(Ordering::Relaxed)) {
+            return self.start_copy(copy);
+        }
+        let program = program.map(str::to_owned);
+        self.screencopy.last_ask += 1;
+        let id = self.screencopy.last_ask;
+        self.screencopy.asked.push(Asked {
+            id,
+            client: client.clone(),
+            copies: vec![copy],
+            plugin: None,
+            allowed: false,
+        });
+        let request = PermissionRequest {
+            id,
+            what: Permission::Screen,
+            program,
+        };
+        let plugin = self.ask(|e, core| {
+            let plugin = core.calling;
+            e.permission_asked(&request, core)
+                .then_some(plugin)
+                .flatten()
+        });
+        if plugin.is_none() {
+            let program = request.program.as_deref().unwrap_or("?");
+            warn!("{program}: снимать экран не дано ([permissions] screencopy), спросить некому");
+            return self.answer_screen(id, false);
+        }
+        // Могли ответить сразу: тогда вопроса уже нет.
+        if let Some(asked) = self.screencopy.asked.iter_mut().find(|a| a.id == id) {
+            asked.plugin = plugin;
+        }
+    }
+
+    fn start_copy(&mut self, copy: Copy) {
+        if copy.damage {
+            self.screencopy.pending.push(copy);
+        } else {
+            self.capture(copy);
+        }
+    }
+
+    /// Ответ на вопрос `id`. Ответили сразу, без окна — снимаем сразу.
+    pub fn answer_screen(&mut self, id: u64, allow: bool) {
+        let asked = &mut self.screencopy.asked;
+        let Some(i) = asked.iter().position(|a| a.id == id && !a.allowed) else {
+            return;
+        };
+        if !allow {
+            for copy in asked.remove(i).copies {
+                copy.frame.failed();
+            }
+            return;
+        }
+        if let Some(data) = asked[i].client.get_data::<ClientState>() {
+            data.screen_granted.store(true, Ordering::Relaxed);
+        }
+        asked[i].allowed = true;
+        if asked[i].plugin.is_none() {
+            return self.settled(id);
+        }
+        let mut checks = 0;
+        let timer = Timer::from_duration(SETTLE);
+        let added = self.loop_handle.insert_source(timer, move |_, _, state| {
+            checks += 1;
+            if checks < SETTLE_CHECKS && state.layers_leaving() {
+                return TimeoutAction::ToDuration(SETTLE);
+            }
+            state.settled(id);
+            TimeoutAction::Drop
+        });
+        if let Err(e) = added {
+            warn!("таймер снимка: {e}");
+            self.settled(id);
+        }
+    }
+
+    /// Вопрос с экрана ушёл: снять всё, что ждало.
+    fn settled(&mut self, id: u64) {
+        let asked = &mut self.screencopy.asked;
+        if let Some(i) = asked.iter().position(|a| a.id == id) {
+            for copy in asked.remove(i).copies {
+                self.start_copy(copy);
+            }
+            self.queue_redraw();
+        }
+    }
+
+    /// Плагин выключили: на его вопросы отвечать некому.
+    pub fn screen_asker_gone(&mut self, plugin: &str) {
+        let ids: Vec<u64> = (self.screencopy.asked.iter())
+            .filter(|a| a.plugin == Some(plugin) && !a.allowed)
+            .map(|a| a.id)
+            .collect();
+        for id in ids {
+            self.answer_screen(id, false);
+        }
+    }
+
     /// Монитор нарисовал новый кадр: снять его для тех, кто ждал.
     pub fn serve_screencopy(&mut self, output: &Output) {
         if !self

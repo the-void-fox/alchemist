@@ -63,7 +63,7 @@ impl Alchemist {
 
     /// Как `one`, но только дополнению этого создания (`generation`), если
     /// оно задано: таймер выключенного плагина не попадёт в новое.
-    fn one_of(
+    pub(crate) fn one_of(
         &mut self,
         plugin: &str,
         generation: Option<u64>,
@@ -312,6 +312,8 @@ impl Alchemist {
     /// захват ввода и столы поверх, окна с его столов — на стол в фокусе.
     fn stop_plugin(&mut self, plugin: &'static str) {
         self.one(plugin, |e, core| e.stopping(core));
+        self.runs.stop_all(plugin);
+        self.screen_asker_gone(plugin);
         if self.grab == Some(plugin) {
             self.end_grab();
         }
@@ -557,6 +559,30 @@ impl Core for Alchemist {
 
     fn spawn(&mut self, command: &str) {
         self.spawn_shell(command);
+    }
+
+    fn run(&mut self, command: &str, args: &[&str], token: u64) {
+        let Some(plugin) = self.calling else {
+            return;
+        };
+        self.run_for(plugin, self.calling_generation, command, args, token);
+    }
+
+    fn stop(&mut self, token: u64) {
+        if let Some(plugin) = self.calling {
+            self.runs.stop(plugin, token);
+        }
+    }
+
+    fn answer_permission(&mut self, id: u64, allow: bool) {
+        self.answer_screen(id, allow);
+    }
+
+    fn remember(&mut self, key: &str, value: &str) -> Result<(), String> {
+        let plugin = self.calling.ok_or("не из дополнения")?;
+        sal::Values::open("alchemist")
+            .and_then(|values| values.set(&format!("{plugin}.{key}"), value))
+            .map_err(|e| e.to_string())
     }
 
     fn timer(&mut self, after: Duration, token: u64) {

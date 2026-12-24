@@ -15,7 +15,7 @@ use std::{
 use serde::Deserialize;
 use smithay::reexports::wayland_server::{Client, DisplayHandle};
 
-#[cfg(any(feature = "data-control", feature = "screencopy"))]
+#[cfg(feature = "data-control")]
 use crate::state::ClientState;
 
 /// Кому можно: всем, никому или программам из списка.
@@ -51,7 +51,8 @@ pub struct PermissionsConfig {
     // Так и у остальных.
     #[cfg_attr(not(feature = "data-control"), allow(dead_code))]
     pub clipboard: Access,
-    /// Снимать экран: скриншоты, запись, трансляция через портал.
+    /// Снимать экран: скриншоты, запись, трансляция через портал. Кого нет в
+    /// списке — о тех спрашивает плагин `ask`; без него — отказ.
     #[cfg_attr(not(feature = "screencopy"), allow(dead_code))]
     pub screencopy: Access,
     /// Забрать сочетания себе, пока окно в фокусе: виртуальные машины,
@@ -69,7 +70,7 @@ impl Default for PermissionsConfig {
                 "wl-paste".into(),
                 "mercurius".into(),
             ]),
-            screencopy: Access::All(true),
+            screencopy: Access::Only(Vec::new()),
             inhibit_shortcuts: Access::All(true),
         }
     }
@@ -121,13 +122,14 @@ pub fn clipboard_filter(shared: Shared) -> impl Fn(&Client) -> bool + Send + Syn
     filter(shared, "clipboard", |p| &p.clipboard)
 }
 
-/// То же для wlr-screencopy.
+/// Для wlr-screencopy: глобал видят все, пока снимать не запрещено вовсе. Кому
+/// можно, решается перед самим снимком: человека ещё могут спросить.
 #[cfg(feature = "screencopy")]
 pub fn screencopy_filter(shared: Shared) -> impl Fn(&Client) -> bool + Send + Sync + 'static {
-    filter(shared, "screencopy", |p| &p.screencopy)
+    move |_| (shared.read()).is_ok_and(|p| p.screencopy != Access::All(false))
 }
 
-#[cfg(any(feature = "data-control", feature = "screencopy"))]
+#[cfg(feature = "data-control")]
 fn filter(
     shared: Shared,
     key: &'static str,
@@ -185,8 +187,9 @@ mod tests {
         let only: PermissionsConfig = toml::from_str("clipboard = [\"wl-paste\"]").unwrap();
         assert_eq!(only.clipboard, Access::Only(vec!["wl-paste".into()]));
         assert!(toml::from_str::<PermissionsConfig>("clipboard = 3").is_err());
-        // Снимать экран — всем, пока не сказано иначе.
-        assert_eq!(only.screencopy, Access::All(true));
+        // Снимать экран — никому без спроса, пока не сказано иначе.
+        assert_eq!(only.screencopy, Access::Only(Vec::new()));
+        assert!(!only.screencopy.allows(Some("grim")));
         let grim: PermissionsConfig = toml::from_str("screencopy = [\"grim\"]").unwrap();
         assert!(grim.screencopy.allows(Some("grim")));
         assert!(!grim.screencopy.allows(Some("firefox")));

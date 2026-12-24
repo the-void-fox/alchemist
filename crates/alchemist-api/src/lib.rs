@@ -25,7 +25,9 @@ mod view;
 pub use color::Color;
 pub use decor::{Decorated, Ornament, Picture};
 pub use effect::{Effect, Subject, Transition, Uniform};
-pub use extension::{Core, Extension, Key, Opened, Overlay, WorkspaceId};
+pub use extension::{
+    Core, Extension, Key, Opened, Overlay, Permission, PermissionRequest, WorkspaceId,
+};
 pub use geometry::{Direction, Edges, Insets, Point, Rect, Size};
 pub use knob::{Kind, Knob};
 pub use layout::{

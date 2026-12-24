@@ -49,6 +49,24 @@ pub struct Opened {
     pub place: Option<Place>,
 }
 
+/// На что программа просит разрешения.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Permission {
+    /// Снимать экран: снимок, запись, трансляция.
+    Screen,
+}
+
+/// Программа хочет того, чего ей не дали в `[permissions]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PermissionRequest {
+    /// Номер для ответа ([`Core::answer_permission`]).
+    pub id: u64,
+    pub what: Permission,
+    /// Имя исполняемого файла; `None` — не узнать.
+    pub program: Option<String>,
+}
+
 /// Ядро глазами дополнения. Мониторы — по именам (`DP-3`).
 pub trait Core {
     // ── Что есть ──
@@ -83,6 +101,20 @@ pub trait Core {
     fn mark(&mut self, id: WindowId, mark: &str, on: bool);
     /// Запустить команду через `sh -c`.
     fn spawn(&mut self, command: &str);
+    /// Запустить команду через `sh -c` и дождаться её слов: когда закончит,
+    /// ядро позовёт [`Extension::finished`] с тем же `token`. `args` — слова
+    /// после команды, оболочка их не разбирает: в них можно класть что угодно.
+    fn run(&mut self, _command: &str, _args: &[&str], _token: u64) {}
+    /// Оборвать запущенное через [`Core::run`]: `finished` о нём не будет.
+    fn stop(&mut self, _token: u64) {}
+    /// Ответить на [`Extension::permission_asked`]. Разрешение — до
+    /// отключения программы; отказ — на этот раз.
+    fn answer_permission(&mut self, _id: u64, _allow: bool) {}
+    /// Записать ключ своей таблицы в Соль: выбор человека переживёт
+    /// перезапуск, а придёт обычным путём, через `configure`.
+    fn remember(&mut self, _key: &str, _value: &str) -> Result<(), String> {
+        Err("ядро не умеет запоминать".into())
+    }
 
     // ── Время и сеанс ──
     /// Позвать `Extension::timer(token)` через `after`. Таймеры одного
@@ -316,6 +348,21 @@ pub trait Extension {
     fn transition(&mut self, _transition: &Transition) -> Option<Effect> {
         None
     }
+
+    /// Программа хочет того, чего ей не дали в `[permissions]`. `true` —
+    /// дополнение ответит через [`Core::answer_permission`], сразу или когда
+    /// спросит человека; программа тем временем ждёт. Никто не взялся —
+    /// отказ.
+    fn permission_asked(&mut self, _request: &PermissionRequest, _core: &mut dyn Core) -> bool {
+        false
+    }
+
+    /// Программа ушла или передумала: отвечать на вопрос `id` уже некому.
+    fn permission_withdrawn(&mut self, _id: u64, _core: &mut dyn Core) {}
+
+    /// Закончилась команда из [`Core::run`]: что она написала в stdout.
+    /// `None` — не запустилась или вышла с ошибкой.
+    fn finished(&mut self, _token: u64, _output: Option<&str>, _core: &mut dyn Core) {}
 
     /// Поменялся файл из `Core::watch_file`. После этого ядро разложит окна
     /// заново.

@@ -602,6 +602,12 @@ impl Alchemist {
         );
     }
 
+    /// Какой-нибудь слой ещё исчезает.
+    #[cfg(feature = "screencopy")]
+    pub fn layers_leaving(&self) -> bool {
+        (self.effects.live.iter()).any(|l| l.gone.is_some() && matches!(l.key, Key::Surface(_)))
+    }
+
     /// Уходящие слои и меню монитора: поверх остальных слоёв.
     pub fn push_gone_layers(
         &self,

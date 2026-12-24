@@ -1,0 +1,15 @@
+[package]
+name = "alchemist-ask"
+description = "Плагин Alchemist: спросить, можно ли программе видеть экран"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+alchemist-api.workspace = true
+serde.workspace = true
+tracing = "0.1.44"
+
+[dev-dependencies]
+toml.workspace = true

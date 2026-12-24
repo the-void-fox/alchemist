@@ -33,6 +33,8 @@ pub fn built() -> Vec<&'static Plugin> {
     list.push(&alchemist_memory::PLUGIN);
     #[cfg(feature = "idle")]
     list.push(&alchemist_idle::PLUGIN);
+    #[cfg(feature = "ask")]
+    list.push(&alchemist_ask::PLUGIN);
     #[cfg(feature = "overview")]
     list.push(&alchemist_overview::PLUGIN);
     #[cfg(feature = "switcher")]
@@ -67,6 +69,8 @@ pub fn missing() -> Vec<&'static str> {
     list.push("memory");
     #[cfg(not(feature = "idle"))]
     list.push("idle");
+    #[cfg(not(feature = "ask"))]
+    list.push("ask");
     #[cfg(not(feature = "overview"))]
     list.push("overview");
     #[cfg(not(feature = "switcher"))]

@@ -10,6 +10,7 @@ license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
 alchemist-api = { path = "crates/alchemist-api" }
+alchemist-ask = { path = "plugins/ask" }
 alchemist-floating = { path = "plugins/floating" }
 alchemist-frames = { path = "plugins/frames" }
 alchemist-construct = { path = "plugins/construct" }

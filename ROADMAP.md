@@ -38,6 +38,7 @@
 | Окно на всех столах (pin) | было в ядре | плагин `pin` | смена стола, перенос окна | ✓ |
 | Память места плавающих окон (Соль `state.nix`, `alchemist freeze`) | было в ядре | плагин `memory` | `window_placed`, `Opened.place`, подкоманды плагинов (`Cli`) | ✓ |
 | Бездействие: через сколько блокировать и гасить | было в ядре | плагин `idle`; протоколы idle-notify и idle-inhibit, «когда был ввод» и screen-off — в ядре | `started`, `input`, `Core::timer`, `idle_for`, `is_locked`, `screen_off` | ✓ |
+| Вопрос, пустить ли программу к экрану | не было | плагин `ask`; придержать снимок и список `[permissions]` — в ядре | `permission_asked`, `permission_withdrawn`, `finished`, `Core::run`, `stop`, `answer_permission`, `remember` | ✓ |
 | Анимации (`animation.rs` и рисование) | ядро, ~500 строк | плагин | рисование поверх столов есть (`View`); анимациям нужно ещё: окна на их местах с отступом, прозрачностью и масштабом, снимки закрытых | — |
 | Ввод из скриптов: `msg pointer`, `key`, `type` | было в ядре | cargo-фича `script-input`; пакет Nix — без неё (`withScriptInput`) | — | ✓ |
 | X11 через xwayland-satellite | было в ядре | cargo-фича `x11` (`withX11` в пакете Nix) | — | ✓ |
@@ -379,7 +380,8 @@ wallpaper-art. Строка про «Не беспокоить» была оши
 2. **Протоколы для готовых программ**: foreign-toplevel и ext-workspace
    (панели до своей), gamma-control (ночной свет), output-management
    (kanshi).
-3. **Разрешения на снимки экрана**, по образцу `[permissions] clipboard`.
+3. ~~Разрешения на снимки экрана~~ — ✓: список в `[permissions] screencopy`,
+   об остальных спрашивает плагин `ask`.
 4. **Текст в видах** (подписи миниатюр в Alt+Tab и обзоре) — вместе с
    Mercurius: Parley уже выбран.
 5. Потом — вид (рамки, скругления, тени, размытие) и оболочка на Mercurius.
