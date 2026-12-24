@@ -8,11 +8,26 @@ use vello_cpu::{
     Glyph, Image, ImageSource, Pixmap, PixmapMut, RenderContext, Resources,
     kurbo::{Affine, BezPath, Cap, Join, Point, Rect, RoundedRect, Shape, Stroke},
     peniko::{ImageQuality, ImageSampler},
+    {RasterizerSettings, TargetInit},
 };
 
 use crate::theme::Rgba;
 
+/// Какая часть рисунка сейчас рисуется. Виджет, у которого движется лишь
+/// малая доля ([`Widget::moving`](crate::widget::Widget::moving)), смотрит
+/// сюда: неподвижное рисуется один раз, а в каждом кадре — только остальное.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Pass {
+    #[default]
+    All,
+    /// Всё, кроме движущегося.
+    Still,
+    /// Только движущееся, поверх готового неподвижного.
+    Moving,
+}
+
 pub struct Painter {
+    pass: Pass,
     ctx: RenderContext,
     resources: Resources,
     scale: f64,
@@ -21,6 +36,7 @@ pub struct Painter {
 impl Painter {
     pub fn new() -> Self {
         Self {
+            pass: Pass::All,
             ctx: RenderContext::new(1, 1),
             resources: Resources::new(),
             scale: 1.0,
@@ -35,6 +51,7 @@ impl Painter {
             self.ctx.reset();
         }
         self.scale = scale;
+        self.pass = Pass::All;
         self.ctx.set_transform(Affine::scale(scale));
     }
 
@@ -45,6 +62,15 @@ impl Painter {
         self.begin(width, height, scale);
         self.ctx
             .set_transform(Affine::translate((-origin.0, -origin.1)) * Affine::scale(scale));
+    }
+
+    /// Рисовать только эту часть — до следующего `begin`.
+    pub fn only(&mut self, pass: Pass) {
+        self.pass = pass;
+    }
+
+    pub fn pass(&self) -> Pass {
+        self.pass
     }
 
     /// Какой кусок поверхности (логические точки) сейчас рисуется: весь
@@ -266,6 +292,19 @@ impl Painter {
                 let n = data.len().min(buffer.len());
                 buffer[..n].copy_from_slice(&data[..n]);
             }
+        }
+    }
+
+    /// Как [`Painter::finish`], но поверх того, что в `buffer` уже есть
+    /// (RGBA того же размера).
+    pub fn finish_over(&mut self, buffer: &mut [u8]) {
+        self.ctx.flush();
+        if let Some(target) = PixmapMut::new(self.ctx.width(), self.ctx.height(), buffer) {
+            let settings = RasterizerSettings {
+                target_init: TargetInit::SrcOver,
+                ..RasterizerSettings::default()
+            };
+            self.ctx.render_with(target, &mut self.resources, settings);
         }
     }
 

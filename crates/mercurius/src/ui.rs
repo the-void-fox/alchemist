@@ -27,7 +27,7 @@ use crate::{
     dnd::Drag,
     icons::Icons,
     layout::{self, Group, Item, Placed},
-    paint::Painter,
+    paint::{Painter, Pass},
     scroll::Scroller,
     text::Fonts,
     theme::{Look, Theme, ThemeSource},
@@ -1033,6 +1033,26 @@ impl Ui {
                 self.paint_all(painter, now, stage.as_ref())
             });
         });
+    }
+
+    /// Места движущегося ([`Widget::moving`]) у всех виджетов; пусто —
+    /// отдельно его не нарисовать.
+    pub fn moving(&self) -> Vec<Rect> {
+        let places = self.widgets.iter().filter_map(|w| w.moving());
+        places.flatten().copied().collect()
+    }
+
+    /// Только движущееся — поверх кадра, нарисованного без него
+    /// ([`Pass::Still`]). Места виджетов — от прошлого кадра.
+    pub fn paint_moving(&mut self, painter: &mut Painter, now: Duration) {
+        painter.only(Pass::Moving);
+        let rects = self.rects.clone();
+        let (mut cx, widgets) = self.cx(now);
+        for (widget, rect) in widgets.iter_mut().zip(&rects) {
+            if widget.moving().is_some() {
+                widget.paint(&mut cx, painter, *rect);
+            }
+        }
     }
 
     fn paint_all(&mut self, painter: &mut Painter, now: Duration, stage: Option<&Stage>) {

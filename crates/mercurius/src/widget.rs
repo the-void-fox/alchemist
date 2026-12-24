@@ -305,6 +305,12 @@ pub trait Widget: Any {
         Grow::NONE
     }
     fn paint(&mut self, cx: &mut Cx, painter: &mut Painter, rect: Rect);
+    /// Где у виджета движущееся, если он умеет рисовать его отдельно
+    /// ([`Painter::pass`]): за этими местами оно не бывает. `None` — не
+    /// умеет или ещё не рисовался.
+    fn moving(&self) -> Option<&[Rect]> {
+        None
+    }
     fn input(&mut self, cx: &mut Cx, rect: Rect, input: Input) -> Option<Response>;
     /// Опоры внутри виджета: к их краям идут линии «построения». Плашка,
     /// которую виджет рисует сам, черта между его строками.
