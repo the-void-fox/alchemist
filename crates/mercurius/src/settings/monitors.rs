@@ -14,7 +14,7 @@ use mercurius::{
     text::TextStyle,
     ui::Ui,
     widget::{Cx, Grow, Input, Response, Widget, bounds},
-    widgets::{Button, Label, TextInput, Toggle},
+    widgets::{Button, Label, SelectOption, TextInput, Toggle},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -23,7 +23,8 @@ use vello_cpu::kurbo::{Point, Rect, Shape, Stroke, Vec2};
 use super::{
     RECHECK, Settings, Snapshot,
     animations::{Line, Store, line_view, set_toggle},
-    widgets::{Locked, Pick},
+    push_select,
+    widgets::Locked,
 };
 
 /// Начало имён виджетов раздела: `out:DP-3:scale`.
@@ -102,16 +103,7 @@ struct Trial {
 #[derive(Default)]
 pub struct State {
     pub known: Known,
-    /// Раскрытый список: имя его строки.
-    open: Option<String>,
     trial: Option<Trial>,
-}
-
-#[cfg(test)]
-impl State {
-    pub fn open_for_test(&mut self, row: &str) {
-        self.open = Some(row.into());
-    }
 }
 
 /// Ответ потока, который спрашивал Alchemist.
@@ -483,20 +475,9 @@ impl Settings {
                     ui.push(only.style(TextStyle::MONO).muted());
                     return;
                 }
-                let family = ui.theme.font.family.clone();
-                // Список — столбиком под своим полем.
-                ui.group(Group::column().gap(4.0), |ui| {
-                    let pick = format!("{id}:pick");
-                    ui.push(Pick::new(&pick, &now, &family, true, false));
-                    if self.monitors.open.as_ref() != Some(&id) {
-                        return;
-                    }
-                    for (i, (label, _)) in options.iter().enumerate() {
-                        let option = format!("{id}:opt:{i}");
-                        let chosen = *label == now;
-                        ui.push(Pick::new(&option, label, &family, false, chosen));
-                    }
-                });
+                let at = options.iter().position(|(label, _)| *label == now);
+                let options = options.iter().map(|(label, _)| SelectOption::new(label));
+                push_select(ui, &id, title, options.collect(), at);
             });
         }
         // Записан в файлах — там его имя и меняют: выбор отсюда их таблицу
@@ -590,7 +571,6 @@ impl Settings {
         let Some(monitor) = list.iter().find(|m| m.name == name).cloned() else {
             return false;
         };
-        let line = format!("{PREFIX}{name}:{row}");
         let key = path(&[monitor.key(), field(row)]);
         match response {
             Response::Toggled(on) if row == "by-model" => self.rename_monitor(&monitor, on),
@@ -598,18 +578,11 @@ impl Settings {
             Response::Clicked if rest.ends_with(":forget") => {
                 self.try_out(shell, &key, None, field(row) != "position");
             }
-            Response::Clicked if rest.ends_with(":pick") => {
-                let open = self.monitors.open.take();
-                self.monitors.open = (open.as_ref() != Some(&line)).then_some(line);
-                return true;
-            }
-            Response::Clicked => {
-                let at = rest.rsplit_once(":opt:").and_then(|(_, i)| i.parse().ok());
+            Response::Selected(i) => {
                 let options = monitor.options(row);
-                let Some((label, value)) = at.and_then(|i: usize| options.get(i)) else {
+                let Some((label, value)) = options.get(i) else {
                     return false;
                 };
-                self.monitors.open = None;
                 if *label != monitor.now(row) {
                     self.try_out(shell, &key, Some(value.clone()), true);
                 }

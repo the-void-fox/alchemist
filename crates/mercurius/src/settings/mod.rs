@@ -9,6 +9,7 @@
 mod animations;
 mod knobs;
 mod lists;
+mod looks;
 mod model;
 mod monitors;
 mod motion;
@@ -35,7 +36,7 @@ use mercurius::{
     theme::{Stage, Theme, ThemeSource},
     ui::Ui,
     widget::{Key, KeyName, Response},
-    widgets::{Button, Choice, Label, Slider, TextInput, Toggle},
+    widgets::{Button, Choice, Label, Select, SelectOption, Slider, TextInput, Toggle},
 };
 use serde_json::json;
 
@@ -46,7 +47,7 @@ use rows::{
     BUILTIN, Control, FontKind, Reader, Roles, Row, config_note, decimal, find, option_of, snap,
     theme_family, theme_number,
 };
-use widgets::{CONTROL_W, GlyphButton, Locked, NavItem, Pick, StageCard};
+use widgets::{CONTROL_W, GlyphButton, Locked, NavItem, StageCard};
 
 /// Размеры крупных надписей — во сколько раз больше текста темы (на макете
 /// при тексте 14: заголовок раздела около 72, «Настройки» около 40).
@@ -173,8 +174,6 @@ struct Settings {
     memory: Option<sal::State>,
     /// Сколько пробелов ставить перед строками «Закрепить в Nix».
     indent: usize,
-    /// У какой строки раскрыт список шрифтов.
-    open_font: Option<&'static str>,
     /// Какие из шрифтов-кандидатов есть в системе.
     installed: Option<Vec<&'static str>>,
     status: String,
@@ -308,7 +307,6 @@ impl Settings {
             section: Section::Look,
             query: String::new(),
             freeze: None,
-            open_font: None,
             installed: None,
             status: String::new(),
             sync_pending: false,
@@ -387,7 +385,7 @@ impl Settings {
     fn kept_ids<'a>() -> Vec<&'a str> {
         let mut ids = vec!["search"];
         for row in rows::all_rows() {
-            if !matches!(row.control, Control::Stage | Control::Font(_)) {
+            if !matches!(row.control, Control::Stage) {
                 ids.push(row.id);
             }
         }
@@ -401,12 +399,15 @@ impl Settings {
         self.narrow = is_narrow(ui);
         let snap = self.snapshot();
         let theme = ui.theme.clone();
-        let open = self.open_font.and_then(|id| match &find(id)?.control {
-            Control::Font(kind) => Some((id, *kind)),
-            _ => None,
-        });
-        // Список шрифтов считается до сборки: он меняет кэш.
-        let list = open.map(|(id, kind)| (id, self.font_options(kind)));
+        // Списки шрифтов считаются до сборки: они меняют кэш. Не видно их —
+        // и системные шрифты перебирать незачем.
+        let fonts = if self.section == Section::Look || !self.query.trim().is_empty() {
+            [FontKind::Text, FontKind::Mono, FontKind::Display]
+                .map(|kind| (kind, self.font_options(kind)))
+                .to_vec()
+        } else {
+            Vec::new()
+        };
         let this = &*self;
         // Всё окно — лист цвета `card` (Ui::sheet), колонку от разделов
         // отделяет черта, как в макете.
@@ -430,7 +431,7 @@ impl Settings {
                 .gap(28.0)
                 .scroll(CONTENT),
             |ui| {
-                this.content(ui, &snap, &theme, list.as_ref());
+                this.content(ui, &snap, &theme, &fonts);
             },
         );
     }
@@ -490,7 +491,7 @@ impl Settings {
                     count += animations::count(snap.system.as_ref());
                 }
                 ui.push(NavItem::new(
-                    &format!("nav:{}", section.id()),
+                    &nav_id(section),
                     section.glyph(),
                     section.title(),
                     count,
@@ -499,6 +500,8 @@ impl Settings {
                 ));
             }
         });
+        let current = (self.query.trim().is_empty()).then(|| nav_id(self.section));
+        ui.mark("nav", current.as_deref());
         ui.spacer();
         ui.push(
             Label::new(
@@ -536,7 +539,7 @@ impl Settings {
         ui: &mut Ui,
         snap: &Snapshot,
         theme: &Theme,
-        fonts: Option<&(&'static str, Vec<String>)>,
+        fonts: &[(FontKind, Vec<String>)],
     ) {
         let searching = !self.query.trim().is_empty();
         let found = filter(&self.query);
@@ -704,7 +707,7 @@ impl Settings {
         rows: &[&Row],
         snap: &Snapshot,
         theme: &Theme,
-        fonts: Option<&(&'static str, Vec<String>)>,
+        fonts: &[(FontKind, Vec<String>)],
     ) {
         let mut at = 0;
         while at < rows.len() {
@@ -734,7 +737,7 @@ impl Settings {
         row: &Row,
         snap: &Snapshot,
         theme: &Theme,
-        fonts: Option<&(&'static str, Vec<String>)>,
+        fonts: &[(FontKind, Vec<String>)],
     ) {
         let salted = snap.salt.has_any(row.keys);
         let lock = self.locked(row);
@@ -787,7 +790,7 @@ impl Settings {
         (now, conf): (&Reader, &Reader),
         salted: bool,
         lock: Option<&str>,
-        fonts: Option<&(&'static str, Vec<String>)>,
+        fonts: &[(FontKind, Vec<String>)],
     ) {
         let id = row.id;
         match &row.control {
@@ -798,21 +801,12 @@ impl Settings {
                 if lock.is_some() {
                     ui.push(Locked::new(&format!("{id}:locked"), name, Some(family)));
                 } else {
-                    ui.push(Pick::new(&format!("{id}:pick"), name, family, true, false));
-                    if let Some((open, options)) = fonts
-                        && *open == id
-                    {
-                        for (i, option) in options.iter().enumerate() {
-                            let chosen = option == name;
-                            ui.push(Pick::new(
-                                &format!("{id}:opt:{i}"),
-                                option,
-                                option,
-                                false,
-                                chosen,
-                            ));
-                        }
-                    }
+                    let list = fonts.iter().find(|(k, _)| k == kind);
+                    let list = list.map_or(&[][..], |(_, list)| list);
+                    // Каждое имя — своим шрифтом.
+                    let options = list.iter().map(|f| SelectOption::new(f).family(f));
+                    let at = list.iter().position(|f| f == name);
+                    push_select(ui, id, row.name, options.collect(), at);
                 }
             }
             Control::Slider { min, max } => {
@@ -886,13 +880,7 @@ impl Settings {
                     ui.push(Locked::new(&format!("{id}:locked"), text, None));
                 } else {
                     let labels: Vec<&str> = options.iter().map(|o| o.label).collect();
-                    let at = selected.unwrap_or(0);
-                    ui.push_kept(Choice::new(id, row.name, &labels, at).quiet());
-                    if let Some(choice) = ui.get_mut::<Choice>(id)
-                        && choice.selected() != at
-                    {
-                        choice.set_selected(at);
-                    }
+                    push_options(ui, id, row.name, &labels, selected.unwrap_or(0));
                 }
             }
             Control::Text => {
@@ -1307,7 +1295,14 @@ impl Settings {
 
     // Что делают ответы
 
+    /// Перестроить окно на том же месте.
     fn sync(&mut self, shell: &mut Shell) {
+        self.sync_as(shell, None);
+    }
+
+    /// Перестроить окно; `turn` — откуда и целиком ли сменилась страница:
+    /// тогда — анимацией.
+    fn sync_as(&mut self, shell: &mut Shell, turn: Option<(&str, bool)>) {
         #[cfg(feature = "settings-sound")]
         self.sound_follow(shell);
         let Some(window) = self.window else { return };
@@ -1323,6 +1318,17 @@ impl Settings {
                 .collect();
             let mut keep = Self::kept_ids();
             keep.extend(knobs.iter().map(String::as_str));
+            #[cfg(feature = "pages")]
+            if let Some((from, whole)) = turn {
+                let page = mercurius::ui::Page {
+                    group: CONTENT,
+                    from,
+                    whole,
+                };
+                return ui.rebuild_page(&keep, now, page, |ui| self.populate(ui));
+            }
+            #[cfg(not(feature = "pages"))]
+            let _ = turn;
             ui.rebuild(&keep, now, |ui| self.populate(ui));
         }
     }
@@ -1333,6 +1339,12 @@ impl Settings {
         if let Some(ui) = shell.ui(surface) {
             ui.scroll_reset(CONTENT);
         }
+    }
+
+    /// Что сейчас справа: раздел, поиск или «Закрепить в Nix».
+    fn page(&self) -> (Section, bool, bool) {
+        let searching = !self.query.trim().is_empty();
+        (self.section, searching, self.freeze.is_some())
     }
 
     fn put(&mut self, key: &str, value: sal::Value) {
@@ -1421,13 +1433,14 @@ impl Settings {
             }
             return false;
         }
-        if let Some((row_id, i)) = id.split_once(":opt:") {
-            let (Some(row), Ok(i)) = (find(row_id), i.parse::<usize>()) else {
-                return false;
-            };
-            if let Control::Font(kind) = row.control {
-                let options = self.font_options(kind);
-                if let Some(name) = options.get(i) {
+        let id = match id.strip_prefix(TEXT) {
+            Some(field) => field.split_once('=').map_or(field, |(row, _)| row),
+            None => id,
+        };
+        let Some(row) = find(id) else { return false };
+        match (&row.control, r) {
+            (Control::Font(kind), Response::Selected(i)) => {
+                if let Some(name) = self.font_options(*kind).get(i) {
                     let default = match kind {
                         FontKind::Text => Theme::default().font.family,
                         FontKind::Mono => Theme::default().font.mono,
@@ -1436,21 +1449,6 @@ impl Settings {
                     self.put(row.keys[0], family_value(name, &default).into());
                 }
             }
-            self.open_font = None;
-            return true;
-        }
-        if let Some(row_id) = id.strip_suffix(":pick") {
-            if let Some(row) = find(row_id) {
-                self.open_font = (self.open_font != Some(row.id)).then_some(row.id);
-            }
-            return true;
-        }
-        let id = match id.strip_prefix(TEXT) {
-            Some(field) => field.split_once('=').map_or(field, |(row, _)| row),
-            None => id,
-        };
-        let Some(row) = find(id) else { return false };
-        match (&row.control, r) {
             (Control::Text, Response::Submitted(text)) => {
                 self.put(row.keys[0], text.trim().into());
             }
@@ -1498,6 +1496,47 @@ impl Settings {
         }
         false
     }
+}
+
+/// Больше стольких вариантов — выпадающим списком, а не кнопками в ряд.
+const MOST_BUTTONS: usize = 4;
+
+/// Кнопка раскрывает строки под собой: плагин, длинную группу, слой.
+fn opens(id: &str) -> bool {
+    ["plugin-open:", knobs::FOLD, animations::LAYER]
+        .iter()
+        .any(|prefix| id.starts_with(prefix))
+}
+
+/// Имя раздела в колонке слева.
+fn nav_id(section: Section) -> String {
+    format!("nav:{}", section.id())
+}
+
+/// Выпадающий список, который переживает пересборку: раскрытый остаётся
+/// раскрытым, варианты и выбранное — новые.
+fn push_select(
+    ui: &mut Ui,
+    id: &str,
+    label: &str,
+    options: Vec<SelectOption>,
+    selected: Option<usize>,
+) {
+    ui.push_kept(Select::new(id, label, options.clone(), selected).width(CONTROL_W));
+    if let Some(select) = ui.get_mut::<Select>(id) {
+        select.set(options, selected);
+    }
+}
+
+/// Выбор одного из `labels`: коротких немного — кнопками в ряд, иначе —
+/// списком. Ответ у обоих один: `Selected`.
+fn push_options(ui: &mut Ui, id: &str, label: &str, labels: &[&str], at: usize) {
+    if labels.len() > MOST_BUTTONS {
+        let options = labels.iter().map(|l| SelectOption::new(l)).collect();
+        return push_select(ui, id, label, options, Some(at));
+    }
+    ui.push_kept(Choice::new(id, label, labels, at).quiet());
+    animations::set_choice(ui, id, at);
 }
 
 /// Узкое ли окно (см. [`NARROW`]). Размера ещё нет — тот, что попросим.
@@ -1560,6 +1599,9 @@ impl Program for Settings {
     }
 
     fn response(&mut self, shell: &mut Shell, surface: SurfaceId, id: &str, response: Response) {
+        // Поиск меняет страницу с каждой буквой: ему анимация мешала бы.
+        let page = (id != "search").then(|| self.page());
+        let from = id.to_owned();
         let rebuild = match (id, response) {
             ("", Response::ThemeChanged) => true,
             ("search", Response::Edited(text)) => {
@@ -1670,8 +1712,10 @@ impl Program for Settings {
                     if section == Section::System {
                         self.rebuild_attach(shell);
                     }
-                    if matches!(section, Section::Plugins | Section::Input | Section::Power)
-                        && matches!(self.plugins, Plugins::Idle)
+                    if matches!(
+                        section,
+                        Section::Plugins | Section::Input | Section::Power | Section::Animations
+                    ) && matches!(self.plugins, Plugins::Idle)
                     {
                         self.fetch_plugins(shell, None);
                     }
@@ -1684,7 +1728,6 @@ impl Program for Settings {
                         self.fetch_animations(shell);
                     }
                     self.freeze = None;
-                    self.open_font = None;
                     self.status.clear();
                     if !self.query.is_empty() {
                         self.query.clear();
@@ -1704,11 +1747,20 @@ impl Program for Settings {
             },
         };
         if rebuild {
-            self.sync(shell);
+            let turn = match page {
+                Some(before) if before != self.page() => Some((from.as_str(), true)),
+                Some(_) if opens(&from) => Some((from.as_str(), false)),
+                _ => None,
+            };
+            self.sync_as(shell, turn);
         }
     }
 
     fn key(&mut self, shell: &mut Shell, surface: SurfaceId, key: &Key) -> bool {
+        // Раскрытый список: клавиши — ему, и Escape тоже.
+        if shell.peek(surface).is_some_and(|ui| ui.has_popup()) {
+            return false;
+        }
         let now = shell.now();
         let focused_search = shell
             .peek(surface)
@@ -2000,7 +2052,7 @@ mod tests {
         for width in [1600.0, 1268.0, 1100.0, 900.0] {
             // Высота — весь раздел без прокрутки; в узком окне стадии в два
             // ряда, он выше.
-            assert_fits(width, if width < NARROW { 2600.0 } else { 2300.0 });
+            assert_fits(width, if width < NARROW { 2900.0 } else { 2600.0 });
         }
     }
 
@@ -2127,7 +2179,6 @@ mod tests {
             settings.open_plugin = Some("scrolling".into());
             settings.input_knobs = Ok(input_knobs());
             settings.monitors.known = monitors::tests::sample();
-            settings.monitors.open_for_test("out:DP-3:rate");
             #[cfg(feature = "settings-sound")]
             {
                 settings.sound = sound::tests::sample();

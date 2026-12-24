@@ -8,6 +8,8 @@ pub mod construct;
 pub mod dnd;
 pub mod icons;
 pub mod layout;
+#[cfg(feature = "liquid")]
+pub mod liquid;
 pub mod paint;
 mod scroll;
 pub mod shell;

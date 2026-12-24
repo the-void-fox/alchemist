@@ -151,6 +151,21 @@ impl Widget for Toggle {
         let r = h / 2.0 - 3.0;
         let x = rect.x0 + 3.0 + r + (rect.width() - 6.0 - 2.0 * r) * t;
         let knob = Rect::new(x - r, rect.y0 + 3.0, x + r, rect.y1 - 3.0);
+        #[cfg(feature = "liquid")]
+        let knob =
+            if t > 0.0 && t < 1.0 && cx.theme.appear.look("widgets") == crate::theme::Look::Mercury
+            {
+                // Капля вытягивается на ходу, в какую бы сторону ни шла.
+                let (from, to) = (rect.x0 + 3.0, rect.x1 - 3.0 - 2.0 * r);
+                let place = |x: f64| Rect::new(x, knob.y0, x + 2.0 * r, knob.y1);
+                if self.switch.on {
+                    crate::liquid::stretch(place(from), place(to), t)
+                } else {
+                    crate::liquid::stretch(place(to), place(from), 1.0 - t)
+                }
+            } else {
+                knob
+            };
         painter.shadow(knob, r, 2.0, Rgba([0, 0, 0, 90]));
         painter.fill(knob, r, c.text.mix(c.accent_text, t.clamp(0.0, 1.0)));
     }

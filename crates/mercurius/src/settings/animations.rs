@@ -28,7 +28,17 @@ use super::{
 
 /// Виджеты раздела, которые переживают пересборку: захват ползунка,
 /// движение подсветки, точка на графике.
-pub const KEPT: [&str; 8] = [VIEW, ALL, SLOW, ENABLED, DURATION, CURVE, SPRING, DIRECTION];
+pub const KEPT: [&str; 9] = [
+    VIEW,
+    ALL,
+    SLOW,
+    ENABLED,
+    DURATION,
+    CURVE,
+    SPRING,
+    DIRECTION,
+    super::looks::ID,
+];
 const VIEW: &str = "motion:view";
 const ALL: &str = "motion:all";
 const SLOW: &str = "motion:slowdown";
@@ -38,7 +48,7 @@ const CURVE: &str = "motion:curve";
 const SPRING: &str = "motion:spring";
 const DIRECTION: &str = "motion:slide";
 /// Кнопка слоя: `layer:alchemist:open`.
-const LAYER: &str = "layer:";
+pub const LAYER: &str = "layer:";
 
 /// Что известно о слоях Alchemist.
 #[derive(Default)]
@@ -234,6 +244,7 @@ impl Settings {
     pub(super) fn animations_view(&self, ui: &mut Ui, snap: &Snapshot) {
         let scene = self.scene(ui, snap);
         self.common_view(ui, snap, &scene);
+        self.looks_view(ui, snap);
         // Двум колонкам тесно: слой раскрывается под своей строкой.
         if self.narrow {
             ui.group(Group::column().shrinkable().gap(24.0), |ui| {
@@ -707,6 +718,9 @@ impl Settings {
                 ui.scroll_range_into_view(id, &format!("{CURVE}:forget"));
             }
             return Some(true);
+        }
+        if id.starts_with(super::looks::ID) {
+            return Some(self.looks_response(shell, response));
         }
         if !id.starts_with("motion:") {
             return None;

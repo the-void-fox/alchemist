@@ -64,6 +64,9 @@ pub struct Cx<'a> {
     /// Ширина виджета ещё едет ([`Widget::smooth_size`]): ставит `Ui`
     /// перед `paint`.
     pub(crate) resizing: bool,
+    /// На сколько ещё не довёрнут знак виджета, в радианах: от него
+    /// строится новая страница. Ставит `Ui` перед `paint`.
+    pub(crate) turn: f64,
 }
 
 /// Просьбы к буферу обмена: исполняет их `shell`.
@@ -94,6 +97,11 @@ impl Cx<'_> {
     /// `rect` пока не тот. Доехала или не едет вовсе — `false`.
     pub fn resizing(&self) -> bool {
         self.resizing
+    }
+
+    /// В `paint`: на сколько радиан повернуть свой знак (обычно 0).
+    pub fn turn(&self) -> f64 {
+        self.turn
     }
 
     pub fn motion(&self, kind: &str, what: &str, id: &str) -> Motion {
@@ -325,6 +333,17 @@ pub trait Widget: Any {
     fn pivot(&self, rect: Rect) -> Point {
         rect.center()
     }
+    /// Раскрытое поверх всего окна (выпадающий список): где оно сейчас,
+    /// если `area` — окно. Пока раскрыто, мышь и колесо — только ему,
+    /// нажатие мимо закрывает его ([`Widget::dismiss`]).
+    fn overlay(&self, _rect: Rect, _area: Rect) -> Option<Rect> {
+        None
+    }
+    /// Нарисовать раскрытое. Зовётся всегда, после всех виджетов: закрытое
+    /// ещё может уходить анимацией.
+    fn paint_overlay(&mut self, _cx: &mut Cx, _painter: &mut Painter, _rect: Rect, _area: Rect) {}
+    /// Закрыть раскрытое, ничего не выбирая.
+    fn dismiss(&mut self, _cx: &mut Cx) {}
     /// Ещё что-то едет — нужен следующий кадр.
     fn animating(&mut self, now: Duration) -> bool;
     fn access(&self, rect: Rect) -> Node;

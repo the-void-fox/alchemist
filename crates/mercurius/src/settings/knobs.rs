@@ -16,7 +16,7 @@ use mercurius::{
     text::TextStyle,
     ui::Ui,
     widget::Response,
-    widgets::{Button, Choice, Label, Slider, TextInput, Toggle},
+    widgets::{Button, Label, Slider, TextInput, Toggle},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -127,7 +127,7 @@ pub fn parse(values: Vec<Value>) -> Vec<KnobInfo> {
 
 impl KnobInfo {
     /// Что без Соли: конфиг, а нет в нём — сам плагин.
-    fn base(&self) -> Option<&Value> {
+    pub fn base(&self) -> Option<&Value> {
         self.config.as_ref().or(self.default.as_ref())
     }
 
@@ -643,8 +643,7 @@ fn knob_control(ui: &mut Ui, id: &str, knob: &KnobInfo, now: Option<&Value>, sal
             };
             // Своё имя: у выбора без «само» другое число вариантов.
             let id = format!("{id}:auto");
-            ui.push_kept(Choice::new(&id, &knob.name, &labels, at).quiet());
-            super::animations::set_choice(ui, &id, at);
+            super::push_options(ui, &id, &knob.name, &labels, at);
         }
         // Выключатели — под строкой: [`flag_rows`].
         Kind::Flags(_) => {}
@@ -658,8 +657,7 @@ fn knob_control(ui: &mut Ui, id: &str, knob: &KnobInfo, now: Option<&Value>, sal
             let at = (options.iter())
                 .position(|(_, v)| now.is_some_and(|now| now == v.as_str()))
                 .unwrap_or(0);
-            ui.push_kept(Choice::new(id, &knob.name, &labels, at).quiet());
-            super::animations::set_choice(ui, id, at);
+            super::push_options(ui, id, &knob.name, &labels, at);
         }
         Kind::Number { min, max, unit, .. } => {
             let at = |n: f64| ((n - min) / (max - min)).clamp(0.0, 1.0);
