@@ -170,6 +170,8 @@ in
     assert !cfg.systemd.user.timers.ryoku-ai-usage.enable;
     assert !cfg.virtualisation.docker.enable;
     assert !(lib.hasPrefix "/etc" cfg.programs.ryoku.updateFlake);
+    # Место по IP он не узнаёт, пока не разрешили.
+    assert cfg.networking.hosts."0.0.0.0" == [ "ipwho.is" "nagerholidays.com" ];
     # Запреты — раньше разрешений Ryoku, и имена его скриптов те же.
     assert lib.hasInfix "ryoku-save-(timezone|apps)" (builtins.head (lib.splitString "ryoku-power" cfg.security.polkit.extraConfig));
     assert builtins.all (name: lib.hasInfix "\"${name}\"" (builtins.readFile "${inputs.ryoku}/nix/modules/ryoku.nix")) [ "ryoku-save-timezone" "ryoku-save-apps" ];

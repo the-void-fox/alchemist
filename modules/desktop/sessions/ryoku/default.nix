@@ -73,6 +73,12 @@ in
   # Модуль лишь объявляет programs.ryoku.*, включается он ниже.
   imports = [ inputs.ryoku.nixosModules.default ];
 
+  options.custom.desktop.ryoku.locate = lib.mkEnableOption ''
+    определение места для Ryoku: погода — по IP-адресу (ipwho.is), праздники в
+    календаре — по стране из языка системы (nagerholidays.com). Без него погода
+    появится, когда в настройках Ryoku указан город
+  '';
+
   config = lib.mkMerge [
     {
       custom.desktop.conflicts.ryoku = {
@@ -113,6 +119,15 @@ in
           wantedBy = lib.mkForce [ "ryoku-session.target" ];
           partOf = [ "ryoku-session.target" ];
         };
+      };
+
+      # Без спроса Ryoku при каждом входе узнаёт город по IP, а выключателя у
+      # него нет. Имена закрыты для всей системы: больше они ничему не нужны.
+      networking.hosts = lib.mkIf (!config.custom.desktop.ryoku.locate) {
+        "0.0.0.0" = [
+          "ipwho.is"
+          "nagerholidays.com"
+        ];
       };
 
       # Ryoku ставит "always": знакомое устройство могло бы молча связаться заново.
