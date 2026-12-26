@@ -260,7 +260,7 @@ in
       (lib.mkIf cfg.notify.enable {
         environment.etc."xdg/mercurius/notify.toml" = roleConfig "notify.toml" cfg.notify.settings;
         # Без файла активации D-Bus: в других сеансах уведомления — их
-        # собственные (noctalia и т. п.), сюда их не перетягиваем.
+        # собственные (Ryoku и т. п.), сюда их не перетягиваем.
         systemd.user.services.mercurius-notify =
           lib.recursiveUpdate (shellService "Уведомления Mercurius" "notify")
             {

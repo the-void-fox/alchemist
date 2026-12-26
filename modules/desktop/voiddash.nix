@@ -73,7 +73,7 @@ let
   terminal = config.custom.apps.terminal.package;
 
   # `voiddash-window APP-ID ЗАГОЛОВОК ОКНО` — окно VoidDash в своём терминале.
-  # По app-id композитор узнаёт окно (правила в hyprstack и niri). ghostty —
+  # По app-id композитор узнаёт окно (правила в hyprstack и ryoku). ghostty —
   # напрямую: пока в окне идёт программа, на SUPER+Q он переспрашивал бы
   # «закрыть?», а флаг выключает это только для этого окна. Остальные
   # терминалы — через xdg-terminal-exec, он знает, как им передать app-id.

@@ -10,7 +10,7 @@
 
   networking.hostName = "nixos";
   custom.user = "nixos";
-  custom.desktop.sessions = [ "niri" ];
+  custom.desktop.sessions = [ "alchemist" ];
   # Тема терминала — в настройках («Система») или `bash-theme set`; строка
   # здесь закрепит её: custom.shell.theme = "minimal";
 

@@ -1,6 +1,6 @@
 # Рабочий стол. Сессия — каталог в ./sessions; включаются они списком
-# custom.desktop.sessions в пульте. Общие детали (noctalia, портал wlroots,
-# скриншоты) лежат в ./components и включаются только сессиями, которым нужны.
+# custom.desktop.sessions в пульте. Общие детали (портал wlroots,
+# Mercurius) лежат в ./components и включаются только сессиями, которым нужны.
 {
   config,
   lib,
@@ -14,6 +14,13 @@ let
   );
 
   sal = import ../system/sal/lib.nix { inherit lib; };
+
+  inherit (config.custom.desktop) sessions;
+  conflicts = lib.concatLists (
+    lib.mapAttrsToList (
+      a: lib.mapAttrsToList (b: why: { inherit a b why; })
+    ) config.custom.desktop.conflicts
+  );
 
   # Строка автозапуска: просто команда или команда с классом окна.
   app = lib.types.coercedTo lib.types.str (command: { inherit command; }) (
@@ -43,15 +50,16 @@ in
     ./theme.nix
     ./voiddash.nix
     ./components/mercurius.nix
-    ./components/noctalia
-    ./components/screenshot
     ./components/wlr-portal.nix
     (sal.system "вход" [
       {
         option = "desktop.sessions";
         name = "Сеансы";
         help = "Что предлагает экран входа";
-        kind.flags = map (name: [ (lib.toSentenceCase name) name ]) available;
+        kind.flags = map (name: [
+          (lib.toSentenceCase name)
+          name
+        ]) available;
         # Без единого сеанса войти будет не во что.
         min = 1;
       }
@@ -78,12 +86,30 @@ in
     '';
   };
 
+  # Сессия объявляет это сама, даже выключенная: desktop-env должен знать о
+  # несовместимости раньше, чем её включат.
+  options.custom.desktop.conflicts = lib.mkOption {
+    type = lib.types.attrsOf (lib.types.attrsOf lib.types.str);
+    default = { };
+    example.ryoku.hyprstack = "оба пишут в ~/.config/hypr";
+    description = ''
+      Какие сессии нельзя включить вместе: сессия → другая сессия → почему.
+      Достаточно объявить с одной стороны.
+    '';
+  };
+
   options.custom.desktop.sessions = lib.mkOption {
     type = lib.types.nonEmptyListOf (lib.types.enum available);
     description = "Сессии в окне входа. Доступны: ${lib.concatStringsSep ", " available}.";
   };
 
   config = {
+    # Последний рубеж: список могли поменять руками или из окна настроек.
+    assertions = map (c: {
+      assertion = !(lib.elem c.a sessions && lib.elem c.b sessions);
+      message = "Сессии ${c.a} и ${c.b} несовместимы: ${c.why}. Оставь одну: desktop-env set …";
+    }) conflicts;
+
     environment.systemPackages = [
       (pkgs.writeShellApplication {
         name = "desktop-env";
@@ -96,7 +122,8 @@ in
         runtimeEnv = {
           PANEL = "${config.custom.repo}/configuration.nix";
           AVAILABLE = available;
-          CURRENT = config.custom.desktop.sessions;
+          CURRENT = sessions;
+          CONFLICTS = map (c: "${c.a}|${c.b}|${c.why}") conflicts;
         };
         text = builtins.readFile ../system/rebuild/ui.sh + builtins.readFile ./desktop-env.sh;
       })

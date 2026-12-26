@@ -16,7 +16,8 @@ EOF
 run_desktop() {
   PANEL=$panel bash -euo pipefail -c '
     ui=$1; script=$2; shift 2
-    AVAILABLE=(hyprstack niri mango driftwm); CURRENT=(hyprstack niri)
+    AVAILABLE=(hyprstack niri mango driftwm ryoku); CURRENT=(hyprstack niri)
+    CONFLICTS=("ryoku|hyprstack|один каталог" "ryoku|niri|один каталог")
     source "$ui"; source "$script"' _ "$root/modules/system/rebuild/ui.sh" "$root/modules/desktop/desktop-env.sh" "$@" <<<n
 }
 run_theme() {
@@ -25,6 +26,17 @@ run_theme() {
     AVAILABLE=(minimal nixi hacker); CURRENT=minimal
     source "$ui"; source "$script"' _ "$root/modules/system/rebuild/ui.sh" "$root/modules/shell/bash-theme.sh" "$@" <<<n
 }
+# Несовместимые сессии: ни добавить, ни задать списком — в любом порядке.
+cp "$panel" "$tmp/together.before"
+if out=$(run_desktop add ryoku 2>&1); then echo 'несовместимая сессия добавлена' >&2; exit 1; fi
+[[ $out == *'один каталог'* ]]
+if run_desktop set ryoku niri >/dev/null 2>&1; then echo 'несовместимый список принят' >&2; exit 1; fi
+if run_desktop set niri mango ryoku >/dev/null 2>&1; then echo 'несовместимый список принят' >&2; exit 1; fi
+cmp -s "$panel" "$tmp/together.before"
+[[ $(run_desktop list) == *'✕ ryoku'* ]]
+run_desktop set ryoku mango >/dev/null
+[[ $(run_desktop current | tr '\n' ' ') == 'ryoku mango ' ]]
+run_desktop set hyprstack niri >/dev/null
 run_desktop add mango >/dev/null
 run_desktop add driftwm >/dev/null
 grep -q '"mango"' "$panel"
