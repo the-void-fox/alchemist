@@ -71,26 +71,6 @@
         "type": "github"
       }
     },
-    "driftwm": {
-      "inputs": {
-        "nixpkgs": [
-          "nixpkgs"
-        ]
-      },
-      "locked": {
-        "lastModified": 1796723272,
-        "narHash": "sha256-36B3t/blq30i/d+5ZEAEEXeEklbZWJS7G8xIaZL7UIk=",
-        "owner": "malbiruk",
-        "repo": "driftwm",
-        "rev": "9e6ac3f565d0c48a1de03a00afac64411d96070c",
-        "type": "github"
-      },
-      "original": {
-        "owner": "malbiruk",
-        "repo": "driftwm",
-        "type": "github"
-      }
-    },
     "flake-compat": {
       "flake": false,
       "locked": {
@@ -362,22 +342,6 @@
         "type": "github"
       }
     },
-    "nixpkgs-mango": {
-      "locked": {
-        "lastModified": 1784783405,
-        "narHash": "sha256-4IHyyLgLBdKefkljdKod4IMn023pQiDXAWJA187cmdY=",
-        "owner": "nixos",
-        "repo": "nixpkgs",
-        "rev": "7525d999cd850b9a488817abc89c75dc733acf17",
-        "type": "github"
-      },
-      "original": {
-        "owner": "nixos",
-        "repo": "nixpkgs",
-        "rev": "7525d999cd850b9a488817abc89c75dc733acf17",
-        "type": "github"
-      }
-    },
     "nixpkgs-redot-mcp": {
       "locked": {
         "lastModified": 1793876309,
@@ -521,14 +485,12 @@
       "inputs": {
         "artcraft": "artcraft",
         "claude-code": "claude-code",
-        "driftwm": "driftwm",
         "helium": "helium",
         "home-manager": "home-manager",
         "hyprstack": "hyprstack",
         "lanzaboote": "lanzaboote",
         "nix-flatpak": "nix-flatpak",
         "nixpkgs": "nixpkgs_4",
-        "nixpkgs-mango": "nixpkgs-mango",
         "nixpkgs-redot-mcp": "nixpkgs-redot-mcp",
         "radmin-vpn": "radmin-vpn",
         "rust-rim": "rust-rim",

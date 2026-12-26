@@ -22,7 +22,7 @@ let
   look = config.custom.voiddash.look.today;
 
   # Свой app-id — чтобы композитор открыл окно плавающим, а не колонкой.
-  # Правила — в hyprstack/extra.lua и niri/config.kdl, а монитор — рядом, в их
+  # Правила — в hyprstack/extra.lua и ryoku/default.nix, а монитор — рядом, в их
   # default.nix; там он назван по имени.
   appId = "alchemist.today";
 

@@ -75,9 +75,9 @@ in
 
   config = lib.mkMerge [
     {
-      custom.desktop.conflicts.ryoku = lib.genAttrs [ "hyprstack" "niri" ] (
-        _: "Ryoku при входе перезаписывает ~/.config/hypr и ~/.config/niri"
-      );
+      custom.desktop.conflicts.ryoku = {
+        hyprstack = "Ryoku при входе перезаписывает ~/.config/hypr";
+      };
     }
     (lib.mkIf (lib.elem "ryoku" sessions) {
       programs.ryoku = {

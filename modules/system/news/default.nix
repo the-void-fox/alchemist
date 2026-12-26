@@ -9,7 +9,7 @@ let
   look = config.custom.voiddash.look.news;
 
   # Свой app-id — по нему композитор ставит окно на нужный монитор. Правила —
-  # в hyprstack/default.nix и niri/default.nix, там он назван по имени.
+  # в hyprstack/default.nix и ryoku/default.nix, там он назван по имени.
   appId = "alchemist.news";
 
   # Ленты. limit — не больше стольких новостей из ленты за раз: «Лучшее» Хабра

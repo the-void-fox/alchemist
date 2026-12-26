@@ -1,6 +1,6 @@
 # Рабочий стол. Сессия — каталог в ./sessions; включаются они списком
-# custom.desktop.sessions в пульте. Общие детали (basics, портал wlroots,
-# скриншоты) лежат в ./components и включаются только сессиями, которым нужны.
+# custom.desktop.sessions в пульте. Общие детали (портал wlroots,
+# Mercurius) лежат в ./components и включаются только сессиями, которым нужны.
 {
   config,
   lib,
@@ -50,8 +50,6 @@ in
     ./theme.nix
     ./voiddash.nix
     ./components/mercurius.nix
-    ./components/basics.nix
-    ./components/screenshot
     ./components/wlr-portal.nix
     (sal.system "вход" [
       {
