@@ -1,5 +1,5 @@
 # desktop-env — какие сессии видны в окне входа.
-# PANEL, AVAILABLE и CURRENT приходят из ./default.nix; CURRENT обновляется из
+# PANEL, AVAILABLE, CURRENT и CONFLICTS («a|b|почему») приходят из ./default.nix; CURRENT обновляется из
 # файла. Строка custom.desktop.sessions в пульте сильнее Соли: есть она —
 # меняется она, нет — выбор пишется в Соль.
 
@@ -67,11 +67,38 @@ load_current() {
 list() {
   echo
   info "Сессии:"
-  local s
+  local s reason
   for s in "${AVAILABLE[@]}"; do
-    if contains "$s" "${CURRENT[@]}"; then ok "  ● $s  (включена)"; else dim "  ○ $s"; fi
+    if contains "$s" "${CURRENT[@]}"; then ok "  ● $s  (включена)"
+    elif reason=$(clash "$s" "${CURRENT[@]}"); then dim "  ✕ $s  (не вместе с $reason)"
+    else dim "  ○ $s"; fi
   done
   echo
+}
+
+# С кем из списка не уживается сессия $1: «имя: почему». Нет таких — код 1.
+clash() {
+  local name=$1 entry a b why
+  shift
+  for entry in "${CONFLICTS[@]}"; do
+    IFS='|' read -r a b why <<<"$entry"
+    if [[ $b == "$name" ]]; then b=$a; a=$name; fi
+    if [[ $a == "$name" ]] && contains "$b" "$@"; then
+      printf '%s: %s\n' "$b" "$why"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Несовместимые сессии вместе не включить.
+check_together() {
+  local s reason
+  for s; do
+    if reason=$(clash "$s" "$@"); then
+      fail "Сессии вместе не живут. $s и $reason. Лишнюю убери: desktop-env remove … или задай список сразу: desktop-env set …"
+    fi
+  done
 }
 
 check() {
@@ -135,12 +162,14 @@ case ${1:-help} in
       if contains "$session" "${unique[@]}"; then fail "Сессия «$session» указана дважды."; fi
       unique+=("$session")
     done
+    check_together "${unique[@]}"
     apply "${unique[@]}" ;;
   add | a)
     (($# == 2)) || fail "Укажи ровно одну сессию."
     load_current || fail "В $PANEL нет списка custom.desktop.sessions."
     check "$2"
     if contains "$2" "${CURRENT[@]}"; then warn "ℹ $2 уже включена."; exit 0; fi
+    check_together "${CURRENT[@]}" "$2"
     apply "${CURRENT[@]}" "$2" ;;
   remove | rm | r)
     (($# == 2)) || fail "Укажи ровно одну сессию."

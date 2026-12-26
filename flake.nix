@@ -7,6 +7,9 @@
     # Замороженный nixpkgs только для redot-mcp (pkgs/redot-mcp.nix).
     nixpkgs-redot-mcp.url = "github:nixos/nixpkgs/f9a75f41be3a74eab55d3a7679d34ad6cc0da977";
 
+    # Замороженный nixpkgs только для mango 0.14 (sessions/mango).
+    nixpkgs-mango.url = "github:nixos/nixpkgs/7525d999cd850b9a488817abc89c75dc733acf17";
+
     home-manager = {
       url = "github:nix-community/home-manager";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -17,10 +20,8 @@
 
     # Рабочие столы.
     hyprstack.url = "github:hase9awa/hyprstack-shell";
-    noctalia = {
-      url = "github:noctalia-dev/noctalia-shell/3aab45a2f34fd47666b05892b95054952e788de1";
-      inputs.nixpkgs.url = "github:nixos/nixpkgs/7525d999cd850b9a488817abc89c75dc733acf17";
-    };
+    # Ryoku на niri. Свой nixpkgs не подменять: плагины Qt собраны под него.
+    ryoku.url = "github:Ryoku-dev/Ryoku-on-NixOS/main";
     driftwm = {
       url = "github:malbiruk/driftwm";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -100,6 +101,17 @@
         custom.news.monitor = "DP-1";
         # Так «где фокус» переносит из интерфейса sal freeze.
         custom.today.monitor = "";
+      };
+      ryoku = mkSystem {
+        imports = [ ./configuration.example.nix ];
+        custom.desktop.sessions = nixpkgs.lib.mkForce [ "ryoku" "alchemist" ];
+        custom.desktop.monitors.DP-1.mode = "1920x1080@60";
+        custom.news.monitor = "DP-1";
+      };
+      # Сеансы без своей оболочки — с rofi и mako.
+      basics = mkSystem {
+        imports = [ ./configuration.example.nix ];
+        custom.desktop.sessions = nixpkgs.lib.mkForce [ "niri" "mango" "driftwm" ];
       };
       # Скрипты собираются так же, как в системе: writeShellApplication гоняет
       # полный shellcheck, а не только ошибки, как shellTests ниже.
@@ -214,6 +226,44 @@
           assert !(builtins.elem "intel_iommu=on" amd.config.boot.kernelParams);
           assert !(example.config.specialisation ? nvidia);
           pkgs.runCommand "alchemist-hardware-eval" { } "touch $out";
+        # Ryoku не должен ни собирать систему сам, ни ходить в сеть при входе,
+        # ни менять оболочку входа, ни доверять чужому кэшу.
+        ryoku =
+          let
+            cfg = ryoku.config;
+            inherit (nixpkgs) lib;
+          in
+          assert builtins.all (a: a.assertion) cfg.assertions;
+          assert builtins.elem "ryoku-niri" cfg.services.displayManager.sessionData.sessionNames;
+          assert !cfg.programs.hyprland.enable;
+          # Окно входа — его же; без сессии ryoku остаётся ReGreet.
+          assert cfg.services.displayManager.sddm.enable && !cfg.services.greetd.enable;
+          assert cfg.services.displayManager.sddm.theme == "ryoku";
+          assert basics.config.services.greetd.enable && !basics.config.services.displayManager.sddm.enable;
+          # Несовместимые сессии вместе не собираются.
+          assert builtins.any (a: !a.assertion) (ryoku.extendModules {
+            modules = [ { custom.desktop.sessions = lib.mkOverride 40 [ "ryoku" "hyprstack" ]; } ];
+          }).config.assertions;
+          assert lib.getName cfg.users.defaultUserShell == "bash-interactive";
+          assert !(builtins.any (lib.hasInfix "ryotunes") cfg.nix.settings.substituters);
+          assert !cfg.systemd.user.services.ryoku-hyperion-apps.enable;
+          assert !cfg.systemd.user.timers.ryoku-ai-usage.enable;
+          assert !cfg.virtualisation.docker.enable;
+          assert !(lib.hasPrefix "/etc" cfg.programs.ryoku.updateFlake);
+          # Запреты — раньше разрешений Ryoku, и имена его скриптов те же.
+          assert lib.hasInfix "ryoku-save-(timezone|apps)" (builtins.head (lib.splitString "ryoku-power" cfg.security.polkit.extraConfig));
+          assert builtins.all (name: lib.hasInfix "\"${name}\"" (builtins.readFile "${inputs.ryoku}/nix/modules/ryoku.nix")) [ "ryoku-save-timezone" "ryoku-save-apps" ];
+          pkgs.runCommand "alchemist-ryoku-eval" { nativeBuildInputs = [ pkgs.niri ]; } ''
+            cp ${pkgs.writeText "user.kdl" cfg.home-manager.users.${cfg.custom.user}.xdg.configFile."niri/user.kdl".text} user.kdl
+            cp ${pkgs.writeText "outputs.kdl" cfg.home-manager.users.${cfg.custom.user}.xdg.configFile."niri/monitors_user.kdl".text} outputs.kdl
+            niri validate -c user.kdl
+            niri validate -c outputs.kdl
+            touch $out
+          '';
+        basics = assert basics.config.custom.desktop.basics.enable;
+          assert basics.config.security.pam.services ? swaylock;
+          # Сборка скрипта — это и полный shellcheck.
+          nixpkgs.lib.findFirst (p: (p.name or "") == "desktop-basics") null basics.config.environment.systemPackages;
         secureboot = assert secureBoot.config.boot.lanzaboote.enable;
           assert !secureBoot.config.boot.loader.systemd-boot.enable;
           assert secureBoot.config.boot.lanzaboote.pkiBundle == "/etc/secureboot";

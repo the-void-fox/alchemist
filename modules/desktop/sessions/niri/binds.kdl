@@ -1,14 +1,10 @@
 binds {
     // Launcher / Applications
     Mod+Z hotkey-overlay-title="Change Language(Ru/Eng)" { spawn "niri" "msg" "action" "switch-layout" "next"; }
-    Mod+D { spawn "noctalia-shell" "ipc" "call" "launcher" "toggle"; }
+    Mod+D { spawn "desktop-basics" "launcher"; }
     Super+Return hotkey-overlay-title="Open Terminal" { spawn "xterm"; }
     Super+S hotkey-overlay-title="Screenshot (Interactive)" { screenshot; }
-    // Цели "emoji" тоже нет — это функция лаунчера.
-    Mod+Period { spawn "noctalia-shell" "ipc" "call" "launcher" "emoji"; }
-    // Цели "clipper" в IPC noctalia нет (есть "plugin:clipper", и у него нет
-    // toggle). История буфера живёт в лаунчере: launcher clipboard.
-    Mod+V { spawn "noctalia-shell" "ipc" "call" "launcher" "clipboard"; }
+    Mod+V { spawn "desktop-basics" "clipboard"; }
     Mod+Shift+Period { expel-window-from-column; }
 
     // Workspace Focus

@@ -1,4 +1,4 @@
-# niri — бесконечная лента колонок. Панель и лаунчер — noctalia.
+# niri — бесконечная лента колонок. Панель и лаунчер — rofi (components/basics.nix).
 {
   config,
   lib,
@@ -40,7 +40,7 @@ in
 {
   config = lib.mkIf (lib.elem "niri" config.custom.desktop.sessions) {
     programs.niri.enable = true;
-    custom.desktop.noctalia.enable = true;
+    custom.desktop.basics.enable = true;
 
     environment.systemPackages = [ pkgs.xwayland-satellite ];
 

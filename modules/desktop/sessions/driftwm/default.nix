@@ -32,7 +32,7 @@ in
     programs.driftwm.enable = true;
 
     custom.desktop = {
-      noctalia.enable = true;
+      basics.enable = true;
       screenshot.enable = true;
       wlrPortal.desktops = [ "driftwm" ];
     };

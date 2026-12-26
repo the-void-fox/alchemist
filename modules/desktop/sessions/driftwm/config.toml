@@ -7,9 +7,8 @@
 
 # autostart — ключ ВЕРХНЕГО уровня, не внутри [session]; должен стоять до любой
 # секции, иначе TOML отнесёт его к предыдущей таблице.
-# noctalia-shell — панель, лаунчер и OSD. driftwm поддерживает wlr-layer-shell,
-# поэтому панель рисуется поверх холста ровно так же, как в niri.
-autostart = ["noctalia-shell"]
+# desktop-basics (components/basics.nix) — уведомления и история буфера.
+autostart = ["desktop-basics start"]
 
 # Новые окна ставятся ВПРИТЫК к тому, что уже на виду, а не поверх него:
 # driftwm пробует края опорного окна (по часовой от ближайшего к центру экрана),
@@ -64,13 +63,10 @@ anchors = [
 # Аналог Mod+Tab (toggle-overview) из niri: вписать ВСЕ окна в экран.
 "mod+tab" = "zoom-to-fit"
 
-# Дефолтный бинд driftwm звал swaylock, которого в системе нет. Блокируем
-# ноктальным экраном — тем же, что и в niri.
-"mod+l" = "spawn noctalia-shell ipc call lockScreen lock"
+"mod+l" = "spawn desktop-basics lock"
 
-# Лаунчер — ноктальный, а не автоопределяемый fuzzel или rofi.
-"mod+d" = "spawn noctalia-shell ipc call launcher toggle"
-"mod+v" = "spawn noctalia-shell ipc call launcher clipboard"
+"mod+d" = "spawn desktop-basics launcher"
+"mod+v" = "spawn desktop-basics clipboard"
 # Скриншоты. mod+s занят именно этим, как Super+S в niri — там это была
 # встроенная команда screenshot, и мышечная память та же.
 #   region   — выбрать область мышью, сохранить + положить в буфер
@@ -79,10 +75,6 @@ anchors = [
 "mod+s" = "spawn screenshot region"
 "mod+ctrl+s" = "spawn screenshot screen"
 "mod+shift+s" = "spawn screenshot annotate"
-
-# Меню сессии — здесь: mod+s отдан скриншоту.
-"mod+escape" = "spawn noctalia-shell ipc call sessionMenu toggle"
-"mod+n" = "spawn noctalia-shell ipc call controlCenter toggle"
 
 # Снимок сразу в буфер, без файла.
 "Print" = "spawn grim - | wl-copy"

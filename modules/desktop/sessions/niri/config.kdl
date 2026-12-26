@@ -14,8 +14,8 @@ input {
     }
 }
 
-// Панель, лаунчер и уведомления.
-spawn-at-startup "noctalia-shell"
+// Уведомления и история буфера (components/basics.nix).
+spawn-at-startup "desktop-basics" "start"
 
 prefer-no-csd
 

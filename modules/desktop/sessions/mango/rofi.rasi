@@ -1,9 +1,4 @@
-/* Тема rofi в цвет noctalia (desktop/components/noctalia/settings.nix):
- * схема Monochrome, непрозрачные панели, скругления 12, шрифт Arial.
- *
- * Шаблона для rofi у noctalia нет (есть fuzzel, walker, gtk, qt и другие),
- * поэтому сменишь схему там — цвета здесь правятся руками.
- */
+/* Тема rofi: монохром, непрозрачные панели, скругления 12, шрифт Arial. */
 
 * {
     bg:        #000000;
@@ -72,7 +67,7 @@ element normal.normal {
     text-color:       @fg;
 }
 
-/* Выделение — инверсия, как у акцентных элементов noctalia:
+/* Выделение — инверсия:
    белая заливка, чёрный текст. */
 element selected.normal {
     background-color: @accent;

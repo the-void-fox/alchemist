@@ -23,7 +23,7 @@
   services.ratbagd.enable = true; # игровые мыши: piper — его морда
 
   # ── Мониторы по DDC/CI ───────────────────────────────────────────────────────
-  # Яркость внешних мониторов: ddcutil, и noctalia через него же.
+  # Яркость внешних мониторов: ddcutil.
   hardware.i2c.enable = true;
 
   environment.systemPackages = with pkgs; [
